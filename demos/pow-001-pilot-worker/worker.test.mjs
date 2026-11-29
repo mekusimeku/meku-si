@@ -6206,7 +6206,7 @@ test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinne
   const a2uiPayload = makeWave8A2uiHealthzFixture();
   const seenCalls = [];
 
-  // 1. Positive offline fallback (https_fetch for both upstreams, redirect: "error", shared AbortSignal, zero credentials)
+  // 1. Positive offline fallback (https_fetch for both upstreams, redirect: "manual", shared AbortSignal, zero credentials)
   await withMockFetch(
     async (url, init) => {
       seenCalls.push({ url, init });
@@ -6243,9 +6243,9 @@ test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinne
       assert.equal(b1.credentialsSent, false);
       assert.equal(b1.outboundFetchesPerformed, 2);
       assert.equal(b1.transports.seekCapabilities.transport, "https_fetch");
-      assert.equal(b1.transports.seekCapabilities.redirectMode, "error");
+      assert.equal(b1.transports.seekCapabilities.redirectMode, "manual");
       assert.equal(b1.transports.a2uiHealthz.transport, "https_fetch");
-      assert.equal(b1.transports.a2uiHealthz.redirectMode, "error");
+      assert.equal(b1.transports.a2uiHealthz.redirectMode, "manual");
       assert.deepEqual(b1.checkedTools, ["meku_public_stats", "meku_search_humans"]);
       assert.equal(
         b1.mcpSmokeAuditDigest,
@@ -6257,10 +6257,10 @@ test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinne
       assert.equal(b1.zeroPocket, true);
       assert.equal(b1.pocketAccessed, false);
 
-      // Verify redirect: "error", shared AbortSignal, Cache-Control: no-store, zero Authorization header
+      // Verify redirect: "manual" (workerd-compatible), shared AbortSignal, Cache-Control: no-store, zero Authorization header
       assert.equal(seenCalls.length, 2);
-      assert.equal(seenCalls[0].init.redirect, "error");
-      assert.equal(seenCalls[1].init.redirect, "error");
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[1].init.redirect, "manual");
       assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
       assert.equal(seenCalls[0].init.signal, seenCalls[1].init.signal);
       assert.equal(seenCalls[0].init.headers.Authorization, undefined);
@@ -6334,7 +6334,7 @@ test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinne
       assert.equal(globalCalls.length, 1);
       assert.equal(bindingCalls.length, 1);
       assert.equal(bindingCalls[0].url, "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz");
-      assert.equal(bindingCalls[0].init.redirect, "error");
+      assert.equal(bindingCalls[0].init.redirect, "manual");
     },
   );
 
@@ -6507,39 +6507,46 @@ test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinne
   );
 });
 
-test("Wave 8 Edge W8-13 transport bounds: redirect: 'error' refusal, > 32 KiB stream cap + reader.cancel(), shared 5s deadline 504 UPSTREAM_TIMEOUT", async (t) => {
+test("Wave 8 Edge W8-13 transport bounds: redirect: 'manual' fail-closed (301/302/307/opaqueredirect/Location), > 32 KiB stream cap + reader.cancel(), shared 5s deadline 504 UPSTREAM_TIMEOUT", async (t) => {
   const a2uiRaw = JSON.stringify(makeWave8A2uiHealthzFixture());
 
-  // 302 redirect response -> 502 UPSTREAM_REDIRECT_REFUSED
-  await withMockFetch(
-    async (url) =>
-      url.endsWith("/healthz")
-        ? new Response(a2uiRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
-        : new Response(null, { status: 302, headers: { Location: "https://evil.example" } }),
-    async () => {
-      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
-      assert.equal(r.status, 502);
-      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
-    },
-  );
-
-  // Thrown Fetch redirect: "error" TypeError -> 502 UPSTREAM_REDIRECT_REFUSED
-  await withMockFetch(
-    async (url) => {
-      if (!url.endsWith("/healthz")) {
-        throw new TypeError("fetch failed: unexpected redirect");
-      }
-      return new Response(a2uiRaw, {
+  // 301 / 302 / 307 / opaqueredirect / Location header all fail closed -> 502 UPSTREAM_REDIRECT_REFUSED
+  const redirectResponses = [
+    () => new Response(null, { status: 301, headers: { Location: "https://evil.example/a" } }),
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/b" } }),
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/c" } }),
+    () => ({
+      status: 0,
+      type: "opaqueredirect",
+      headers: new Headers(),
+      body: { cancel: async () => {} },
+    }),
+    () =>
+      new Response(JSON.stringify(makeWave8SeekCapabilitiesFixture()), {
         status: 200,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    },
-    async () => {
-      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
-      assert.equal(r.status, 502);
-      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
-    },
-  );
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          Location: "https://evil.example/sneaky",
+        },
+      }),
+  ];
+  for (const makeRedirectRes of redirectResponses) {
+    await withMockFetch(
+      async (url) =>
+        url.endsWith("/healthz")
+          ? new Response(a2uiRaw, {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            })
+          : makeRedirectRes(),
+      async () => {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
 
   // > 32 KiB stream cap with reader.cancel()
   let oversizeCancelled = false;
@@ -6675,10 +6682,10 @@ test("Wave 8 Edge W8-14 (POST /api/edges/mars-cross-contract-parity): parallel z
       assert.equal(b1.zeroPocket, true);
       assert.equal(b1.pocketAccessed, false);
 
-      // Parallel fetch verification: redirect: "error", ONE shared AbortSignal
+      // Parallel fetch verification: redirect: "manual" (workerd-compatible), ONE shared AbortSignal
       assert.equal(seenCalls.length, 2);
-      assert.equal(seenCalls[0].init.redirect, "error");
-      assert.equal(seenCalls[1].init.redirect, "error");
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[1].init.redirect, "manual");
       assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
       assert.equal(seenCalls[0].init.signal, seenCalls[1].init.signal);
 
@@ -6873,18 +6880,30 @@ test("Wave 8 Edge W8-14 ZERO Rule Zero exemptions boundary audit, Symbol anti-sp
     );
   }
 
-  // Redirect refusal, wrong MIME, > 32 KiB stream cap + reader.cancel()
-  await withMockFetch(
-    async (url) =>
-      url.endsWith("core-schedule-packet.json")
-        ? new Response(null, { status: 302, headers: { Location: "https://evil.example" } })
-        : new Response(powRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
-    async () => {
-      const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
-      assert.equal(r.status, 502);
-      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
-    },
-  );
+  // Redirect refusal (301/302/307/opaqueredirect/Location), wrong MIME, > 32 KiB stream cap + reader.cancel()
+  for (const makeMarsRedirect of [
+    () => new Response(null, { status: 301, headers: { Location: "https://evil.example/1" } }),
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/2" } }),
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/3" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () =>
+      new Response(coreRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" },
+      }),
+  ]) {
+    await withMockFetch(
+      async (url) =>
+        url.endsWith("core-schedule-packet.json")
+          ? makeMarsRedirect()
+          : new Response(powRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
   await withMockFetch(
     async (url) =>
       url.endsWith("pow-evidence-packet.json")
@@ -6991,9 +7010,9 @@ test("Wave 8 UI controls, GET /contract registration, zero-extra-pocket-keys, an
     c.wave8Edges.map((e) => e.contract),
     ["meku.mcp-public-readonly-smoke-audit.v1", "meku.mars-cross-contract-parity.v1"],
   );
-  assert.equal(c.wave8Edges[0].redirectMode, "error");
+  assert.equal(c.wave8Edges[0].redirectMode, "manual");
   assert.equal(c.wave8Edges[0].maxUpstreamBytes, 32768);
-  assert.equal(c.wave8Edges[1].redirectMode, "error");
+  assert.equal(c.wave8Edges[1].redirectMode, "manual");
   assert.equal(c.wave8Edges[1].maxUpstreamBytes, 32768);
   assert.equal(c.wave8Edges[1].zeroRuleZeroExemptions, true);
   assert.deepEqual(c.endpoints["/api/edges/mcp-public-readonly-smoke-audit"], ["POST"]);

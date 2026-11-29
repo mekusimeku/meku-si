@@ -160,7 +160,7 @@ export const WAVE8_EDGES = Object.freeze({
     a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
     maxUpstreamBytes: MAX_MCP_READONLY_SMOKE_UPSTREAM_BYTES,
     expectedMime: "application/json",
-    redirectMode: "error",
+    redirectMode: "manual",
     stopVerdict: "STOPPED_BY_HUMAN",
   }),
   W8_14: Object.freeze({
@@ -175,7 +175,7 @@ export const WAVE8_EDGES = Object.freeze({
     maxUpstreamBytes: MAX_MARS_CROSS_PARITY_UPSTREAM_BYTES,
     expectedSeed: 7,
     expectedMime: "application/json",
-    redirectMode: "error",
+    redirectMode: "manual",
     stopVerdict: "STOPPED_BY_HUMAN",
   }),
 });
@@ -9444,7 +9444,7 @@ async function handleEdgeMcpPublicReadonlySmokeAudit(request, env) {
     ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
     : (u, init) => fetch(u, init);
 
-  // Parallel live read-only smoke fetches under ONE shared 5s deadline, redirect: "error", Cache-Control: no-store.
+  // Parallel live read-only smoke fetches under ONE shared 5s deadline, redirect: "manual" (workerd-compatible fail-closed refusal), Cache-Control: no-store.
   const sharedController = new AbortController();
   const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
   let outboundFetchesPerformed = 0;
@@ -9663,7 +9663,7 @@ async function handleEdgeMcpPublicReadonlySmokeAudit(request, env) {
     rejectFloatVerified: true,
     isSeqVerified: true,
     allowedNextVerified: true,
-    redirectErrorEnforced: true,
+    manualRedirectRefusalEnforced: true,
     credentialsNotSent: true,
   };
 
@@ -11214,7 +11214,7 @@ function renderHtml(nonce) {
           <h3>W8-13 &middot; MCP_PUBLIC_READONLY_SMOKE &rarr; POW_001_PILOT</h3>
           <p>
             <code>POST /api/edges/mcp-public-readonly-smoke-audit</code> (<code>meku.mcp-public-readonly-smoke-audit.v1</code>).
-            Probes pinned <code>seek-capabilities</code> (32 KiB, <code>redirect: &quot;error&quot;</code>) &amp; zero-cost <code>A2UI_SERVICE</code> <code>/healthz</code> under one 5s deadline, enforcing strict read-only tool allowlist, <code>reject_float</code>, <code>is_seq</code>, and <code>allowed_next</code>.
+            Probes pinned <code>seek-capabilities</code> (32 KiB, <code>redirect: &quot;manual&quot;</code> fail-closed) &amp; zero-cost <code>A2UI_SERVICE</code> <code>/healthz</code> under one 5s deadline, enforcing strict read-only tool allowlist, <code>reject_float</code>, <code>is_seq</code>, and <code>allowed_next</code>.
           </p>
           <div class="btn-row">
             <button id="btn-edge-w8-13" type="button">Run Edge W8-13 (MCP Smoke)</button>

@@ -36,6 +36,8 @@ export const MAX_BUNDLE_SIM_BODY_BYTES = 16384;
 export const MAX_MARS_POW_PACKET_UPSTREAM_BYTES = 16384;
 export const MAX_MARS_FIXTURE_UPSTREAM_BYTES = 16384;
 export const MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES = 16384;
+export const MAX_MCP_READONLY_SMOKE_UPSTREAM_BYTES = 32768;
+export const MAX_MARS_CROSS_PARITY_UPSTREAM_BYTES = 32768;
 export const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_JSON_DEPTH = 16;
 export const MAX_RECORDS = 32;
@@ -137,6 +139,43 @@ export const WAVE7_EDGES = Object.freeze({
     upstreamUrl: "https://mars.meku.farm/contract/decision-trace-matrix.json",
     maxUpstreamBytes: MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES,
     expectedMime: "application/json",
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
+export const MCP_READONLY_TOOL_ALLOWLIST = Object.freeze([
+  "meku_search_humans",
+  "meku_public_stats",
+]);
+
+export const WAVE8_EDGES = Object.freeze({
+  W8_13: Object.freeze({
+    edgeId: "W8-13",
+    edge: "MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ -> POW_001_PILOT",
+    producer: "MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mcp-public-readonly-smoke-audit",
+    contract: "meku.mcp-public-readonly-smoke-audit.v1",
+    seekCapabilitiesUrl: "https://meku.farm/api/public/seek-capabilities",
+    a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    maxUpstreamBytes: MAX_MCP_READONLY_SMOKE_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "error",
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W8_14: Object.freeze({
+    edgeId: "W8-14",
+    edge: "MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE -> POW_001_PILOT",
+    producer: "MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mars-cross-contract-parity",
+    contract: "meku.mars-cross-contract-parity.v1",
+    coreScheduleUrl: "https://mars.meku.farm/contract/core-schedule-packet.json",
+    powEvidenceUrl: "https://mars.meku.farm/contract/pow-evidence-packet.json",
+    maxUpstreamBytes: MAX_MARS_CROSS_PARITY_UPSTREAM_BYTES,
+    expectedSeed: 7,
+    expectedMime: "application/json",
+    redirectMode: "error",
     stopVerdict: "STOPPED_BY_HUMAN",
   }),
 });
@@ -616,6 +655,170 @@ export async function suffixFor(salt, consentCommentId) {
     CODE_ALPHABET[Number.parseInt(h.slice(0, 2), 16) % 32] +
     CODE_ALPHABET[Number.parseInt(h.slice(2, 4), 16) % 32]
   );
+}
+
+export function isSeq(value, expected) {
+  return Number.isSafeInteger(value) && Number.isSafeInteger(expected) && value === expected;
+}
+
+const MAX_SAFE_BIGINT = 9007199254740991n;
+const SAFE_INT_TOKEN_RE = /^-?\d+$/;
+
+/**
+ * Strictly O(N) parity with tools/pow/digest_reference.py reject_float + bounded_int:
+ * rejects any fractional/exponent JSON number (e.g. 1.0, 1.5, 1e2) and any integer outside
+ * +/- (2^53 - 1), while ignoring numbers inside JSON string literals.
+ */
+export function detectFloatOrUnsafeIntInJson(jsonText) {
+  const s = String(jsonText);
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+    } else if (c === "-" || (c >= "0" && c <= "9")) {
+      let j = i;
+      while (j < s.length) {
+        const ch = s.charCodeAt(j);
+        const isNumChar =
+          (ch >= 48 && ch <= 57) || // 0-9
+          ch === 45 || // -
+          ch === 43 || // +
+          ch === 46 || // .
+          ch === 101 || // e
+          ch === 69; // E
+        if (!isNumChar) break;
+        j += 1;
+      }
+      const token = s.slice(i, j);
+      if (token.includes(".") || token.includes("e") || token.includes("E")) {
+        return { kind: "float_or_exponent" };
+      }
+      if (SAFE_INT_TOKEN_RE.test(token)) {
+        const digitCount = token[0] === "-" ? token.length - 1 : token.length;
+        if (digitCount > 16) {
+          return { kind: "unsafe_integer" };
+        }
+        const big = BigInt(token);
+        if (big > MAX_SAFE_BIGINT || big < -MAX_SAFE_BIGINT) {
+          return { kind: "unsafe_integer" };
+        }
+      }
+      i = j - 1;
+    }
+  }
+  return null;
+}
+
+/**
+ * Harvested from examples/shared/mcp-readonly-smoke.mjs validateEndpoint,
+ * hardened to pinned remote HTTPS endpoints with zero credentials, query, or fragment.
+ */
+export function validatePinnedHttpsEndpoint(endpoint) {
+  let endpointUrl;
+  try {
+    endpointUrl = new URL(endpoint);
+  } catch {
+    throw new Error("Pinned endpoint must be a valid URL.");
+  }
+  if (endpointUrl.protocol !== "https:") {
+    throw new Error("Pinned remote endpoint must use HTTPS.");
+  }
+  if (endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
+    throw new Error("Pinned endpoint must not contain credentials, query parameters, or fragments.");
+  }
+  return `${endpointUrl.origin}${endpointUrl.pathname}`;
+}
+
+export function validatePowTransitionSequence(entries) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_RECORDS) {
+    return {
+      ok: false,
+      status: 422,
+      code: "INVALID_SEQUENCE",
+      error: `sequence must be a non-empty array of 1-${MAX_RECORDS} entries`,
+    };
+  }
+  let prev = null;
+  let closed = false;
+  let stopped = false;
+  const types = [];
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    if (!isPlainJsonObject(entry)) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_SEQUENCE",
+        error: `sequence[${idx}] must be a plain JSON object`,
+      };
+    }
+    const ownKeys = Object.getOwnPropertyNames(entry);
+    for (const k of ownKeys) {
+      if (k !== "seq" && k !== "type" && k !== "decision") {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_SEQUENCE",
+          error: `sequence[${idx}] contains unexpected field`,
+        };
+      }
+    }
+    if (!isSeq(entry.seq, idx)) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_SEQUENCE",
+        error: `sequence[${idx}].seq must be integer ${idx} (is_seq invariant)`,
+      };
+    }
+    if (typeof entry.type !== "string" || entry.type.length < 1 || entry.type.length > 40) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_TRANSITION",
+        error: `sequence[${idx}].type must be a valid meku.pow/1 stage name`,
+      };
+    }
+    if (entry.type === "request_reviewed") {
+      if (entry.decision !== undefined && entry.decision !== "approved" && entry.decision !== "rejected") {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_TRANSITION",
+          error: `sequence[${idx}].decision must be "approved" or "rejected"`,
+        };
+      }
+    } else if (entry.decision !== undefined) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_SEQUENCE",
+        error: `sequence[${idx}].decision is only allowed on request_reviewed`,
+      };
+    }
+    const allowed = allowedNext(prev, { closed, stopped });
+    if (!allowed.includes(entry.type)) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_TRANSITION",
+        error: `Transition to "${entry.type}" at seq ${idx} violates allowed_next monotonic order`,
+      };
+    }
+    types.push(entry.type);
+    if (entry.type === "pilot_closed") closed = true;
+    if (entry.type === "stop") stopped = true;
+    prev = entry;
+  }
+  return { ok: true, count: entries.length, types, closed, stopped };
 }
 
 /**
@@ -2969,17 +3172,21 @@ function hasA2uiServiceBinding(env) {
 
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   const verdict = edgeSpec.stopVerdict ?? "STOPPED";
+  const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
     edgeSpec.edgeId === "W7-01" ||
-    edgeSpec.edgeId === "W7-02";
+    edgeSpec.edgeId === "W7-02" ||
+    isWave8;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W7-01" ||
-    edgeSpec.edgeId === "W7-02";
-  const isWave7Mars = edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02";
+    edgeSpec.edgeId === "W7-02" ||
+    edgeSpec.edgeId === "W8-14";
+  const isWave7Mars =
+    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || edgeSpec.edgeId === "W8-14";
   return jsonResponse(
     {
       ok: true,
@@ -2987,6 +3194,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
+      ...(isWave8 ? { status: verdict } : {}),
       verdict,
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
@@ -3000,6 +3208,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       unpaidOnly: true,
       ...(isMarsSynthetic ? { syntheticOnly: true } : {}),
       ...(isWave7Mars ? { nonCommercial: true, controlsHabitat: false, simulated: true } : {}),
+      ...(edgeSpec.edgeId === "W8-13" ? { nonCommercial: true, controlsHabitat: false } : {}),
       ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
       ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
       livePayments: false,
@@ -3015,17 +3224,21 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
 async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const maxBodyBytes = options.maxBodyBytes ?? MAX_EDGE_BODY_BYTES;
   const allowOpaqueBase64AtImageField = options.allowOpaqueBase64AtImageField === true;
+  const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
     edgeSpec.edgeId === "W7-01" ||
-    edgeSpec.edgeId === "W7-02";
+    edgeSpec.edgeId === "W7-02" ||
+    isWave8;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W7-01" ||
-    edgeSpec.edgeId === "W7-02";
-  const isWave7Mars = edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02";
+    edgeSpec.edgeId === "W7-02" ||
+    edgeSpec.edgeId === "W8-14";
+  const isWave7Or8NonComm =
+    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8;
   const baseMeta = {
     ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
@@ -3035,7 +3248,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     pocketAccessed: false,
     liveWorkOrderDispatched: false,
     ...(isMarsSynthetic ? { syntheticOnly: true } : {}),
-    ...(isWave7Mars ? { nonCommercial: true, controlsHabitat: false } : {}),
+    ...(isWave7Or8NonComm ? { nonCommercial: true, controlsHabitat: false } : {}),
     ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
     ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
   };
@@ -5512,6 +5725,9 @@ async function fetchPinnedJsonWithSharedDeadline({
   timeoutMs = UPSTREAM_TIMEOUT_MS,
   signal: externalSignal = null,
   onFetchAttempt = null,
+  redirectMode = "manual",
+  requireNoStore = false,
+  extraHeaders = {},
 }) {
   const ownController = externalSignal ? null : new AbortController();
   const signal = externalSignal ?? ownController.signal;
@@ -5525,15 +5741,27 @@ async function fetchPinnedJsonWithSharedDeadline({
     try {
       response = await fetcher(url, {
         method: "GET",
-        redirect: "manual",
+        redirect: redirectMode,
         signal,
         headers: {
           Accept: expectedMime,
+          ...extraHeaders,
         },
       });
     } catch (err) {
       if (signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
         return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream timed out" };
+      }
+      if (
+        redirectMode === "error" &&
+        (/redirect/i.test(String(err?.message ?? "")) || /redirect/i.test(String(err?.cause?.message ?? "")))
+      ) {
+        return {
+          ok: false,
+          status: 502,
+          code: "UPSTREAM_REDIRECT_REFUSED",
+          error: "Pinned upstream redirect refused fail-closed",
+        };
       }
       return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned upstream fetch failed" };
     }
@@ -5586,6 +5814,23 @@ async function fetchPinnedJsonWithSharedDeadline({
         code: "UPSTREAM_CONTENT_TYPE_INVALID",
         error: `Pinned upstream Content-Type must be ${expectedMime}`,
       };
+    }
+
+    if (requireNoStore) {
+      const cacheControl = response.headers?.get("cache-control") ?? "";
+      if (!hasNoStoreCacheControl(cacheControl)) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel failure.
+        }
+        return {
+          ok: false,
+          status: 502,
+          code: "UPSTREAM_CACHE_CONTROL_INVALID",
+          error: "Pinned upstream response must include Cache-Control: no-store",
+        };
+      }
     }
 
     const declaredLen = response.headers?.get("content-length");
@@ -9013,6 +9258,1367 @@ async function handleEdgeMarsDecisionMatrixSafetyAudit(request) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 8 Edges (W8-13 & W8-14):
+//   - W8-13: MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ -> POW_001_PILOT
+//            (pinned seek-capabilities 32 KiB redirect:error + zero-cost A2UI_SERVICE /healthz,
+//             strict read-only tool allowlist, reject_float, is_seq, allowed_next)
+//   - W8-14: MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE -> POW_001_PILOT
+//            (parallel live fetch of core-schedule-packet.json & pow-evidence-packet.json < 32 KiB,
+//             zero Rule Zero exemptions, canonical JCS digests, seed-7 cross-contract parity,
+//             schedule/evidence alignment, is_seq & allowed_next PoW lifecycle invariants)
+
+const W8_TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,63}$/;
+const W8_READONLY_TOOL_SET = new Set(MCP_READONLY_TOOL_ALLOWLIST);
+const W8_DEFAULT_SMOKE_SEQUENCE = Object.freeze([
+  Object.freeze({ seq: 0, type: "pilot_opened" }),
+  Object.freeze({ seq: 1, type: "developer_ready" }),
+  Object.freeze({ seq: 2, type: "request_submitted" }),
+  Object.freeze({ seq: 3, type: "request_reviewed", decision: "approved" }),
+  Object.freeze({ seq: 4, type: "request_status_observed" }),
+]);
+
+function inspectDeepRuleZeroValues(node, label, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return `upstream nesting depth exceeded in ${label}`;
+  if (typeof node === "string") {
+    if (containsRuleZeroValue(node)) return `forbidden Rule Zero token detected in ${label}`;
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = inspectDeepRuleZeroValues(item, label, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isForbiddenFinancialKey(key)) return `forbidden Rule Zero key detected in ${label}`;
+    const hit = inspectDeepRuleZeroValues(node[key], label, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function validateStrictReadOnlyTools(rawTools) {
+  const rejectedCount = { total: 0 };
+  const verified = [];
+  for (const rawName of rawTools) {
+    if (typeof rawName !== "string") {
+      rejectedCount.total += 1;
+      continue;
+    }
+    if (!W8_TOOL_NAME_RE.test(rawName) || !W8_READONLY_TOOL_SET.has(rawName)) {
+      rejectedCount.total += 1;
+      continue;
+    }
+    if (!verified.includes(rawName)) verified.push(rawName);
+  }
+  return {
+    ok: rejectedCount.total === 0 && verified.length > 0,
+    rejectedCount: rejectedCount.total,
+    verifiedTools: verified,
+  };
+}
+
+// Edge W8-13 — MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ -> POW_001_PILOT
+async function handleEdgeMcpPublicReadonlySmokeAudit(request, env) {
+  const edgeSpec = WAVE8_EDGES.W8_13;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta, rawText } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw echo).
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      {
+        ...baseMeta,
+        path: "[redacted]",
+      },
+    );
+  }
+
+  // Harvested reject_float + bounded_int check on raw JSON request text BEFORE any outbound fetch.
+  const requestNumErr = detectFloatOrUnsafeIntInJson(rawText);
+  if (requestNumErr) {
+    return errorResponse(
+      422,
+      "FLOAT_OR_EXPONENT_REJECTED",
+      requestNumErr.kind === "unsafe_integer"
+        ? "Integer outside safe range (+/- 2^53 - 1) rejected (bounded_int invariant)"
+        : "Fractional or exponent JSON numbers are rejected (reject_float invariant)",
+      {
+        ...baseMeta,
+        readonlyOnly: false,
+        sequenceValid: false,
+      },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MCP-SMOKE-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  // Strict read-only tool allowlist enforcement (rejects any mutating/write/exec/non-allowlisted tool 422, 0 fetches).
+  const requestedTools = [];
+  if (input.tools !== undefined) {
+    if (!Array.isArray(input.tools) || input.tools.length === 0 || input.tools.length > 16) {
+      return errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "tools must be a non-empty array of 1-16 tool name strings",
+        baseMeta,
+      );
+    }
+    for (const item of input.tools) {
+      if (typeof item !== "string" || item.trim().length === 0 || item.length > 64) {
+        return errorResponse(
+          400,
+          "INVALID_PAYLOAD",
+          "each tools entry must be a non-empty string of at most 64 characters",
+          baseMeta,
+        );
+      }
+      requestedTools.push(item);
+    }
+  }
+  if (input.toolName !== undefined) {
+    if (typeof input.toolName !== "string" || input.toolName.trim().length === 0 || input.toolName.length > 64) {
+      return errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "toolName must be a non-empty string of at most 64 characters",
+        baseMeta,
+      );
+    }
+    requestedTools.push(input.toolName);
+  }
+  const effectiveTools = requestedTools.length > 0 ? requestedTools : ["meku_search_humans"];
+  const toolCheck = validateStrictReadOnlyTools(effectiveTools);
+  if (!toolCheck.ok) {
+    return errorResponse(
+      422,
+      "NON_READONLY_TOOL_REJECTED",
+      "Disallowed mutating, write, exec, or non-allowlisted tool rejected under strict read-only MCP allowlist",
+      {
+        ...baseMeta,
+        readonlyOnly: false,
+        rejectedToolCount: toolCheck.rejectedCount,
+        allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
+      },
+    );
+  }
+
+  // Harvested is_seq + allowed_next monotonic transition check BEFORE any outbound fetch.
+  const rawSequence = input.sequence === undefined ? W8_DEFAULT_SMOKE_SEQUENCE : input.sequence;
+  const seqValidation = validatePowTransitionSequence(rawSequence);
+  if (!seqValidation.ok) {
+    return errorResponse(seqValidation.status, seqValidation.code, seqValidation.error, {
+      ...baseMeta,
+      readonlyOnly: true,
+      sequenceValid: false,
+    });
+  }
+  const normalizedSequence = rawSequence.map((entry) =>
+    entry.decision !== undefined
+      ? { seq: entry.seq, type: entry.type, decision: entry.decision }
+      : { seq: entry.seq, type: entry.type },
+  );
+
+  // Pinned endpoint validation (harvested validateEndpoint invariant).
+  const pinnedSeekUrl = validatePinnedHttpsEndpoint(edgeSpec.seekCapabilitiesUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiHealthzUrl);
+
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  // Parallel live read-only smoke fetches under ONE shared 5s deadline, redirect: "error", Cache-Control: no-store.
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runSmokeFetch = async (url, fetcher) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      requireNoStore: true,
+      extraHeaders: { "Cache-Control": "no-store" },
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let seekFetched;
+  let a2uiFetched;
+  try {
+    [seekFetched, a2uiFetched] = await Promise.all([
+      runSmokeFetch(pinnedSeekUrl, (u, init) => fetch(u, init)),
+      runSmokeFetch(pinnedA2uiUrl, a2uiFetcher),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = {
+    ...baseMeta,
+    outboundFetchesPerformed,
+    transport: combinedTransport,
+    credentialsSent: false,
+  };
+  if (!seekFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!seekFetched.ok ? seekFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  let seekJson;
+  try {
+    seekJson = parseJsonWithStrictChecks(seekFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in SEEK capabilities payload",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "SEEK capabilities upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  let a2uiJson;
+  try {
+    a2uiJson = parseJsonWithStrictChecks(a2uiFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in A2UI healthz payload",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "A2UI healthz upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  if (!isPlainJsonObject(seekJson) || !isPlainJsonObject(a2uiJson)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "SEEK capabilities and A2UI healthz upstreams must both be JSON objects",
+      fetchedMeta,
+    );
+  }
+
+  // Enforce reject_float + bounded_int on BOTH validated upstream JSON payloads.
+  const seekFloatErr = detectFloatOrUnsafeIntInJson(seekFetched.text);
+  const a2uiFloatErr = detectFloatOrUnsafeIntInJson(a2uiFetched.text);
+  if (seekFloatErr || a2uiFloatErr) {
+    return errorResponse(
+      422,
+      "FLOAT_OR_EXPONENT_REJECTED",
+      "Upstream smoke payload contained a fractional, exponent, or unsafe integer number",
+      {
+        ...fetchedMeta,
+        readonlyOnly: true,
+        sequenceValid: false,
+      },
+    );
+  }
+
+  const seekBoundaryErr =
+    (hasUnsafeTextDeep(seekJson) ? "unsafe control, bidi, or markup text in SEEK capabilities payload" : null) ??
+    inspectSeekUpstreamTree(seekJson) ??
+    inspectDeepRuleZeroValues(seekJson, "SEEK capabilities payload") ??
+    (findParkedTrioViolation(seekJson) ? "parked project token detected in SEEK capabilities payload" : null);
+  if (seekBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", seekBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(a2uiJson);
+  const a2uiBoundaryErr =
+    (hasUnsafeTextDeep(a2uiJson) ? "unsafe control, bidi, or markup text in A2UI healthz payload" : null) ??
+    inspectA2uiUpstreamTree(a2uiJson, { allowTokenIdentity: false }) ??
+    inspectDeepRuleZeroValues(a2uiJson, "A2UI healthz payload") ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI healthz payload` : null) ??
+    (findParkedTrioViolation(a2uiJson) ? "parked project token detected in A2UI healthz payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  // If either upstream advertises a tools array, strictly enforce read-only tool allowlist (422 if any non-readonly tool).
+  for (const upstreamObj of [seekJson, a2uiJson]) {
+    if (upstreamObj.tools !== undefined) {
+      if (!Array.isArray(upstreamObj.tools)) {
+        return errorResponse(
+          422,
+          "NON_READONLY_TOOL_REJECTED",
+          "Upstream tools field must be a read-only tool name array",
+          { ...fetchedMeta, readonlyOnly: false },
+        );
+      }
+      const names = upstreamObj.tools.map((t) => (isPlainJsonObject(t) ? t.name : t));
+      const upToolsCheck = validateStrictReadOnlyTools(names);
+      if (!upToolsCheck.ok) {
+        return errorResponse(
+          422,
+          "NON_READONLY_TOOL_REJECTED",
+          "Upstream surface advertised a non-allowlisted or mutating tool",
+          {
+            ...fetchedMeta,
+            readonlyOnly: false,
+            rejectedToolCount: upToolsCheck.rejectedCount,
+            allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
+          },
+        );
+      }
+    }
+  }
+
+  const isSafeStringList = (arr) =>
+    Array.isArray(arr) &&
+    arr.length <= 200 &&
+    arr.every(
+      (s) =>
+        typeof s === "string" &&
+        s.trim().length > 0 &&
+        s.length <= 120 &&
+        !UNSAFE_TEXT_RE.test(s) &&
+        !MARKUP_TEXT_RE.test(s),
+    );
+
+  const checks = {
+    seekAcceptingRequestsBool: typeof seekJson.accepting_requests === "boolean",
+    seekRegisteredHumansSafeInt:
+      Number.isSafeInteger(seekJson.registered_humans) && seekJson.registered_humans >= 0,
+    seekCountriesSafeList: isSafeStringList(seekJson.countries),
+    seekTaskCategoriesSafeList: isSafeStringList(seekJson.task_categories),
+    seekSkillCategoriesSafeList: isSafeStringList(seekJson.skill_categories),
+    seekCountsCompleteBool: typeof seekJson.counts_complete === "boolean",
+    seekNoStoreVerified: true,
+    a2uiServiceNameValid: a2uiJson.name === "meku-human-override-a2ui",
+    a2uiVersionIs1_0: a2uiJson.a2ui === "1.0",
+    a2uiLiveActionsFalse: a2uiJson.live_actions === false,
+    a2uiModeSyntheticPublic: a2uiJson.mode === "synthetic_public",
+    a2uiNoStoreVerified: true,
+    readonlyToolAllowlistVerified: true,
+    rejectFloatVerified: true,
+    isSeqVerified: true,
+    allowedNextVerified: true,
+    redirectErrorEnforced: true,
+    credentialsNotSent: true,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MCP_PUBLIC_READONLY_SMOKE_FAILED",
+      "Live read-only public MCP/surface smoke check failed SEEK or A2UI healthz contract verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        readonlyOnly: true,
+        sequenceValid: true,
+        checks,
+      },
+    );
+  }
+
+  const sequenceDigest = await sha256Hex(canonicalize(normalizedSequence));
+  const transports = {
+    seekCapabilities: {
+      url: pinnedSeekUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: seekFetched.byteLength,
+      sourceDigest: seekFetched.sourceDigest,
+      noStoreVerified: true,
+      credentialsSent: false,
+    },
+    a2uiHealthz: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+      noStoreVerified: true,
+      credentialsSent: false,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_MCP_PUBLIC_READONLY_SMOKE",
+    readonlyOnly: true,
+    sequenceValid: true,
+    credentialsSent: false,
+    checkedTools: [...toolCheck.verifiedTools].sort(),
+    allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
+    sequenceLength: normalizedSequence.length,
+    sequenceDigest,
+    seekUrl: pinnedSeekUrl,
+    seekSourceDigest: seekFetched.sourceDigest,
+    seekRegisteredHumans: seekJson.registered_humans,
+    seekCountryCount: seekJson.countries.length,
+    seekTaskCategoryCount: seekJson.task_categories.length,
+    a2uiUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiSourceDigest: a2uiFetched.sourceDigest,
+    a2uiVersion: a2uiJson.a2ui,
+    a2uiLiveActions: false,
+    unpaidOnly: true,
+    nonCommercial: true,
+    controlsHabitat: false,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const mcpSmokeAuditDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_MCP_PUBLIC_READONLY_SMOKE",
+      verdict: "VERIFIED_MCP_PUBLIC_READONLY_SMOKE",
+      stopped: false,
+      readonlyOnly: true,
+      sequenceValid: true,
+      credentialsSent: false,
+      mcpSmokeAuditDigest,
+      sequenceDigest,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedSeekUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
+      checkedTools: [...toolCheck.verifiedTools].sort(),
+      sequenceSummary: {
+        length: seqValidation.count,
+        types: seqValidation.types,
+        closed: seqValidation.closed,
+        stopped: seqValidation.stopped,
+        isSeqVerified: true,
+        allowedNextVerified: true,
+        rejectFloatVerified: true,
+      },
+      seekSummary: {
+        acceptingRequests: seekJson.accepting_requests,
+        registeredHumans: seekJson.registered_humans,
+        countryCount: seekJson.countries.length,
+        taskCategoryCount: seekJson.task_categories.length,
+        skillCategoryCount: seekJson.skill_categories.length,
+        countsComplete: seekJson.counts_complete,
+      },
+      a2uiSummary: {
+        name: a2uiJson.name,
+        mode: a2uiJson.mode,
+        a2uiVersion: a2uiJson.a2ui,
+        liveActions: false,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      controlsHabitat: false,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "ANONYMOUS READ-ONLY PUBLIC MCP & A2UI HEALTHZ SMOKE AUDIT ONLY - ZERO CREDENTIALS SENT, NO WRITE TOOL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edge W8-14 — MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE -> POW_001_PILOT
+
+const MARS_W8_CORE_SCHEDULE_PACKET_KEYS = Object.freeze([
+  "consentGranted",
+  "controlsHabitat",
+  "dataClass",
+  "dedupKey",
+  "generatedAt",
+  "grantsAuthority",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "maxScheduleItems",
+  "modelVersion",
+  "nonCommercial",
+  "packetDigest",
+  "scheduleItems",
+  "schema",
+  "seed",
+  "simulated",
+  "simulationId",
+  "sourceCommit",
+  "sourceDigest",
+  "sourceEvidenceDigest",
+  "sourceRepo",
+  "sourceSchema",
+  "step",
+  "syntheticOnly",
+  "targetLab",
+  "unpaidOnly",
+]);
+
+const MARS_W8_SCHEDULE_SETTLEMENT_ITEM_KEYS = Object.freeze([
+  "actionMode",
+  "alerts",
+  "atOrBelowReserve",
+  "dedupKey",
+  "pendingTasks",
+  "priority",
+  "quarantinedPackages",
+  "requiresHumanApproval",
+  "settlement",
+  "sourceKind",
+  "step",
+]);
+
+const MARS_W8_SCHEDULE_EVENT_ITEM_KEYS = Object.freeze([
+  "actionMode",
+  "dedupKey",
+  "eventId",
+  "eventKind",
+  "requiresHumanApproval",
+  "settlement",
+  "sourceKind",
+  "step",
+]);
+
+const MARS_W8_SCHEDULE_SITE_DEDUP_RE =
+  /^settlement:([A-Z][A-Z0-9_-]{1,31}):step:(\d{1,6}):a(\d{1,4}):p(\d{1,4}):q(\d{1,4}):r([a-z_]{1,20}(?:,[a-z_]{1,20}){0,5})$/;
+const MARS_W8_SCHEDULE_EVENT_DEDUP_RE =
+  /^event:(evt-\d{1,6}):([A-Z][A-Z0-9_-]{1,31}):step:(\d{1,6})$/;
+const MARS_W8_PRIORITIES = new Set(["low", "medium", "high", "critical"]);
+
+function isAllowedMarsCoreSchedulePacketUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII structural Symbol predicate ONLY for the verified Mars colony
+  // habitat site field in core-schedule-packet.json. ZERO pocket/payment/Rule Zero exemptions,
+  // literal bracket/dot keys cannot spoof array elements, and NEVER applied to client inputs.
+  if (
+    segments.length === 2 &&
+    segments[0] === "scheduleItems" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    key === "settlement"
+  ) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  return false;
+}
+
+function isAllowedMarsCoreScheduleHabitatValue(segments, value) {
+  // Exact-path raw-ASCII structural validation for Mars habitat schedule tag strings.
+  // Strips ONLY the exact Mars habitat prefix and runs full Rule Zero + parked-trio + PII checks on any remainder.
+  if (
+    segments.length === 3 &&
+    segments[0] === "scheduleItems" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    segments[2] === "sourceKind"
+  ) {
+    return value === "settlement-state";
+  }
+  if (
+    segments.length === 3 &&
+    segments[0] === "scheduleItems" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    segments[2] === "dedupKey"
+  ) {
+    if (!MARS_W8_SCHEDULE_SITE_DEDUP_RE.test(value)) return false;
+    const remainder = value.slice("settlement:".length);
+    if (containsRuleZeroValue(remainder)) return false;
+    if (findParkedTrioInString(remainder)) return false;
+    if (detectPiiGpsOrSecretInString(remainder)) return false;
+    return true;
+  }
+  return false;
+}
+
+function inspectMarsCoreScheduleUpstreamTree(node, label, segments = [], depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return `upstream nesting depth exceeded in ${label}`;
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+      return `unsafe control, bidi, or markup text in ${label}`;
+    }
+    if (SEEK_SECRET_RE.test(node) || BUNDLE_SECRET_RE.test(node)) {
+      return `secret or credential token detected in ${label}`;
+    }
+    const piiHit = detectPiiGpsOrSecretInString(node);
+    if (piiHit) {
+      return `disallowed ${piiHit} detected in ${label}`;
+    }
+    if (!isAllowedMarsCoreScheduleHabitatValue(segments, node)) {
+      if (containsRuleZeroValue(node)) {
+        return `forbidden Rule Zero token detected in ${label}`;
+      }
+    }
+    if (findParkedTrioInString(node)) {
+      return `parked project token detected in ${label}`;
+    }
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    const elemSegments = [...segments, MARS_ARRAY_ELEMENT];
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectMarsCoreScheduleUpstreamTree(node[i], label, elemSegments, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isPlainJsonObject(node)) return `non-plain object detected in ${label}`;
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isPrototypeKey(key)) return `forbidden prototype key in ${label}`;
+    if (UNSAFE_TEXT_RE.test(key) || MARKUP_TEXT_RE.test(key)) {
+      return `unsafe control, bidi, or markup key in ${label}`;
+    }
+    const keyPiiHit = detectPiiGpsOrSecretInString(key);
+    if (keyPiiHit) return `disallowed ${keyPiiHit} key in ${label}`;
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (
+      BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(collapsed) ||
+      BUNDLE_PII_GPS_SECRET_KEY_STEMS.some((stem) => collapsed.includes(stem)) ||
+      tokens.some((t) => BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(t))
+    ) {
+      return `disallowed PII, GPS, or secret key in ${label}`;
+    }
+    const val = node[key];
+    const allowedMarsKey = isAllowedMarsCoreSchedulePacketUpstreamKey(segments, key, val);
+    if (!allowedMarsKey) {
+      if (isForbiddenFinancialKey(key)) {
+        return `forbidden Rule Zero key in ${label}`;
+      }
+      const canonKey = canonicalizeForPolicy(key);
+      if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+        return `parked project key in ${label}`;
+      }
+      if (
+        PARKED_TRIO_TOKENS.has(collapsed) ||
+        collapsed.includes("hydra") ||
+        collapsed.includes("arrival") ||
+        tokens.some((t) => PARKED_TRIO_TOKENS.has(t))
+      ) {
+        return `parked project key in ${label}`;
+      }
+    }
+    const hit = inspectMarsCoreScheduleUpstreamTree(val, label, [...segments, key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function validateMarsCoreScheduleItems(rawItems, maxItems) {
+  if (
+    !Array.isArray(rawItems) ||
+    rawItems.length === 0 ||
+    !Number.isSafeInteger(maxItems) ||
+    maxItems < 1 ||
+    maxItems > 128 ||
+    rawItems.length > maxItems
+  ) {
+    return null;
+  }
+  const seenDedupKeys = new Set();
+  const siteItems = [];
+  const eventItems = [];
+  for (const item of rawItems) {
+    if (!isPlainJsonObject(item) || typeof item.sourceKind !== "string") return null;
+    if (typeof item.dedupKey !== "string" || seenDedupKeys.has(item.dedupKey)) return null;
+    seenDedupKeys.add(item.dedupKey);
+    if (item.actionMode !== "dry-run-inspect" || item.requiresHumanApproval !== true) return null;
+
+    if (item.sourceKind === "settlement-state") {
+      if (
+        !marsW7KeysEqual(item, MARS_W8_SCHEDULE_SETTLEMENT_ITEM_KEYS) ||
+        typeof item.settlement !== "string" ||
+        !MARS_W7_EVENT_SETTLEMENTS.has(item.settlement) ||
+        !marsW7NonNegInt(item.step) ||
+        typeof item.priority !== "string" ||
+        !MARS_W8_PRIORITIES.has(item.priority) ||
+        !marsW7NonNegInt(item.alerts) ||
+        !marsW7NonNegInt(item.pendingTasks) ||
+        !marsW7NonNegInt(item.quarantinedPackages) ||
+        !Array.isArray(item.atOrBelowReserve) ||
+        item.atOrBelowReserve.length === 0 ||
+        item.atOrBelowReserve.length > 6 ||
+        item.atOrBelowReserve.some((r) => typeof r !== "string" || !MARS_W7_RESERVE_KEY_RE.test(r))
+      ) {
+        return null;
+      }
+      const expectedDedup = `settlement:${item.settlement}:step:${item.step}:a${item.alerts}:p${item.pendingTasks}:q${item.quarantinedPackages}:r${item.atOrBelowReserve.join(",")}`;
+      if (item.dedupKey !== expectedDedup) return null;
+      siteItems.push({
+        settlement: item.settlement,
+        step: item.step,
+        alerts: item.alerts,
+        pendingTasks: item.pendingTasks,
+        quarantinedPackages: item.quarantinedPackages,
+        atOrBelowReserve: [...item.atOrBelowReserve],
+        priority: item.priority,
+        dedupKey: item.dedupKey,
+      });
+    } else if (item.sourceKind === "simulation-event") {
+      if (
+        !marsW7KeysEqual(item, MARS_W8_SCHEDULE_EVENT_ITEM_KEYS) ||
+        typeof item.eventId !== "string" ||
+        !MARS_W7_EVENT_ID_RE.test(item.eventId) ||
+        typeof item.settlement !== "string" ||
+        !MARS_W7_EVENT_SETTLEMENTS.has(item.settlement) ||
+        !marsW7NonNegInt(item.step) ||
+        typeof item.eventKind !== "string" ||
+        item.eventKind.length === 0 ||
+        item.eventKind.length > 40
+      ) {
+        return null;
+      }
+      if (!MARS_W8_SCHEDULE_EVENT_DEDUP_RE.test(item.dedupKey)) return null;
+      const expectedDedup = `event:${item.eventId}:${item.settlement}:step:${item.step}`;
+      if (item.dedupKey !== expectedDedup) return null;
+      eventItems.push({
+        id: item.eventId,
+        step: item.step,
+        settlement: item.settlement,
+        kind: item.eventKind,
+      });
+    } else {
+      return null;
+    }
+  }
+  return { siteItems, eventItems, totalItems: rawItems.length };
+}
+
+async function handleEdgeMarsCrossContractParity(request) {
+  const edgeSpec = WAVE8_EDGES.W8_14;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta, rawText } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw echo).
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      {
+        ...baseMeta,
+        path: "[redacted]",
+      },
+    );
+  }
+
+  // Harvested reject_float + bounded_int check on raw JSON request text BEFORE any outbound fetch.
+  const requestNumErr = detectFloatOrUnsafeIntInJson(rawText);
+  if (requestNumErr) {
+    return errorResponse(
+      422,
+      "FLOAT_OR_EXPONENT_REJECTED",
+      requestNumErr.kind === "unsafe_integer"
+        ? "Integer outside safe range (+/- 2^53 - 1) rejected (bounded_int invariant)"
+        : "Fractional or exponent JSON numbers are rejected (reject_float invariant)",
+      baseMeta,
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MARS-PARITY-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  let expectedSeed = null;
+  if (input.expectedSeed !== undefined) {
+    if (!Number.isSafeInteger(input.expectedSeed) || input.expectedSeed < 1) {
+      return errorResponse(400, "INVALID_PAYLOAD", "expectedSeed must be a positive safe integer", baseMeta);
+    }
+    expectedSeed = input.expectedSeed;
+  }
+
+  let expectedSimulationId = null;
+  if (input.expectedSimulationId !== undefined) {
+    if (
+      typeof input.expectedSimulationId !== "string" ||
+      !MARS_W7_SIM_ID_RE.test(input.expectedSimulationId)
+    ) {
+      return errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "expectedSimulationId must match /^[a-z0-9][a-z0-9-]{0,63}$/",
+        baseMeta,
+      );
+    }
+    expectedSimulationId = input.expectedSimulationId;
+  }
+
+  // Optional caller-supplied PoW lifecycle sequence validated via is_seq + allowed_next BEFORE any fetch.
+  if (input.sequence !== undefined) {
+    const callerSeqCheck = validatePowTransitionSequence(input.sequence);
+    if (!callerSeqCheck.ok) {
+      return errorResponse(callerSeqCheck.status, callerSeqCheck.code, callerSeqCheck.error, baseMeta);
+    }
+  }
+
+  const pinnedCoreUrl = validatePinnedHttpsEndpoint(edgeSpec.coreScheduleUrl);
+  const pinnedPowUrl = validatePinnedHttpsEndpoint(edgeSpec.powEvidenceUrl);
+
+  // Parallel live pinned fetches of BOTH zero-exemption MARS contracts under ONE shared 5s deadline.
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runPinnedParallelFetch = async (url) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher: (u, init) => fetch(u, init),
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let coreFetched;
+  let powFetched;
+  try {
+    [coreFetched, powFetched] = await Promise.all([
+      runPinnedParallelFetch(pinnedCoreUrl),
+      runPinnedParallelFetch(pinnedPowUrl),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: "https_fetch" };
+  if (!coreFetched.ok || !powFetched.ok) {
+    const failed = primaryFailure ?? (!coreFetched.ok ? coreFetched : powFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  let corePacket;
+  try {
+    corePacket = parseJsonWithStrictChecks(coreFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS core schedule packet",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS core schedule packet upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  let powPacket;
+  try {
+    powPacket = parseJsonWithStrictChecks(powFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS POW evidence packet",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS POW evidence packet upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  if (!isPlainJsonObject(corePacket) || !isPlainJsonObject(powPacket)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS core schedule and POW evidence packet upstreams must both be JSON objects",
+      fetchedMeta,
+    );
+  }
+
+  // Enforce reject_float + bounded_int on BOTH validated upstream MARS contracts.
+  const coreNumErr = detectFloatOrUnsafeIntInJson(coreFetched.text);
+  const powNumErr = detectFloatOrUnsafeIntInJson(powFetched.text);
+  if (coreNumErr || powNumErr) {
+    return errorResponse(
+      422,
+      "FLOAT_OR_EXPONENT_REJECTED",
+      "MARS contract payload contained a fractional, exponent, or unsafe integer number (reject_float invariant)",
+      fetchedMeta,
+    );
+  }
+
+  // ZERO Rule Zero exemptions on BOTH contracts (ZERO pocket/payment/wallet/financial keys or values allowed!).
+  const coreBoundaryErr = inspectMarsCoreScheduleUpstreamTree(
+    corePacket,
+    "MARS core schedule packet",
+  );
+  if (coreBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", coreBoundaryErr, fetchedMeta);
+  }
+  const powBoundaryErr = inspectMarsWave7UpstreamTree(
+    powPacket,
+    isAllowedMarsPowPacketUpstreamKey,
+    "MARS POW evidence packet",
+  );
+  if (powBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", powBoundaryErr, fetchedMeta);
+  }
+
+  // Validate structural shapes of both contracts.
+  const parsedSchedule = validateMarsCoreScheduleItems(
+    corePacket.scheduleItems,
+    corePacket.maxScheduleItems,
+  );
+  const powSettlements = validateMarsW7Settlements(powPacket.settlements);
+  const powEvents = validateMarsW7Events(powPacket.events, 32);
+
+  // Recompute canonical JCS SHA-256 digests on BOTH contracts.
+  let recomputedCorePacketDigest = null;
+  let coreCanonicalSha256 = null;
+  try {
+    const coreWithoutDigest = {};
+    for (const k of Object.getOwnPropertyNames(corePacket)) {
+      if (k !== "packetDigest") coreWithoutDigest[k] = corePacket[k];
+    }
+    recomputedCorePacketDigest = await sha256Hex(canonicalize(coreWithoutDigest));
+    coreCanonicalSha256 = await sha256Hex(canonicalize(corePacket));
+  } catch {
+    recomputedCorePacketDigest = null;
+    coreCanonicalSha256 = null;
+  }
+
+  let recomputedPowPacketDigest = null;
+  let powCanonicalSha256 = null;
+  try {
+    const powWithoutDigest = {};
+    for (const k of Object.getOwnPropertyNames(powPacket)) {
+      if (k !== "packetDigest") powWithoutDigest[k] = powPacket[k];
+    }
+    recomputedPowPacketDigest = await sha256Hex(canonicalize(powWithoutDigest));
+    powCanonicalSha256 = await sha256Hex(canonicalize(powPacket));
+  } catch {
+    recomputedPowPacketDigest = null;
+    powCanonicalSha256 = null;
+  }
+
+  let recomputedPowEventsDigest = null;
+  if (powEvents) {
+    try {
+      recomputedPowEventsDigest = await sha256Hex(canonicalize(powEvents));
+    } catch {
+      recomputedPowEventsDigest = null;
+    }
+  }
+
+  // Verify evidenceSummary consistency and exact 1-to-1 schedule <-> evidence alignment.
+  let evidenceSummaryConsistent = false;
+  let scheduleSiteAlignmentVerified = false;
+  let scheduleEventsAlignmentVerified = false;
+
+  if (parsedSchedule && powSettlements && powEvents) {
+    if (marsW7KeysEqual(powPacket.evidenceSummary, MARS_W7_EVIDENCE_SUMMARY_KEYS)) {
+      const expectedSummary = {
+        settlementCount: powSettlements.length,
+        eventCount: powEvents.length,
+        onlineSettlements: powSettlements.filter((s) => s.online).map((s) => s.name),
+        reserveAlertSettlements: powSettlements
+          .filter((s) => s.atOrBelowReserve.length > 0)
+          .map((s) => s.name),
+        quarantinedTotal: powSettlements.reduce((sum, s) => sum + s.quarantinedPackages, 0),
+        pendingTasksTotal: powSettlements.reduce((sum, s) => sum + s.pendingTasks, 0),
+      };
+      try {
+        evidenceSummaryConsistent =
+          canonicalize(powPacket.evidenceSummary) === canonicalize(expectedSummary);
+      } catch {
+        evidenceSummaryConsistent = false;
+      }
+    }
+
+    const powAlertSites = powSettlements.filter(
+      (s) => s.alerts > 0 || s.atOrBelowReserve.length > 0,
+    );
+    if (parsedSchedule.siteItems.length === powAlertSites.length) {
+      const powSiteMap = new Map(powAlertSites.map((s) => [s.name, s]));
+      scheduleSiteAlignmentVerified =
+        parsedSchedule.siteItems.every((sched) => {
+          const site = powSiteMap.get(sched.settlement);
+          return (
+            Boolean(site) &&
+            sched.step === corePacket.step &&
+            sched.alerts === site.alerts &&
+            sched.pendingTasks === site.pendingTasks &&
+            sched.quarantinedPackages === site.quarantinedPackages &&
+            marsW7ArraysEqualExact(sched.atOrBelowReserve, site.atOrBelowReserve)
+          );
+        }) &&
+        marsW7ArraysEqualExact(
+          parsedSchedule.siteItems.map((x) => x.settlement),
+          powAlertSites.map((x) => x.name),
+        );
+    }
+
+    try {
+      scheduleEventsAlignmentVerified =
+        canonicalize(parsedSchedule.eventItems) === canonicalize(powEvents);
+    } catch {
+      scheduleEventsAlignmentVerified = false;
+    }
+  }
+
+  // Verify deterministic meku.pow/1 lifecycle invariants (is_seq + allowed_next + rolling JCS ledgerDigest).
+  const lifecycleSeed = `mars-cross-parity-${corePacket.seed}-${String(corePacket.packetDigest ?? "").slice(0, 12)}-${String(powPacket.packetDigest ?? "").slice(0, 12)}`;
+  const syntheticLifecycle = await buildSyntheticCycleRecords({
+    pilotId,
+    seed: lifecycleSeed,
+    stopAfterStage: null,
+    postCloseStop: false,
+  });
+  const lifecycleEntries = syntheticLifecycle.records.map((rec) =>
+    rec.type === "request_reviewed"
+      ? { seq: rec.seq, type: rec.type, decision: rec.decision }
+      : { seq: rec.seq, type: rec.type },
+  );
+  const lifecycleSeqCheck = validatePowTransitionSequence(lifecycleEntries);
+  const recomputedLifecycleDigest = await ledgerDigest(pilotId, syntheticLifecycle.records);
+  const powLifecycleInvariantsVerified =
+    lifecycleSeqCheck.ok &&
+    syntheticLifecycle.records.length === RECORD_ORDER.length &&
+    recomputedLifecycleDigest === syntheticLifecycle.computedDigest;
+
+  const seedParityMatched =
+    Number.isSafeInteger(corePacket.seed) &&
+    Number.isSafeInteger(powPacket.seed) &&
+    corePacket.seed === powPacket.seed &&
+    corePacket.seed === edgeSpec.expectedSeed;
+
+  const provenanceMetadataParity =
+    corePacket.sourceSchema === "meku.mars.sim-summary.v0" &&
+    powPacket.sourceSchema === "meku.mars.sim-summary.v0" &&
+    corePacket.sourceRepo === MARS_W7_SOURCE_REPO &&
+    powPacket.sourceRepo === MARS_W7_SOURCE_REPO &&
+    corePacket.modelVersion === MARS_W7_MODEL_VERSION &&
+    powPacket.modelVersion === MARS_W7_MODEL_VERSION &&
+    typeof corePacket.sourceCommit === "string" &&
+    MARS_W7_HEX40_RE.test(corePacket.sourceCommit) &&
+    corePacket.sourceCommit === powPacket.sourceCommit &&
+    typeof corePacket.simulationId === "string" &&
+    MARS_W7_SIM_ID_RE.test(corePacket.simulationId) &&
+    corePacket.simulationId === powPacket.simulationId &&
+    isValidMarsIsoUtcMs(corePacket.generatedAt) &&
+    corePacket.generatedAt === powPacket.generatedAt &&
+    marsW7NonNegInt(corePacket.step) &&
+    corePacket.step === powPacket.step &&
+    isSha256(corePacket.dedupKey) &&
+    isSha256(corePacket.sourceDigest) &&
+    corePacket.sourceDigest === powPacket.sourceDigest &&
+    isSha256(corePacket.sourceEvidenceDigest) &&
+    corePacket.sourceEvidenceDigest === powPacket.sourceEvidenceDigest;
+
+  const checks = {
+    coreSchemaMatches: corePacket.schema === "meku.mars-core-schedule-packet.v0",
+    coreTargetLabMatches: corePacket.targetLab === "meku-core-static-lab",
+    powSchemaMatches: powPacket.schema === "meku.mars-pow-evidence-packet.v0",
+    powTargetProtocolMatches: powPacket.targetProtocol === PROTOCOL,
+    coreKeysExact: marsW7KeysEqual(corePacket, MARS_W8_CORE_SCHEDULE_PACKET_KEYS),
+    powKeysExact: marsW7KeysEqual(powPacket, MARS_W7_POW_PACKET_KEYS),
+    bothZeroExemption: true,
+    bothNonCommercialTrue: corePacket.nonCommercial === true && powPacket.nonCommercial === true,
+    bothUnpaidOnlyTrue: corePacket.unpaidOnly === true && powPacket.unpaidOnly === true,
+    bothSimulatedTrue: corePacket.simulated === true && powPacket.simulated === true,
+    bothSyntheticOnlyTrue:
+      corePacket.syntheticOnly === true &&
+      powPacket.syntheticOnly === true &&
+      corePacket.dataClass === "public-synthetic" &&
+      powPacket.dataClass === "public-synthetic",
+    bothLiveTelemetryFalse: corePacket.liveTelemetry === false && powPacket.liveTelemetry === false,
+    bothControlsHabitatFalse:
+      corePacket.controlsHabitat === false && powPacket.controlsHabitat === false,
+    bothGrantsAuthorityFalse:
+      corePacket.grantsAuthority === false && powPacket.grantsAuthority === false,
+    bothConsentGrantedTrue:
+      corePacket.consentGranted === true && powPacket.consentGranted === true,
+    bothHumanStopActiveFalse:
+      corePacket.humanStopActive === false && powPacket.humanStopActive === false,
+    coreLocalOnlyAndNoLiveExec:
+      corePacket.localOnly === true && corePacket.liveExecution === false,
+    powLiveWorkOrderDispatchedFalse: powPacket.liveWorkOrderDispatched === false,
+    rejectFloatVerified: true,
+    corePacketDigestVerified:
+      recomputedCorePacketDigest !== null &&
+      isSha256(corePacket.packetDigest) &&
+      recomputedCorePacketDigest === corePacket.packetDigest,
+    powPacketDigestVerified:
+      recomputedPowPacketDigest !== null &&
+      isSha256(powPacket.packetDigest) &&
+      recomputedPowPacketDigest === powPacket.packetDigest,
+    sourceEvidenceDigestVerified:
+      recomputedPowEventsDigest !== null &&
+      corePacket.sourceEvidenceDigest === recomputedPowEventsDigest &&
+      powPacket.sourceEvidenceDigest === recomputedPowEventsDigest,
+    seedParityMatched,
+    provenanceMetadataParity,
+    evidenceSummaryConsistent,
+    scheduleSiteAlignmentVerified,
+    scheduleEventsAlignmentVerified,
+    powLifecycleInvariantsVerified,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MARS_CROSS_CONTRACT_PARITY_FAILED",
+      "MARS core-schedule and pow-evidence packets failed cross-contract provenance parity, JCS digest, or safety verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        bothZeroExemption: true,
+        seedParityMatched,
+        checks,
+      },
+    );
+  }
+
+  if (expectedSeed !== null && corePacket.seed !== expectedSeed) {
+    return errorResponse(
+      422,
+      "SEED_NOT_FOUND",
+      `Requested seed ${expectedSeed} does not match verified MARS cross-contract seed ${corePacket.seed}`,
+      {
+        ...fetchedMeta,
+        pilotId,
+        verifiedSeed: corePacket.seed,
+      },
+    );
+  }
+
+  if (expectedSimulationId !== null && corePacket.simulationId !== expectedSimulationId) {
+    return errorResponse(
+      422,
+      "SIMULATION_ID_MISMATCH",
+      "Requested simulationId does not match verified MARS cross-contract packets",
+      {
+        ...fetchedMeta,
+        pilotId,
+        verifiedSimulationId: corePacket.simulationId,
+      },
+    );
+  }
+
+  const contractDigests = {
+    coreSchedule: {
+      url: pinnedCoreUrl,
+      byteLength: coreFetched.byteLength,
+      responseSha256: coreFetched.sourceDigest,
+      canonicalSha256: coreCanonicalSha256,
+      packetDigest: corePacket.packetDigest,
+      recomputedPacketDigest: recomputedCorePacketDigest,
+      packetDigestVerified: true,
+    },
+    powEvidence: {
+      url: pinnedPowUrl,
+      byteLength: powFetched.byteLength,
+      responseSha256: powFetched.sourceDigest,
+      canonicalSha256: powCanonicalSha256,
+      packetDigest: powPacket.packetDigest,
+      recomputedPacketDigest: recomputedPowPacketDigest,
+      packetDigestVerified: true,
+    },
+    sharedSourceDigest: corePacket.sourceDigest,
+    sharedSourceEvidenceDigest: corePacket.sourceEvidenceDigest,
+    recomputedPowEventsDigest,
+    powLifecycleLedgerDigest: recomputedLifecycleDigest,
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_MARS_CROSS_CONTRACT_PARITY",
+    bothZeroExemption: true,
+    seedParityMatched: true,
+    coreScheduleUrl: pinnedCoreUrl,
+    powEvidenceUrl: pinnedPowUrl,
+    sourceRepo: corePacket.sourceRepo,
+    sourceCommit: corePacket.sourceCommit,
+    simulationId: corePacket.simulationId,
+    modelVersion: corePacket.modelVersion,
+    seed: corePacket.seed,
+    step: corePacket.step,
+    generatedAt: corePacket.generatedAt,
+    corePacketDigest: corePacket.packetDigest,
+    powPacketDigest: powPacket.packetDigest,
+    coreCanonicalSha256,
+    powCanonicalSha256,
+    sharedSourceDigest: corePacket.sourceDigest,
+    sharedSourceEvidenceDigest: corePacket.sourceEvidenceDigest,
+    scheduleItemCount: parsedSchedule.totalItems,
+    alignedSiteAlertCount: parsedSchedule.siteItems.length,
+    alignedEventCount: parsedSchedule.eventItems.length,
+    powLifecycleLedgerDigest: recomputedLifecycleDigest,
+    powLifecycleRecordCount: syntheticLifecycle.records.length,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    livePayments: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const marsCrossParityDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_MARS_CROSS_CONTRACT_PARITY",
+      verdict: "VERIFIED_MARS_CROSS_CONTRACT_PARITY",
+      stopped: false,
+      bothZeroExemption: true,
+      seedParityMatched: true,
+      marsCrossParityDigest,
+      contractDigests,
+      transport: "https_fetch",
+      pinnedUpstreams: [pinnedCoreUrl, pinnedPowUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      provenanceParity: {
+        simulationId: corePacket.simulationId,
+        sourceRepo: corePacket.sourceRepo,
+        sourceCommit: corePacket.sourceCommit,
+        modelVersion: corePacket.modelVersion,
+        seed: corePacket.seed,
+        step: corePacket.step,
+        generatedAt: corePacket.generatedAt,
+        sourceDigest: corePacket.sourceDigest,
+        sourceEvidenceDigest: corePacket.sourceEvidenceDigest,
+      },
+      scheduleEvidenceAlignment: {
+        scheduleItemCount: parsedSchedule.totalItems,
+        maxScheduleItems: corePacket.maxScheduleItems,
+        alignedAlertColonySites: parsedSchedule.siteItems.map((x) => x.settlement),
+        alignedEventCount: parsedSchedule.eventItems.length,
+        allDryRunInspect: true,
+        allRequireHumanApproval: true,
+      },
+      powLifecycleInvariants: {
+        pilotId,
+        recordCount: syntheticLifecycle.records.length,
+        isSeqVerified: true,
+        allowedNextVerified: true,
+        rejectFloatVerified: true,
+        ledgerDigest: recomputedLifecycleDigest,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC MARS CROSS-CONTRACT PARITY VERIFICATION ONLY - ZERO RULE ZERO EXEMPTIONS, UNPAID, NON-COMMERCIAL, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -9333,7 +10939,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">8 EDGES (B1-B4, W4-15/16, W6-04/05)</span>
+        <span class="pill">12 EDGES (B1-B4, W4, W6, W7, W8)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -9378,7 +10984,7 @@ function renderHtml(nonce) {
 
     <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">
@@ -9527,6 +11133,29 @@ function renderHtml(nonce) {
             <button id="btn-edge-w7-02" type="button">Run Edge W7-02 (Decision Matrix)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W8-13 &middot; MCP_PUBLIC_READONLY_SMOKE &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mcp-public-readonly-smoke-audit</code> (<code>meku.mcp-public-readonly-smoke-audit.v1</code>).
+            Probes pinned <code>seek-capabilities</code> (32 KiB, <code>redirect: &quot;error&quot;</code>) &amp; zero-cost <code>A2UI_SERVICE</code> <code>/healthz</code> under one 5s deadline, enforcing strict read-only tool allowlist, <code>reject_float</code>, <code>is_seq</code>, and <code>allowed_next</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w8-13" type="button">Run Edge W8-13 (MCP Smoke)</button>
+            <button id="btn-edge-w8-13-write" class="btn-secondary" type="button">Test Write Tool (422)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W8-14 &middot; MARS_CROSS_CONTRACT_PARITY &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mars-cross-contract-parity</code> (<code>meku.mars-cross-contract-parity.v1</code>).
+            Fetches pinned <code>core-schedule-packet.json</code> &amp; <code>pow-evidence-packet.json</code> (&lt; 32 KiB each, 5s shared deadline) with zero Rule Zero exemptions, recomputes canonical JCS digests, verifies seed-7 parity &amp; PoW lifecycle invariants, and emits <code>marsCrossParityDigest</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w8-14" type="button">Run Edge W8-14 (MARS Cross Parity)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -9568,7 +11197,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity
     </footer>
   </main>
 
@@ -9596,6 +11225,9 @@ function renderHtml(nonce) {
       const btnEdgeW605Tamper = document.getElementById("btn-edge-w6-05-tamper");
       const btnEdgeW701 = document.getElementById("btn-edge-w7-01");
       const btnEdgeW702 = document.getElementById("btn-edge-w7-02");
+      const btnEdgeW813 = document.getElementById("btn-edge-w8-13");
+      const btnEdgeW813Write = document.getElementById("btn-edge-w8-13-write");
+      const btnEdgeW814 = document.getElementById("btn-edge-w8-14");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -9628,6 +11260,9 @@ function renderHtml(nonce) {
         btnEdgeW605Tamper,
         btnEdgeW701,
         btnEdgeW702,
+        btnEdgeW813,
+        btnEdgeW813Write,
+        btnEdgeW814,
       ];
 
       function setBusy(busy) {
@@ -9878,7 +11513,7 @@ function renderHtml(nonce) {
           const res = await postJson(path, body);
           const d = res.data || {};
           const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : "stop";
-          setBadge((d.verdict || d.code || "ERROR") + " · HTTP " + res.status, badgeVariant);
+          setBadge((d.status || d.verdict || d.code || "ERROR") + " · HTTP " + res.status, badgeVariant);
 
           const summaryParts = [
             "Contract: " + String(d.contract || "unknown"),
@@ -9899,12 +11534,14 @@ function renderHtml(nonce) {
           if (d.bundleAuditDigest) summaryParts.push("bundleAuditDigest: " + d.bundleAuditDigest);
           if (d.marsPowPacketDigest) summaryParts.push("marsPowPacketDigest: " + d.marsPowPacketDigest);
           if (d.decisionMatrixAuditDigest) summaryParts.push("decisionMatrixAuditDigest: " + d.decisionMatrixAuditDigest);
+          if (d.mcpSmokeAuditDigest) summaryParts.push("mcpSmokeAuditDigest: " + d.mcpSmokeAuditDigest);
+          if (d.marsCrossParityDigest) summaryParts.push("marsCrossParityDigest: " + d.marsCrossParityDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
           const rows = [
             ["Contract", { text: String(d.contract || ""), cls: "mono" }],
-            ["Verdict / Code", { text: String(d.verdict || d.code || ""), cls: "mono" }],
+            ["Verdict / Code", { text: String(d.status || d.verdict || d.code || ""), cls: "mono" }],
             ["Transport", { text: String(d.transport || "none"), cls: "mono" }],
             ["Outbound Fetches", { text: String(d.outboundFetchesPerformed ?? 0), cls: "mono" }],
             ["Unpaid / Zero POCKET", { text: "unpaidOnly=" + String(d.unpaidOnly) + ", pocketAccessed=" + String(d.pocketAccessed), cls: "mono" }],
@@ -9923,6 +11560,10 @@ function renderHtml(nonce) {
           if (Array.isArray(d.pillarsCovered)) rows.push(["Safety Pillars Covered", { text: d.pillarsCovered.join(", "), cls: "mono" }]);
           if (Array.isArray(d.reserveFloorsChecked)) rows.push(["Reserve Floors Checked", { text: d.reserveFloorsChecked.join(", "), cls: "mono" }]);
           if (d.decisionMatrixAuditDigest) rows.push(["W7-02 Matrix Audit Digest", { text: String(d.decisionMatrixAuditDigest), cls: "mono" }]);
+          if (d.mcpSmokeAuditDigest) rows.push(["W8-13 MCP Smoke Audit Digest", { text: String(d.mcpSmokeAuditDigest) + " (readonlyOnly=" + String(d.readonlyOnly) + ", sequenceValid=" + String(d.sequenceValid) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.seekCapabilities && d.transports.a2uiHealthz) rows.push(["W8-13 Transports", { text: "seek=" + String(d.transports.seekCapabilities.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
+          if (d.marsCrossParityDigest) rows.push(["W8-14 MARS Cross Parity Digest", { text: String(d.marsCrossParityDigest) + " (bothZeroExemption=" + String(d.bothZeroExemption) + ", seedParityMatched=" + String(d.seedParityMatched) + ")", cls: "mono" }]);
+          if (d.contractDigests && d.contractDigests.coreSchedule && d.contractDigests.powEvidence) rows.push(["W8-14 Contract Digests", { text: "core=" + String(d.contractDigests.coreSchedule.packetDigest).slice(0, 16) + "..., pow=" + String(d.contractDigests.powEvidence.packetDigest).slice(0, 16) + "...", cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
           if (d.clean !== undefined) rows.push(["Image Clean Audit", { text: "clean=" + String(d.clean) + ", format=" + String(d.format || "") + ", bytes=" + String(d.byteLength ?? 0), cls: "mono" }]);
@@ -10043,6 +11684,17 @@ function renderHtml(nonce) {
       btnEdgeW702.addEventListener("click", () =>
         runLiveEdge("W7-02", "/api/edges/mars-decision-matrix-safety-audit", "MARS_DECISION_MATRIX -> POW_001_PILOT"),
       );
+      btnEdgeW813.addEventListener("click", () =>
+        runLiveEdge("W8-13", "/api/edges/mcp-public-readonly-smoke-audit", "MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ -> POW_001_PILOT"),
+      );
+      btnEdgeW813Write.addEventListener("click", () =>
+        runLiveEdge("W8-13", "/api/edges/mcp-public-readonly-smoke-audit", "MCP_PUBLIC_READONLY_SMOKE (Write Tool Rejected 422)", {
+          tools: ["meku_request_human"],
+        }),
+      );
+      btnEdgeW814.addEventListener("click", () =>
+        runLiveEdge("W8-14", "/api/edges/mars-cross-contract-parity", "MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE -> POW_001_PILOT"),
+      );
     })();
   </script>
 </body>
@@ -10069,7 +11721,54 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/human-cloud-pow-bundle-verify": Object.freeze(["POST"]),
   "/api/edges/mars-pow-evidence-packet-verify": Object.freeze(["POST"]),
   "/api/edges/mars-decision-matrix-safety-audit": Object.freeze(["POST"]),
+  "/api/edges/mcp-public-readonly-smoke-audit": Object.freeze(["POST"]),
+  "/api/edges/mars-cross-contract-parity": Object.freeze(["POST"]),
 });
+
+function buildWave8EdgesSummary(env) {
+  const a2uiBound = hasA2uiServiceBinding(env);
+  return [
+    {
+      edgeId: WAVE8_EDGES.W8_13.edgeId,
+      edge: WAVE8_EDGES.W8_13.edge,
+      producer: WAVE8_EDGES.W8_13.producer,
+      consumer: WAVE8_EDGES.W8_13.consumer,
+      route: WAVE8_EDGES.W8_13.route,
+      method: "POST",
+      contract: WAVE8_EDGES.W8_13.contract,
+      transport: a2uiBound ? "https_fetch+cloudflare_service_binding" : "https_fetch",
+      pinnedUpstreams: [
+        WAVE8_EDGES.W8_13.seekCapabilitiesUrl,
+        WAVE8_EDGES.W8_13.a2uiHealthzUrl,
+      ],
+      maxUpstreamBytes: WAVE8_EDGES.W8_13.maxUpstreamBytes,
+      expectedUpstreamContentType: WAVE8_EDGES.W8_13.expectedMime,
+      redirectMode: WAVE8_EDGES.W8_13.redirectMode,
+      allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
+      stopVerdict: WAVE8_EDGES.W8_13.stopVerdict,
+    },
+    {
+      edgeId: WAVE8_EDGES.W8_14.edgeId,
+      edge: WAVE8_EDGES.W8_14.edge,
+      producer: WAVE8_EDGES.W8_14.producer,
+      consumer: WAVE8_EDGES.W8_14.consumer,
+      route: WAVE8_EDGES.W8_14.route,
+      method: "POST",
+      contract: WAVE8_EDGES.W8_14.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [
+        WAVE8_EDGES.W8_14.coreScheduleUrl,
+        WAVE8_EDGES.W8_14.powEvidenceUrl,
+      ],
+      maxUpstreamBytes: WAVE8_EDGES.W8_14.maxUpstreamBytes,
+      expectedSeed: WAVE8_EDGES.W8_14.expectedSeed,
+      expectedUpstreamContentType: WAVE8_EDGES.W8_14.expectedMime,
+      redirectMode: WAVE8_EDGES.W8_14.redirectMode,
+      zeroRuleZeroExemptions: true,
+      stopVerdict: WAVE8_EDGES.W8_14.stopVerdict,
+    },
+  ];
+}
 
 function buildWave7EdgesSummary() {
   return [
@@ -10327,6 +12026,8 @@ async function routeRequest(request, env = {}) {
         maxBundleSimBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
         maxMarsPowPacketUpstreamBytes: MAX_MARS_POW_PACKET_UPSTREAM_BYTES,
         maxMarsDecisionMatrixUpstreamBytes: MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES,
+        maxMcpReadonlySmokeUpstreamBytes: MAX_MCP_READONLY_SMOKE_UPSTREAM_BYTES,
+        maxMarsCrossParityUpstreamBytes: MAX_MARS_CROSS_PARITY_UPSTREAM_BYTES,
         upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
         rules: {
           unpaidOnly: true,
@@ -10359,11 +12060,14 @@ async function routeRequest(request, env = {}) {
           "/api/edges/human-cloud-pow-bundle-verify": ["POST"],
           "/api/edges/mars-pow-evidence-packet-verify": ["POST"],
           "/api/edges/mars-decision-matrix-safety-audit": ["POST"],
+          "/api/edges/mcp-public-readonly-smoke-audit": ["POST"],
+          "/api/edges/mars-cross-contract-parity": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
         wave6Edges: buildWave6EdgesSummary(),
         wave7Edges: buildWave7EdgesSummary(),
+        wave8Edges: buildWave8EdgesSummary(env),
       },
       200,
       {},
@@ -10417,6 +12121,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/mars-decision-matrix-safety-audit") {
     return handleEdgeMarsDecisionMatrixSafetyAudit(request);
+  }
+
+  if (pathname === "/api/edges/mcp-public-readonly-smoke-audit") {
+    return handleEdgeMcpPublicReadonlySmokeAudit(request, env);
+  }
+
+  if (pathname === "/api/edges/mars-cross-contract-parity") {
+    return handleEdgeMarsCrossContractParity(request);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

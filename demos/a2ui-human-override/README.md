@@ -4,7 +4,8 @@
 
 ## Try it
 
-- Previous hosted interactive challenge: https://huggingface.co/spaces/MEKU-SI/meku-human-override
+- Live hosted synthetic demo: https://meku-human-override-a2ui.mekusi-team.workers.dev/
+- Previous hosted interactive challenge (archived): https://huggingface.co/spaces/MEKU-SI/meku-human-override
 - Public source for this **A2UI protocol sample**: [index.html](index.html)
 - Free installable agent instructions: [MEKU Human Override skill](../../skills/meku-human-override/SKILL.md)
 - MEKU Human Cloud public MCP check: https://meku.farm/first-contact.html

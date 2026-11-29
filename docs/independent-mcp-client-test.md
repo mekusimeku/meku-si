@@ -65,7 +65,7 @@ Evidence type: LIVE PUBLIC READ | LOCAL SIMULATION
 - **No authentication material** in a public report: no API keys, Authorization headers, cookies, session IDs, private URLs, wallet seeds, signed transactions, user IDs, private request IDs or personal data.
 - **No live human task requests, payments, subscriptions, or autonomous execution.** Public discovery does not grant access to protected tools.
 - MEKU human requests, when separately authorized, require operator review and human choice, including the right to refuse and STOP.
-- The [official MCP Registry entry](https://registry.modelcontextprotocol.io/v0/servers?search=meku) is `farm.meku/human-cloud`. This project-issued invitation is not a new protocol, an official MCP certification, or a security audit.
+- The [official MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers?search=farm.meku) is `farm.meku/human-cloud`. This project-issued invitation is not a new protocol, an official MCP certification, or a security audit.
 - Do not assume that a successful `initialize` proves a full agent integration. No unaffiliated developer is claimed to have completed this test unless they actually submit verified evidence.
 
 **More:** [MCP reference](mcp-reference.md) · [security and human consent](security-and-consent.md) · [public README](../README.md) · [MEKU Trust & Progress](https://meku.farm/trust).

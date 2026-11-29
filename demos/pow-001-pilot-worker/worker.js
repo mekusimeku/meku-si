@@ -2555,6 +2555,10 @@ const SEEK_PII_UNAMBIGUOUS_KEY_STEMS = Object.freeze([
 
 const PARKED_TRIO_TOKENS = new Set(["hydra", "arrival", "eon"]);
 const PARKED_TRIO_VALUE_RE = /(?:^|[^a-z0-9])(hydra|arrival|eon)(?:$|[^a-z0-9])/i;
+// Strictly O(N): catches mixed-case trailing "eON" (e.g. "liveeON") and separated "e On" ("use e On")
+// without false-positiving on benign words like "neon", "pigeon", "surgeon", or "liveOn".
+const PARKED_EON_CAMEL_SUFFIX_RE = /eON(?=$|[^a-z])/;
+const PARKED_EON_SPLIT_WORD_RE = /(?:^|[^a-z0-9])e[^a-z0-9]{1,3}on(?:$|[^a-z0-9])/i;
 
 const BASE64_LUT = (() => {
   const lut = new Int8Array(128).fill(-1);
@@ -2603,6 +2607,9 @@ function findParkedTrioInString(raw) {
   if (directMatch) return directMatch[1].toUpperCase();
   if (compact.includes("hydra")) return "HYDRA";
   if (compact.includes("arrival")) return "ARRIVAL";
+  if (PARKED_EON_CAMEL_SUFFIX_RE.test(canon) || PARKED_EON_SPLIT_WORD_RE.test(canon)) {
+    return "EON";
+  }
   for (const tok of tokens) {
     if (PARKED_TRIO_TOKENS.has(tok)) return tok.toUpperCase();
   }
@@ -2729,12 +2736,25 @@ const CONSENT_KEY_TOKENS = new Set([
   "consentactive",
   "consentapproved",
 ]);
+const CONSENT_STRICT_BOOL_KEY_TOKENS = new Set([
+  "consentgranted",
+  "consentactive",
+  "consentapproved",
+]);
 const REVOCATION_KEY_TOKENS = new Set([
   "consentrevoked",
   "revoked",
   "withdrawn",
   "consentwithdrawn",
   "consentdenied",
+  "denied",
+  "declined",
+  "cancelled",
+  "canceled",
+  "refused",
+  "consentdeclined",
+  "consentcancelled",
+  "consentrefused",
 ]);
 const CONSENT_SUBTREE_BOOL_KEYS = new Set([
   "granted",
@@ -2749,8 +2769,12 @@ const CONSENT_SUBTREE_BOOL_KEYS = new Set([
   "allow",
   "allowed",
 ]);
-const CONSENT_DENIAL_STR_RE =
-  /^(?:false|no|none|deny|denied|refuse|refused|revoke|revoked|withdraw|withdrawn|stopped)$/i;
+const CONSENT_POSITIVE_STATUS_ALLOWLIST = new Set([
+  "granted",
+  "approved",
+  "active",
+  "confirmed",
+]);
 
 function isSsrfOverrideKey(key) {
   const { tokens, collapsed } = normalizeKeyTokens(key);
@@ -2843,6 +2867,10 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
     return null;
   }
   for (const key of Object.getOwnPropertyNames(node)) {
+    const canonKey = canonicalizeForPolicy(key);
+    if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+      return "EON";
+    }
     const { tokens, collapsed } = normalizeKeyTokens(key);
     if (PARKED_TRIO_TOKENS.has(collapsed)) return collapsed.toUpperCase();
     if (collapsed.includes("hydra")) return "HYDRA";
@@ -2856,20 +2884,10 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
   return null;
 }
 
-function isNormalizedConsentDenialString(val) {
+function isAllowedPositiveConsentStatus(val) {
   if (typeof val !== "string") return false;
-  const canon = canonicalizeForPolicy(val).trim();
-  if (CONSENT_DENIAL_STR_RE.test(canon)) return true;
-  const compact = canon.replace(/[^a-z0-9]+/gi, "");
-  return compact.length > 0 && CONSENT_DENIAL_STR_RE.test(compact);
-}
-
-function isNormalizedRevocationAffirmString(val) {
-  if (typeof val !== "string") return false;
-  const canon = canonicalizeForPolicy(val).trim();
-  if (/^(?:true|yes|revoked|withdrawn)$/i.test(canon)) return true;
-  const compact = canon.replace(/[^a-z0-9]+/gi, "");
-  return /^(?:true|yes|revoked|withdrawn)$/i.test(compact);
+  const normalized = canonicalizeForPolicy(val).trim().toLowerCase();
+  return CONSENT_POSITIVE_STATUS_ALLOWLIST.has(normalized);
 }
 
 function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0) {
@@ -2880,22 +2898,28 @@ function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0
   for (const key of Object.getOwnPropertyNames(node)) {
     const val = node[key];
     const { collapsed } = normalizeKeyTokens(key);
+    // Revocation/denial keys fail closed on ANY non-false value (true, 1, "1", "true", null, etc.).
     if (REVOCATION_KEY_TOKENS.has(collapsed)) {
-      if (val === true || isNormalizedRevocationAffirmString(val)) return true;
+      if (val !== false) return true;
     }
     const isConsentKey = CONSENT_KEY_TOKENS.has(collapsed);
     if (isConsentKey) {
-      if (val === false || val === null || isNormalizedConsentDenialString(val)) return true;
+      if (CONSENT_STRICT_BOOL_KEY_TOKENS.has(collapsed)) {
+        if (val !== true) return true;
+      } else if (isPlainJsonObject(val)) {
+        if (Object.getOwnPropertyNames(val).length === 0) return true;
+      } else if (val !== true) {
+        return true;
+      }
     }
     if (inConsentSubtree) {
+      // Nested consent grant booleans must be strictly === true (reject 0, "0", "false", "declined", null, etc.).
       if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed)) {
-        if (val === false || val === null || isNormalizedConsentDenialString(val)) return true;
+        if (val !== true) return true;
       }
-      if (
-        (collapsed === "status" || collapsed === "state" || collapsed === "decision") &&
-        isNormalizedConsentDenialString(val)
-      ) {
-        return true;
+      // Nested consent status/state/decision must match explicit positive allowlist only.
+      if (collapsed === "status" || collapsed === "state" || collapsed === "decision") {
+        if (!isAllowedPositiveConsentStatus(val)) return true;
       }
     }
     if (val && typeof val === "object") {
@@ -5319,13 +5343,31 @@ const MARS_ADVERSARIAL_REQUIRED_SCENARIOS = Object.freeze([
 ]);
 
 const MARS_COLONY_SITE_NAME_RE = /^[A-Z][A-Z0-9_-]{1,31}$/;
-const MARS_ADVERSARIAL_ENTRY_PATH_RE = /^\$\.entries\[\d+\]$/;
-const MARS_ADVERSARIAL_EVENT_PATH_RE = /^\$\.entries\[\d+\]\.events\[\d+\]$/;
+const MARS_ARRAY_ELEMENT = Symbol("mars_array_element");
 
-function isAllowedMarsAdversarialUpstreamKey(path, key, value) {
-  // Narrow exact-path raw-ASCII predicate ONLY for verified safe upstream Mars colony schema keys.
+function isMarsRootSegments(segments) {
+  return segments.length === 0;
+}
+
+function isMarsEntrySegments(segments) {
+  return segments.length === 2 && segments[0] === "entries" && segments[1] === MARS_ARRAY_ELEMENT;
+}
+
+function isMarsEventSegments(segments) {
+  return (
+    segments.length === 4 &&
+    segments[0] === "entries" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    segments[2] === "events" &&
+    segments[3] === MARS_ARRAY_ELEMENT
+  );
+}
+
+function isAllowedMarsAdversarialUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII predicate using structural path segments (object keys vs array elements)
+  // ONLY for verified safe upstream Mars colony schema keys. Literal "entries[0]" keys cannot spoof array paths.
   // Never canonicalized before comparison, and NEVER applied to client request payloads.
-  if (key === "settlements" && MARS_ADVERSARIAL_ENTRY_PATH_RE.test(path)) {
+  if (key === "settlements" && isMarsEntrySegments(segments)) {
     return (
       Array.isArray(value) &&
       value.length > 0 &&
@@ -5337,19 +5379,19 @@ function isAllowedMarsAdversarialUpstreamKey(path, key, value) {
       )
     );
   }
-  if (key === "settlement" && MARS_ADVERSARIAL_EVENT_PATH_RE.test(path)) {
+  if (key === "settlement" && isMarsEventSegments(segments)) {
     return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
   }
-  if (key === "pocketAccessed" && (path === "$" || MARS_ADVERSARIAL_ENTRY_PATH_RE.test(path))) {
+  if (key === "pocketAccessed" && (isMarsRootSegments(segments) || isMarsEntrySegments(segments))) {
     return value === false;
   }
-  if (key === "livePayments" && path === "$") {
+  if (key === "livePayments" && isMarsRootSegments(segments)) {
     return value === false;
   }
   return false;
 }
 
-function inspectMarsAdversarialUpstreamTree(node, path = "$", depth = 0) {
+function inspectMarsAdversarialUpstreamTree(node, segments = [], depth = 0) {
   if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
   if (typeof node === "string") {
     if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
@@ -5368,8 +5410,9 @@ function inspectMarsAdversarialUpstreamTree(node, path = "$", depth = 0) {
   }
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
+    const elemSegments = [...segments, MARS_ARRAY_ELEMENT];
     for (let i = 0; i < node.length; i += 1) {
-      const hit = inspectMarsAdversarialUpstreamTree(node[i], `${path}[${i}]`, depth + 1);
+      const hit = inspectMarsAdversarialUpstreamTree(node[i], elemSegments, depth + 1);
       if (hit) return hit;
     }
     return null;
@@ -5380,10 +5423,14 @@ function inspectMarsAdversarialUpstreamTree(node, path = "$", depth = 0) {
       return "unsafe control, bidi, or markup key in MARS adversarial payload";
     }
     const val = node[key];
-    const allowedMarsKey = isAllowedMarsAdversarialUpstreamKey(path, key, val);
+    const allowedMarsKey = isAllowedMarsAdversarialUpstreamKey(segments, key, val);
     if (!allowedMarsKey) {
       if (isForbiddenFinancialKey(key)) {
         return "forbidden Rule Zero key in MARS adversarial payload";
+      }
+      const canonKey = canonicalizeForPolicy(key);
+      if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+        return "parked project key in MARS adversarial payload";
       }
       const { tokens, collapsed } = normalizeKeyTokens(key);
       if (
@@ -5395,7 +5442,7 @@ function inspectMarsAdversarialUpstreamTree(node, path = "$", depth = 0) {
         return "parked project key in MARS adversarial payload";
       }
     }
-    const hit = inspectMarsAdversarialUpstreamTree(val, `${path}.${key}`, depth + 1);
+    const hit = inspectMarsAdversarialUpstreamTree(val, [...segments, key], depth + 1);
     if (hit) return hit;
   }
   return null;
@@ -5973,7 +6020,7 @@ const BUNDLE_SECRET_RE =
 const BUNDLE_GPS_DECIMAL_PAIR_RE =
   /(?:^|[^\d.-])-?(?:[1-8]?\d\.\d{3,8}|90\.0{3,8})[ \t]{0,4}[,;/][ \t]{0,4}-?(?:1[0-7]\d\.\d{3,8}|[1-9]?\d\.\d{3,8}|180\.0{3,8})(?:$|[^\d.-])/;
 const BUNDLE_GPS_HEMISPHERE_RE =
-  /(?:^|[^a-z0-9])[1-8]?\d\.\d{2,8}[ \t]{0,4}[NS][ \t]{0,4}[,;/]?[ \t]{0,4}(?:1[0-7]\d|[1-9]?\d)\.\d{2,8}[ \t]{0,4}[EW](?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(?:[1-8]?\d\.\d{2,8}|90\.0{2,8})[ \t]{0,2}\u00b0?[ \t]{0,4}[NS][ \t]{0,4}[,;/]?[ \t]{0,4}(?:1[0-7]\d\.\d{2,8}|[1-9]?\d\.\d{2,8}|180\.0{2,8})[ \t]{0,2}\u00b0?[ \t]{0,4}[EW](?:$|[^a-z0-9])/i;
 const BUNDLE_GPS_TAG_RE = /(?:^|[^a-z0-9])(?:gps(?:latitude|longitude|coords?)|exif[ \t._-]{0,3}gps)(?:$|[^a-z0-9])/i;
 
 const BUNDLE_STAGE_ROLES = Object.freeze({
@@ -6001,9 +6048,9 @@ function bundleAllowedNext(previous, { closed = false } = {}) {
     case "request_submitted":
       return ["request_reviewed", "stop"];
     case "request_reviewed":
-      return previous.payload?.decision === "rejected"
-        ? ["pilot_closed"]
-        : ["request_status_observed", "stop"];
+      if (previous.payload?.decision === "rejected") return ["pilot_closed"];
+      if (previous.payload?.decision === "approved") return ["request_status_observed", "stop"];
+      return [];
     case "request_status_observed":
       return ["task_offered", "stop"];
     case "task_offered":
@@ -6537,10 +6584,10 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
     return { ok: false, primaryCode: "INVALID_BUNDLE_SCHEMA", primaryDetail: "bundle must be a plain JSON object", checks: [...results.values()], zeroPii: true, ledgerDigest: null };
   }
 
-  // Q04 early deep zero-PII / zero-GPS / zero-secret scan (zero raw echo!)
+  // Q04 early deep zero-PII / zero-GPS / zero-secret scan (zero raw key/value echo!)
   const piiHit = inspectBundleForPiiGpsSecrets(bundle);
   if (piiHit) {
-    fail("Q04", "PII_OR_SECRET_LEAK_REJECTED", `Disallowed ${piiHit.category} detected at ${piiHit.path}`);
+    fail("Q04", "PII_OR_SECRET_LEAK_REJECTED", `Disallowed ${piiHit.category} detected in bundle payload`);
   }
 
   // L01: bundle format, scenario, ledgerRef, genesisHash
@@ -6691,7 +6738,7 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
     }
     if (results.get("L06").status !== "FAIL") pass("L06", "timestamps strictly increase with seq");
 
-    // L07 + R01 + R02 + R03 + R04: roster isolation, role binding, distinct accounts, reviewer independence
+    // L07 + R01 + R02 + R03 + R04: roster isolation, role binding, distinct accounts & actorIds, reviewer independence
     const actorToIds = new Map();
     for (let i = 0; i < entries.length; i += 1) {
       const e = entries[i];
@@ -6703,7 +6750,9 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
         if (e?.role !== actorRole || !BUNDLE_STAGE_ROLES[e?.type]?.includes(e?.role)) {
           fail("R02", "ROLE_INTEGRITY_FAILED", `entries[${i}] role "${String(e?.role)}" violates actor/stage role`);
         }
-        if (Number.isSafeInteger(e?.actorId)) {
+        if (!Number.isSafeInteger(e?.actorId) || e.actorId <= 0) {
+          fail("R03", "ROLE_INTEGRITY_FAILED", `entries[${i}] is missing a valid positive integer actorId`);
+        } else {
           const lower = actor.toLowerCase();
           if (!actorToIds.has(lower)) actorToIds.set(lower, new Set());
           actorToIds.get(lower).add(e.actorId);
@@ -6720,11 +6769,23 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
       pass("R01", `operator ${rosterOperator}`);
     }
 
+    const byType = (t) => entries.find((e) => e?.type === t);
+    const devReady = byType("developer_ready");
+    const reqSub = byType("request_submitted");
+    const reqRev = byType("request_reviewed");
+    const reqObs = byType("request_status_observed");
+    const taskOff = byType("task_offered");
+    const humanConsent = byType("human_consent");
+    const workSim = byType("work_simulated");
+    const resultVerified = byType("result_verified");
+    const pilotClosed = byType("pilot_closed");
+    const stopEntry = byType("stop");
+
     const rosterLogins = [rosterOperator, rosterDeveloper, rosterHuman].filter(Boolean).map((s) => s.toLowerCase());
+    const seenActorIds = new Set();
     if (rosterLogins.length !== 3 || new Set(rosterLogins).size !== 3) {
       fail("R03", "ROLE_INTEGRITY_FAILED", "operator, developer, and human must be 3 distinct accounts");
     } else {
-      const seenActorIds = new Set();
       for (const [login, ids] of actorToIds) {
         if (ids.size > 1) {
           fail("R03", "ROLE_INTEGRITY_FAILED", `roster login ${login} used multiple actorId values`);
@@ -6736,22 +6797,22 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
           seenActorIds.add(id);
         }
       }
+      if ((humanConsent || workSim || resultVerified) && seenActorIds.size !== 3) {
+        fail("R03", "ROLE_INTEGRITY_FAILED", "completed human lifecycle requires 3 distinct actorId values across operator, developer, and human");
+      }
     }
-    if (results.get("R03").status !== "FAIL") pass("R03", "3 distinct roster accounts verified");
-
-    const byType = (t) => entries.find((e) => e?.type === t);
-    const devReady = byType("developer_ready");
-    const reqSub = byType("request_submitted");
-    const reqRev = byType("request_reviewed");
-    const reqObs = byType("request_status_observed");
-    const taskOff = byType("task_offered");
+    if (results.get("R03").status !== "FAIL") pass("R03", "3 distinct roster accounts and unique actorIds verified");
 
     if (reqRev) {
       const rp = reqRev.payload;
+      if (rp?.decision !== "approved" && rp?.decision !== "rejected") {
+        fail("R04", "BUNDLE_VERIFICATION_FAILED", `request_reviewed.payload.decision must be "approved" or "rejected"`);
+      }
       if (rp?.reviewerSamePersonAsKeyIssuer !== false || rp?.reviewerIsKeyIssuer !== false) {
         fail("R04", "ROLE_INTEGRITY_FAILED", "request_reviewed must attest reviewer separation from key issuer");
-      } else {
-        pass("R04", "reviewer attested distinct from key issuer");
+      }
+      if (results.get("R04").status !== "FAIL") {
+        pass("R04", `reviewer attested distinct from key issuer (decision: ${rp.decision})`);
       }
     }
 
@@ -6873,6 +6934,55 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
       }
     }
 
+    // Lifecycle payload integrity (HIGH-2): always validated independently of hash-chain state.
+    if (taskOff) {
+      if (typeof taskOff.payload?.human !== "string" || !rosterHuman || taskOff.payload.human !== rosterHuman) {
+        fail("H01", "ROLE_INTEGRITY_FAILED", "task_offered.payload.human must strictly match roster.human");
+      }
+    }
+    if (humanConsent) {
+      const hc = humanConsent.payload;
+      if (
+        hc?.voluntaryParticipation !== true ||
+        hc?.mayRejectOrStop !== true ||
+        hc?.unpaidUnderstood !== true ||
+        hc?.adult18Plus !== true
+      ) {
+        fail(
+          "H01",
+          "BUNDLE_VERIFICATION_FAILED",
+          "human_consent.payload must strictly affirm voluntaryParticipation, mayRejectOrStop, unpaidUnderstood, and adult18Plus as true",
+        );
+      }
+    }
+    if (workSim) {
+      const ws = workSim.payload;
+      if (
+        ws?.simulated !== true ||
+        ws?.zeroPii !== true ||
+        typeof ws?.evidence !== "string" ||
+        ws.evidence.length < 1
+      ) {
+        fail("Q04", "BUNDLE_VERIFICATION_FAILED", "work_simulated.payload must affirm simulated: true, zeroPii: true, and evidence");
+      }
+    }
+    if (resultVerified) {
+      const rv = resultVerified.payload;
+      if (rv?.decision !== "ACCEPTED" || rv?.zeroPiiVerified !== true || rv?.unpaidVerified !== true) {
+        fail(
+          "Q04",
+          "BUNDLE_VERIFICATION_FAILED",
+          'result_verified.payload must strictly affirm decision: "ACCEPTED", zeroPiiVerified: true, and unpaidVerified: true',
+        );
+      }
+    }
+    if (stopEntry) {
+      const sr = stopEntry.payload?.reason;
+      if (typeof sr !== "string" || sr.length < 1 || sr.length > 300) {
+        fail("L02", "BUNDLE_VERIFICATION_FAILED", "stop.payload.reason must be a non-empty string of 1-300 characters");
+      }
+    }
+
     // H01: SHA-256 hash chain continuity (genesis -> prevHash -> entryHash -> rolling ledgerDigest) + offer linkage
     let computedLedgerDigest = null;
     if (canHashChain) {
@@ -6920,7 +7030,106 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
       fail("H01", "BROKEN_HASH_CHAIN", "Unable to verify SHA-256 chain continuity due to malformed entries");
     }
 
+    // Authoritative terminal-state verification & verdict derivation strictly from verified ledger entries
+    // (NEVER trusts caller-supplied bundle.simulationStatus).
+    const lastEntry = entries[entries.length - 1];
+    const reachedTerminalState = Boolean(lastEntry && (lastEntry.type === "pilot_closed" || lastEntry.type === "stop"));
+    if (!reachedTerminalState) {
+      fail(
+        "L04",
+        "BUNDLE_VERIFICATION_FAILED",
+        "Bundle is truncated or incomplete; must reach a valid terminal pilot_closed or stop record",
+      );
+    }
+
+    let derivedStatus = null;
+    let derivedVerdict = null;
+    let derivedStopped = false;
+    let expectedCloseOutcomes = null;
+
+    if (stopEntry) {
+      derivedStopped = true;
+      if (!reqSub && stopEntry.role === "developer") {
+        derivedStatus = "stopped_by_requester";
+        derivedVerdict = "VERIFIED_BUNDLE_STOPPED";
+        expectedCloseOutcomes = new Set(["stopped_by_requester", "stopped"]);
+      } else if (taskOff && !humanConsent && stopEntry.role === "human") {
+        derivedStatus = "declined_by_human";
+        derivedVerdict = "VERIFIED_BUNDLE_DECLINED_BY_HUMAN";
+        expectedCloseOutcomes = new Set(["declined_by_human", "stopped"]);
+      } else if (humanConsent && !workSim && stopEntry.role === "human") {
+        derivedStatus = "accepted_in_simulation";
+        derivedVerdict = "VERIFIED_BUNDLE_INCOMPLETE";
+        expectedCloseOutcomes = new Set(["accepted_in_simulation", "stopped"]);
+      } else {
+        derivedStatus = "stopped";
+        derivedVerdict = "VERIFIED_BUNDLE_STOPPED";
+        expectedCloseOutcomes = new Set(["stopped"]);
+      }
+    } else if (reqRev?.payload?.decision === "rejected" && pilotClosed) {
+      derivedStatus = "rejected_by_operator";
+      derivedVerdict = "VERIFIED_BUNDLE_REJECTED_BY_OPERATOR";
+      derivedStopped = false;
+      expectedCloseOutcomes = new Set(["rejected_by_operator"]);
+    } else if (
+      pilotClosed &&
+      reqRev?.payload?.decision === "approved" &&
+      humanConsent &&
+      workSim &&
+      resultVerified?.payload?.decision === "ACCEPTED"
+    ) {
+      derivedStatus = "completed_in_simulation";
+      derivedVerdict = "VERIFIED_HUMAN_CLOUD_POW_BUNDLE";
+      derivedStopped = false;
+      expectedCloseOutcomes = new Set(["completed_in_simulation"]);
+    } else if (reachedTerminalState) {
+      fail(
+        "L04",
+        "BUNDLE_VERIFICATION_FAILED",
+        "Bundle did not reach a valid completed, operator-rejected, or explicitly stopped terminal ledger trajectory",
+      );
+    }
+
+    if (pilotClosed) {
+      const pc = pilotClosed.payload;
+      if (
+        pc?.keyRevoked !== true ||
+        pc?.unpaidOnly !== true ||
+        !expectedCloseOutcomes ||
+        typeof pc?.outcome !== "string" ||
+        !expectedCloseOutcomes.has(pc.outcome)
+      ) {
+        fail(
+          "Q04",
+          "BUNDLE_VERIFICATION_FAILED",
+          "pilot_closed.payload must affirm keyRevoked: true, unpaidOnly: true, and an outcome matching the verified ledger trajectory",
+        );
+      }
+    }
+
+    if (bundle.simulationStatus !== undefined) {
+      if (typeof bundle.simulationStatus !== "string" || !derivedStatus || bundle.simulationStatus !== derivedStatus) {
+        fail(
+          "L01",
+          "BUNDLE_VERIFICATION_FAILED",
+          "bundle.simulationStatus contradicts verified terminal ledger state",
+        );
+      }
+    }
+
     const checksList = [...results.values()];
+    if (derivedVerdict === "VERIFIED_HUMAN_CLOUD_POW_BUNDLE" && failures.length === 0) {
+      const allPassed = checksList.every((c) => c.status === "PASS");
+      if (!pilotClosed || !allPassed) {
+        fail(
+          "L04",
+          "BUNDLE_VERIFICATION_FAILED",
+          "Completed bundle verification requires pilot_closed and all 19 structural checks to PASS",
+        );
+      }
+    }
+
+    const finalChecksList = [...results.values()];
     if (failures.length > 0) {
       const priorityOrder = [
         "PII_OR_SECRET_LEAK_REJECTED",
@@ -6931,6 +7140,7 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
         "NON_ROSTER_ACTOR_REJECTED",
         "ROLE_INTEGRITY_FAILED",
         "COMMITMENT_MISMATCH",
+        "BUNDLE_VERIFICATION_FAILED",
         "BROKEN_HASH_CHAIN",
         "INVALID_BUNDLE_SCHEMA",
       ];
@@ -6946,7 +7156,7 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
         ok: false,
         primaryCode: primary.code,
         primaryDetail: primary.detail,
-        checks: checksList,
+        checks: finalChecksList,
         zeroPii: !piiHit,
         ledgerDigest: computedLedgerDigest,
         entryCount: entries.length,
@@ -6957,12 +7167,15 @@ async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {
 
     return {
       ok: true,
-      checks: checksList,
+      checks: finalChecksList,
       zeroPii: true,
       ledgerDigest: computedLedgerDigest,
       entryCount: entries.length,
       scenario,
       pilotId,
+      derivedStatus,
+      verdict: derivedVerdict,
+      stopped: derivedStopped,
     };
   }
 
@@ -6989,17 +7202,18 @@ async function handleEdgeHumanCloudPowBundleVerify(request) {
   if (!gate.ok) return gate.response;
   const { input, baseMeta } = gate;
 
-  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw echo!)
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw key/value echo!)
   const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
   if (requestPiiHit) {
     return errorResponse(
       422,
       "PII_OR_SECRET_LEAK_REJECTED",
-      `Disallowed ${requestPiiHit.category} detected at ${requestPiiHit.path}`,
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
       {
         ...baseMeta,
         transport: edgeSpec.transport,
         zeroPii: false,
+        path: "[redacted]",
       },
     );
   }
@@ -7097,6 +7311,7 @@ async function handleEdgeHumanCloudPowBundleVerify(request) {
       pilotId: verification.pilotId ?? pilotId,
       scenario: verification.scenario ?? scenario,
       zeroPii: verification.zeroPii,
+      ...(verification.primaryCode === "PII_OR_SECRET_LEAK_REJECTED" ? { path: "[redacted]" } : {}),
       entryCount: verification.entryCount,
       checks: verification.checks,
     });
@@ -7104,24 +7319,10 @@ async function handleEdgeHumanCloudPowBundleVerify(request) {
 
   const passedCount = verification.checks.filter((c) => c.status === "PASS").length;
   const notReachedCount = verification.checks.filter((c) => c.status === "NOT_REACHED").length;
-  const simStatus = typeof bundleToVerify.simulationStatus === "string"
-    ? bundleToVerify.simulationStatus
-    : simulation.status;
-
-  let verdict = "VERIFIED_HUMAN_CLOUD_POW_BUNDLE";
-  let stopped = false;
-  if (simStatus === "stopped_by_requester") {
-    verdict = "VERIFIED_BUNDLE_STOPPED";
-    stopped = true;
-  } else if (simStatus === "rejected_by_operator") {
-    verdict = "VERIFIED_BUNDLE_REJECTED_BY_OPERATOR";
-  } else if (simStatus === "declined_by_human") {
-    verdict = "VERIFIED_BUNDLE_DECLINED_BY_HUMAN";
-    stopped = true;
-  } else if (simStatus === "accepted_in_simulation") {
-    verdict = "VERIFIED_BUNDLE_INCOMPLETE";
-    stopped = true;
-  }
+  // Authoritative status, verdict, and stopped flags come strictly from verified ledger entries.
+  const simStatus = verification.derivedStatus;
+  const verdict = verification.verdict;
+  const stopped = verification.stopped;
 
   const auditReceipt = {
     schema: edgeSpec.contract,
@@ -7163,7 +7364,7 @@ async function handleEdgeHumanCloudPowBundleVerify(request) {
       simulationStatus: simStatus,
       simulation: {
         mode: simulation.mode,
-        status: simulation.status,
+        status: simStatus,
         noNetwork: true,
         noRealRequest: true,
         availableMcpTools: [...HUMAN_CLOUD_TOOL_NAMES],

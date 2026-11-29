@@ -4278,3 +4278,346 @@ test("Wave 6 UI cards & GET /contract backwards compatibility: rotating nonce CS
   assert.equal(c.maxMarsAdversarialUpstreamBytes, 32768);
   assert.equal(c.maxBundleSimBodyBytes, 16384);
 });
+
+// ---------------------------------------------------------------------------
+// 12. V-W6-MEKUSI Audit Regressions (HIGH-1, HIGH-2, MEDIUM-1, LOW-2..5)
+
+async function resignHumanCloudBundle(bundle) {
+  const cloned = structuredClone(bundle);
+  let prevHash = cloned.genesisHash;
+  let rolling = await workerMod.sha256Hex(
+    `${workerMod.WAVE6_EDGES.W6_05.contract}|${cloned.pilotId}|${cloned.genesisHash}`,
+  );
+  for (let i = 0; i < cloned.entries.length; i += 1) {
+    const entry = cloned.entries[i];
+    entry.prevHash = prevHash;
+    const unsigned = { ...entry };
+    delete unsigned.entryHash;
+    entry.entryHash = await workerMod.sha256Hex(workerMod.canonicalize(unsigned));
+    prevHash = entry.entryHash;
+    rolling = await workerMod.sha256Hex(`${rolling}|${entry.entryHash}`);
+  }
+  cloned.ledgerDigest = rolling;
+  return cloned;
+}
+
+test("V-W6-MEKUSI HIGH-1: W6-05 rejects truncated/incomplete bundles and contradicting simulationStatus, deriving authoritative verdict strictly from ledger entries", async () => {
+  const { bundle: fullBundle } = await workerMod.buildHumanCloudPowBundle({
+    pilotId: "POW-SYNTHETIC-H1",
+    scenario: "storefront_hours",
+  });
+
+  // 1. Truncated 1-entry [pilot_opened] bundle (valid hash chain!) claiming completed_in_simulation -> 422 BUNDLE_VERIFICATION_FAILED
+  const trunc1 = await resignHumanCloudBundle({
+    ...structuredClone(fullBundle),
+    entries: fullBundle.entries.slice(0, 1),
+    simulationStatus: "completed_in_simulation",
+  });
+  const rTrunc1 = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: trunc1,
+  });
+  assert.equal(rTrunc1.status, 422);
+  assert.equal((await rTrunc1.json()).code, "BUNDLE_VERIFICATION_FAILED");
+
+  // 2. Truncated 1-entry [pilot_opened] bundle with simulationStatus omitted -> 422 BUNDLE_VERIFICATION_FAILED
+  const truncNoStatus = structuredClone(trunc1);
+  delete truncNoStatus.simulationStatus;
+  const rTrunc2 = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: truncNoStatus,
+  });
+  assert.equal(rTrunc2.status, 422);
+  assert.equal((await rTrunc2.json()).code, "BUNDLE_VERIFICATION_FAILED");
+
+  // 3. Truncated 5-entry mid-lifecycle bundle (valid hash chain!) -> 422 BUNDLE_VERIFICATION_FAILED
+  const trunc5 = await resignHumanCloudBundle({
+    ...structuredClone(fullBundle),
+    entries: fullBundle.entries.slice(0, 5),
+  });
+  delete trunc5.simulationStatus;
+  const rTrunc5 = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: trunc5,
+  });
+  assert.equal(rTrunc5.status, 422);
+  assert.equal((await rTrunc5.json()).code, "BUNDLE_VERIFICATION_FAILED");
+
+  // 4. Full completed bundle with contradicting simulationStatus ("stopped_by_requester" without any stop record) -> 422 BUNDLE_VERIFICATION_FAILED
+  const contradictCompleted = {
+    ...structuredClone(fullBundle),
+    simulationStatus: "stopped_by_requester",
+  };
+  const rContradict1 = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: contradictCompleted,
+  });
+  assert.equal(rContradict1.status, 422);
+  assert.equal((await rContradict1.json()).code, "BUNDLE_VERIFICATION_FAILED");
+
+  // 5. Stopped bundle with contradicting simulationStatus ("completed_in_simulation") -> 422 BUNDLE_VERIFICATION_FAILED
+  const { bundle: stoppedBundle } = await workerMod.buildHumanCloudPowBundle({
+    pilotId: "POW-SYNTHETIC-H1-STOP",
+    scenario: "storefront_hours",
+    requesterApproves: false,
+  });
+  const rContradict2 = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: { ...structuredClone(stoppedBundle), simulationStatus: "completed_in_simulation" },
+  });
+  assert.equal(rContradict2.status, 422);
+  assert.equal((await rContradict2.json()).code, "BUNDLE_VERIFICATION_FAILED");
+
+  // 6. Valid completed bundle with simulationStatus omitted ignores caller requesterApproves:false and derives authoritative 19/19 completed verdict
+  const noStatusFull = structuredClone(fullBundle);
+  delete noStatusFull.simulationStatus;
+  const rAuth = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    requesterApproves: false,
+    bundle: noStatusFull,
+  });
+  assert.equal(rAuth.status, 200);
+  const bAuth = await rAuth.json();
+  assert.equal(bAuth.verdict, "VERIFIED_HUMAN_CLOUD_POW_BUNDLE");
+  assert.equal(bAuth.stopped, false);
+  assert.equal(bAuth.simulationStatus, "completed_in_simulation");
+  assert.equal(bAuth.checksSummary.passed, 19);
+  assert.equal(bAuth.checksSummary.notReached, 0);
+
+  // 7. Valid terminal explicit stop bundle [pilot_opened, developer_ready, stop] (without pilot_closed) passes as VERIFIED_BUNDLE_STOPPED
+  const terminalStopOnly = await resignHumanCloudBundle({
+    ...structuredClone(stoppedBundle),
+    entries: stoppedBundle.entries.slice(0, 3),
+  });
+  delete terminalStopOnly.simulationStatus;
+  const rTermStop = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    bundle: terminalStopOnly,
+  });
+  assert.equal(rTermStop.status, 200);
+  const bTermStop = await rTermStop.json();
+  assert.equal(bTermStop.verdict, "VERIFIED_BUNDLE_STOPPED");
+  assert.equal(bTermStop.stopped, true);
+  assert.equal(bTermStop.simulationStatus, "stopped_by_requester");
+});
+
+test("V-W6-MEKUSI HIGH-2: W6-05 enforces full lifecycle payloads (request_reviewed, task_offered.human, human_consent, result_verified, pilot_closed) and mandatory actorId on every entry", async () => {
+  const { bundle: baseBundle } = await workerMod.buildHumanCloudPowBundle({
+    pilotId: "POW-SYNTHETIC-H2",
+    scenario: "shelf_count",
+  });
+
+  const cases = [
+    [
+      "request_reviewed decision pending",
+      (b) => { b.entries[3].payload.decision = "pending"; },
+    ],
+    [
+      "request_reviewed decision omitted",
+      (b) => { delete b.entries[3].payload.decision; },
+    ],
+    [
+      "task_offered.payload.human mismatches roster.human",
+      (b) => { b.entries[5].payload.human = "other_human_account"; },
+    ],
+    [
+      "task_offered.payload.human omitted",
+      (b) => { delete b.entries[5].payload.human; },
+    ],
+    [
+      "human_consent voluntaryParticipation false",
+      (b) => { b.entries[6].payload.voluntaryParticipation = false; },
+    ],
+    [
+      "human_consent mayRejectOrStop false",
+      (b) => { b.entries[6].payload.mayRejectOrStop = false; },
+    ],
+    [
+      "human_consent unpaidUnderstood false",
+      (b) => { b.entries[6].payload.unpaidUnderstood = false; },
+    ],
+    [
+      "human_consent adult18Plus non-boolean",
+      (b) => { b.entries[6].payload.adult18Plus = "true"; },
+    ],
+    [
+      "result_verified decision REJECTED",
+      (b) => { b.entries[8].payload.decision = "REJECTED"; },
+    ],
+    [
+      "result_verified zeroPiiVerified false",
+      (b) => { b.entries[8].payload.zeroPiiVerified = false; },
+    ],
+    [
+      "result_verified unpaidVerified false",
+      (b) => { b.entries[8].payload.unpaidVerified = false; },
+    ],
+    [
+      "pilot_closed keyRevoked false",
+      (b) => { b.entries[9].payload.keyRevoked = false; },
+    ],
+    [
+      "pilot_closed unpaidOnly false",
+      (b) => { b.entries[9].payload.unpaidOnly = false; },
+    ],
+    [
+      "pilot_closed outcome mismatches completed trajectory",
+      (b) => { b.entries[9].payload.outcome = "stopped"; },
+    ],
+    [
+      "R03 missing actorId on developer entry",
+      (b) => { delete b.entries[1].actorId; },
+    ],
+    [
+      "R03 non-integer actorId on human entry",
+      (b) => { b.entries[6].actorId = "3001"; },
+    ],
+    [
+      "R03 zero actorId on operator entry",
+      (b) => { b.entries[0].actorId = 0; },
+    ],
+  ];
+
+  for (const [label, mutate] of cases) {
+    const mutated = structuredClone(baseBundle);
+    mutate(mutated);
+    const resigned = await resignHumanCloudBundle(mutated);
+    const r = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+      consentGranted: true,
+      scenario: "shelf_count",
+      bundle: resigned,
+    });
+    assert.equal(r.status, 422, `${label}: expected 422 even with valid re-signed hash chain`);
+    const body = await r.json();
+    assert.equal(body.ok, false);
+    assert.notEqual(body.code, "BROKEN_HASH_CHAIN", `${label}: must fail on lifecycle/role check, not hash`);
+  }
+});
+
+test("V-W6-MEKUSI MEDIUM-1: strict nested consent boolean & positive-status allowlist and fail-closed revocation keys with 0 fetches", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on invalid nested consent/revocation");
+  };
+
+  const invalidConsentPayloads = [
+    // Non-boolean / falsy nested consent grant values
+    { consentGranted: true, consent: { granted: 0 } },
+    { consentGranted: true, consent: { granted: "0" } },
+    { consentGranted: true, consent: { granted: "true" } },
+    { consentGranted: true, consent: { active: "false" } },
+    { consentGranted: true, consent: { approved: "declined" } },
+    { consentGranted: true, consent: { confirmed: "cancelled" } },
+    { consentGranted: true, nested: { consentGranted: 0 } },
+    { consentGranted: true, nested: { humanConsent: "declined" } },
+    { consentGranted: true, nested: { humanConsent: 0 } },
+    { consentGranted: true, consent: {} },
+    // Non-false revocation / denial keys
+    { consentGranted: true, consentRevoked: 1 },
+    { consentGranted: true, consentRevoked: "1" },
+    { consentGranted: true, consentRevoked: "true" },
+    { consentGranted: true, consentRevoked: "false" },
+    { consentGranted: true, revoked: 1 },
+    { consentGranted: true, denied: true },
+    { consentGranted: true, withdrawn: "1" },
+    { consentGranted: true, consent: { declined: 1 } },
+    { consentGranted: true, consent: { cancelled: true } },
+    // Non-allowlisted nested consent status/state/decision values
+    { consentGranted: true, consent: { status: "declined" } },
+    { consentGranted: true, consent: { status: "cancelled" } },
+    { consentGranted: true, consent: { status: "pending" } },
+    { consentGranted: true, consent: { state: "unknown" } },
+    { consentGranted: true, consent: { decision: "maybe" } },
+    { consentGranted: true, consent: { status: 1 } },
+  ];
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path } of [...WAVE6_EDGE_ROUTES, ...EDGE_ROUTES.slice(0, 1)]) {
+      for (const payload of invalidConsentPayloads) {
+        const res = await postJson(path, payload);
+        assert.equal(res.status, 403, `${path} must return 403 for ${JSON.stringify(payload)}`);
+        const body = await res.json();
+        assert.equal(body.code, "CONSENT_REQUIRED");
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+
+  // Positive allowlist check: strict true grant + allowlisted status + false revocation passes 200
+  const rOk = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    consent: { granted: true, active: true, status: "granted" },
+    consentRevoked: false,
+  });
+  assert.equal(rOk.status, 200);
+});
+
+test("V-W6-MEKUSI LOW-2..5: liveeON/use e On detection, structural Mars path segments, degree-symbol GPS, and redacted PII error path", async () => {
+  // LOW-2: catch liveeON & use e On while preserving zero false positives on neon / pigeon / surgeon / liveOn
+  for (const eonPayload of [
+    { consentGranted: true, note: "liveeON" },
+    { consentGranted: true, note: "use e On" },
+    { consentGranted: true, note: "start e.on mode" },
+    { consentGranted: true, liveeON: true },
+  ]) {
+    const r = await postJson("/api/edges/human-cloud-pow-bundle-verify", eonPayload);
+    assert.equal(r.status, 422, `must refuse EON obfuscation ${JSON.stringify(eonPayload)}`);
+    const b = await r.json();
+    assert.equal(b.code, "PARKED_PROJECT_REFUSED");
+    assert.equal(b.refusedProject, "EON");
+  }
+  for (const benignNote of ["neon sign", "pigeon on bench", "surgeon report", "liveOn status"]) {
+    const r = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+      consentGranted: true,
+      note: benignNote,
+    });
+    assert.equal(r.status, 200, `benign phrase "${benignNote}" must not false-positive`);
+  }
+
+  // LOW-3: literal "entries[0]" or "events[0]" keys cannot spoof Mars array-element paths -> 502 UPSTREAM_BOUNDARY_VIOLATION
+  const validMars = await makeMarsAdversarialBundleFixture();
+  const spoofRootEntriesKey = {
+    ...structuredClone(validMars),
+    "entries[0]": { settlements: [{ name: "ARES" }] },
+  };
+  const spoofEventKey = structuredClone(validMars);
+  spoofEventKey.entries[0]["events[0]"] = { settlement: "ARES" };
+  for (const spoofed of [spoofRootEntriesKey, spoofEventKey]) {
+    await withMockFetch(
+      async () => new Response(JSON.stringify(spoofed), { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/mars-adversarial-pow-audit", { consentGranted: true });
+        assert.equal(r.status, 502, "spoofed literal bracket key must fail closed 502");
+        assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // LOW-4: degree symbol ° in hemisphere GPS coordinates caught with 422 PII_OR_SECRET_LEAK_REJECTED
+  for (const degCoords of ["37.7749\u00b0 N, 122.4194\u00b0 W", "37.7749\u00b0N 122.4194\u00b0W"]) {
+    const r = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+      consentGranted: true,
+      note: `Location ${degCoords}`,
+    });
+    assert.equal(r.status, 422, `degree-symbol GPS "${degCoords}" must fail closed 422`);
+    const b = await r.json();
+    assert.equal(b.code, "PII_OR_SECRET_LEAK_REJECTED");
+    assert.equal(b.path, "[redacted]");
+    assert.ok(!JSON.stringify(b).includes("37.7749"));
+  }
+
+  // LOW-5: arbitrary unrecognized caller wrapper key name is NEVER echoed in 422 PII_OR_SECRET_LEAK_REJECTED
+  const WRAPPER_KEY_CANARY = "CANARY_SECRET_WRAPPER_KEY_999";
+  const rWrap = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+    consentGranted: true,
+    [WRAPPER_KEY_CANARY]: { note: "alice.hidden@private.example" },
+  });
+  assert.equal(rWrap.status, 422);
+  const bWrap = await rWrap.json();
+  assert.equal(bWrap.code, "PII_OR_SECRET_LEAK_REJECTED");
+  assert.equal(bWrap.path, "[redacted]");
+  assert.ok(!JSON.stringify(bWrap).includes(WRAPPER_KEY_CANARY), "wrapper key name must never be echoed");
+  assert.ok(!JSON.stringify(bWrap).includes("alice.hidden@private.example"), "raw email must never be echoed");
+});

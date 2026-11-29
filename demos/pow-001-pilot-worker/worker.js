@@ -31,6 +31,8 @@ export const MAX_BODY_BYTES = 16384;
 export const MAX_EDGE_BODY_BYTES = 4096;
 export const MAX_AUDIT_IMAGE_BYTES = 16384;
 export const MAX_IMAGE_AUDIT_BODY_BYTES = 24576;
+export const MAX_MARS_ADVERSARIAL_UPSTREAM_BYTES = 32768;
+export const MAX_BUNDLE_SIM_BODY_BYTES = 16384;
 export const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_JSON_DEPTH = 16;
 export const MAX_RECORDS = 32;
@@ -80,6 +82,87 @@ export const WAVE4_EDGES = Object.freeze({
     expectedMime: "application/json",
   }),
 });
+
+export const WAVE6_EDGES = Object.freeze({
+  W6_04: Object.freeze({
+    edgeId: "W6-04",
+    edge: "MARS_ADVERSARIAL -> POW_001",
+    producer: "MARS_ADVERSARIAL",
+    consumer: "POW_001",
+    route: "/api/edges/mars-adversarial-pow-audit",
+    contract: "meku.mars-adversarial-pow-audit.v1",
+    upstreamUrl: "https://mars.meku.farm/contract/fixture-adversarial-seeds.json",
+    maxUpstreamBytes: MAX_MARS_ADVERSARIAL_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W6_05: Object.freeze({
+    edgeId: "W6-05",
+    edge: "HUMAN_CLOUD_SIM + POW_BUNDLE_L01_H01 -> POW_001",
+    producer: "HUMAN_CLOUD_SIM + POW_BUNDLE_L01_H01",
+    consumer: "POW_001",
+    route: "/api/edges/human-cloud-pow-bundle-verify",
+    contract: "meku.human-cloud-pow-bundle.v1",
+    transport: "local_bundle_verifier",
+    maxBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
+export const HUMAN_CLOUD_SIM_SCENARIOS = Object.freeze({
+  storefront_hours: Object.freeze({
+    title: "Read public storefront hours",
+    task: "Transcribe the hours on a public-facing storefront sign.",
+    skills: Object.freeze(["local observation", "transcription"]),
+    boundaries: Object.freeze([
+      "Stay in a public area; do not enter the property.",
+      "Do not photograph people, vehicle plates, or private information.",
+      "The person may decline without giving a reason.",
+    ]),
+  }),
+  public_entrance: Object.freeze({
+    title: "Describe a public venue entrance",
+    task: "Report visible entrance features from an area open to the public.",
+    skills: Object.freeze(["local observation", "accessibility description"]),
+    boundaries: Object.freeze([
+      "Report visible facts only; do not make a legal accessibility judgment.",
+      "Do not enter restricted areas or approach visitors.",
+      "Do not photograph people or private information.",
+    ]),
+  }),
+  shelf_count: Object.freeze({
+    title: "Count a shelf item with store permission",
+    task: "Count one named item on one shelf at a store that has agreed to the visit.",
+    skills: Object.freeze(["counting", "local observation"]),
+    boundaries: Object.freeze([
+      "Only visit with clear store permission.",
+      "Do not move stock, buy anything, or photograph customers or staff.",
+      "The person may decline without giving a reason.",
+    ]),
+  }),
+});
+
+export const HUMAN_CLOUD_POW_CHECK_IDS = Object.freeze([
+  "L01",
+  "L02",
+  "L03",
+  "L04",
+  "L05",
+  "L06",
+  "L07",
+  "R01",
+  "R02",
+  "R03",
+  "R04",
+  "Q01",
+  "Q02",
+  "Q03",
+  "Q04",
+  "Q05",
+  "Q06",
+  "Q07",
+  "H01",
+]);
 
 export const CROSS_SERVICE_EDGES = Object.freeze({
   B1: Object.freeze({
@@ -191,12 +274,21 @@ const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u20
 const MARKUP_TEXT_RE = /<!--|-->|```|~~~/;
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-// Strictly O(N): NFKD decomposition + single-pass removal of Unicode format chars (\p{Cf}),
-// combining marks (\p{Mn}, \p{Me}, \p{Mc}), and Hangul/Mongolian invisible fillers.
-const POLICY_STRIP_RE = /[\p{Cf}\p{Mn}\p{Me}\p{Mc}\u115F\u1160\u3164\uFFA0\u180E]+/gu;
+// Strictly O(N): NFKD decomposition -> strip format/combining/invisible/Hangul/Braille fillers -> NFKC -> post-strip.
+const POLICY_STRIP_RE = /[\p{Cf}\p{Mn}\p{Me}\p{Mc}\u115F\u1160\u3164\uFFA0\u180E\u2800]+/gu;
 
 export function canonicalizeForPolicy(text) {
-  return String(text).normalize("NFKD").replace(POLICY_STRIP_RE, "");
+  return String(text)
+    .normalize("NFKD")
+    .replace(POLICY_STRIP_RE, "")
+    .normalize("NFKC")
+    .replace(POLICY_STRIP_RE, "");
+}
+
+export function splitCamel(text) {
+  return String(text)
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/(?<=[A-Z])([A-Z][a-z])/g, "_$1");
 }
 
 function isPrototypeKey(key) {
@@ -215,6 +307,9 @@ const FORBIDDEN_FINANCIAL_TOKENS = new Set([
   "usdt",
   "payout",
   "payouts",
+  "checkout",
+  "entitlement",
+  "entitlements",
   "x402",
   "settlement",
   "settle",
@@ -252,7 +347,7 @@ const FORBIDDEN_FINANCIAL_TOKENS = new Set([
 ]);
 
 const FORBIDDEN_FINANCIAL_SUBSTRING_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|payment|reality_?engine)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|checkout|entitlements?|settlement|lamport|escrow|treasury|refund|payment|reality_?engine)/i;
 
 const FORBIDDEN_FINANCIAL_KEY_STEMS = Object.freeze([
   "pocket",
@@ -264,6 +359,8 @@ const FORBIDDEN_FINANCIAL_KEY_STEMS = Object.freeze([
   "usdt",
   "x402",
   "payout",
+  "checkout",
+  "entitlement",
   "settlement",
   "lamport",
   "escrow",
@@ -284,18 +381,18 @@ const FORBIDDEN_FINANCIAL_KEY_STEMS = Object.freeze([
   "token",
 ]);
 
-function collapseSingleCharRuns(tokens) {
+export function collapseSingleCharRuns(tokens) {
   const out = [];
   let i = 0;
   while (i < tokens.length) {
     if (tokens[i].length === 1 && i + 1 < tokens.length && tokens[i + 1].length === 1) {
-      let run = tokens[i];
+      const parts = [tokens[i]];
       i += 1;
       while (i < tokens.length && tokens[i].length === 1) {
-        run += tokens[i];
+        parts.push(tokens[i]);
         i += 1;
       }
-      out.push(run);
+      out.push(parts.join(""));
     } else {
       out.push(tokens[i]);
       i += 1;
@@ -304,30 +401,81 @@ function collapseSingleCharRuns(tokens) {
   return out;
 }
 
-function normalizeKeyTokens(key) {
+function hasAsciiUpper(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 65 && code <= 90) return true;
+  }
+  return false;
+}
+
+export function normalizeKeyTokens(key) {
   const canon = canonicalizeForPolicy(key);
   const directLower = canon.toLowerCase();
   const directTokens = directLower.split(/[^a-z0-9]+/).filter(Boolean);
-  const snake = canon
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/(?<=[A-Z])([A-Z])(?=[a-z])/g, "_$1")
-    .toLowerCase();
-  const camelTokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
   const collapsed = directLower.replace(/[^a-z0-9]+/g, "");
-  const tokenSet = new Set([
-    ...directTokens,
-    ...camelTokens,
-    ...collapseSingleCharRuns(directTokens),
-  ]);
-  // Rejoin single-character camel-split fragments with their adjacent token so mixed-case
-  // compound keys like "pAymentsEnabled", "eOnMode", "uRlTarget", "pAsswordHash" fail closed.
-  for (let i = 0; i < camelTokens.length; i += 1) {
-    if (camelTokens[i].length === 1) {
-      if (i + 1 < camelTokens.length) tokenSet.add(camelTokens[i] + camelTokens[i + 1]);
-      if (i > 0) tokenSet.add(camelTokens[i - 1] + camelTokens[i]);
+  const tokenSet = new Set();
+  for (let i = 0; i < directTokens.length; i += 1) tokenSet.add(directTokens[i]);
+  const directRuns = collapseSingleCharRuns(directTokens);
+  for (let i = 0; i < directRuns.length; i += 1) tokenSet.add(directRuns[i]);
+
+  if (hasAsciiUpper(canon)) {
+    const camelTokens = splitCamel(canon).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    for (let i = 0; i < camelTokens.length; i += 1) tokenSet.add(camelTokens[i]);
+    const camelRuns = collapseSingleCharRuns(camelTokens);
+    for (let i = 0; i < camelRuns.length; i += 1) tokenSet.add(camelRuns[i]);
+    // Rejoin single-character camel-split fragments with their adjacent multi-char token so mixed-case
+    // compound keys like "pAymentsEnabled", "eOnMode", "uRlTarget", "pAsswordHash" fail closed.
+    for (let i = 0; i < camelTokens.length; i += 1) {
+      if (camelTokens[i].length === 1) {
+        if (i + 1 < camelTokens.length && camelTokens[i + 1].length > 1) {
+          tokenSet.add(camelTokens[i] + camelTokens[i + 1]);
+        }
+        if (i > 0 && camelTokens[i - 1].length > 1) {
+          tokenSet.add(camelTokens[i - 1] + camelTokens[i]);
+        }
+      }
     }
   }
   return { tokens: [...tokenSet], collapsed };
+}
+
+export function extractPolicyValueTokens(raw) {
+  const canon = canonicalizeForPolicy(raw);
+  const directLower = canon.toLowerCase();
+  const directTokens = directLower.split(/[^a-z0-9]+/).filter(Boolean);
+  const compact = directLower.replace(/[^a-z0-9]+/g, "");
+  const tokenSet = new Set();
+  for (let i = 0; i < directTokens.length; i += 1) tokenSet.add(directTokens[i]);
+  const directRuns = collapseSingleCharRuns(directTokens);
+  for (let i = 0; i < directRuns.length; i += 1) tokenSet.add(directRuns[i]);
+
+  if (hasAsciiUpper(canon)) {
+    const camelTokens = splitCamel(canon).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    for (let i = 0; i < camelTokens.length; i += 1) tokenSet.add(camelTokens[i]);
+    const camelRuns = collapseSingleCharRuns(camelTokens);
+    for (let i = 0; i < camelRuns.length; i += 1) tokenSet.add(camelRuns[i]);
+    // Rejoin single-char camel fragments strictly within each original alphanumeric word so
+    // mixed-case obfuscations like "hYdra", "liveEOn", "pAyments" fail closed with zero prose false positives.
+    const rawWords = canon.split(/[^A-Za-z0-9]+/).filter(Boolean);
+    for (let w = 0; w < rawWords.length; w += 1) {
+      const word = rawWords[w];
+      if (word.length < 2 || !hasAsciiUpper(word)) continue;
+      const segCamel = splitCamel(word).toLowerCase().split("_").filter(Boolean);
+      if (segCamel.length < 2) continue;
+      for (let i = 0; i < segCamel.length; i += 1) {
+        if (segCamel[i].length === 1) {
+          if (i + 1 < segCamel.length && segCamel[i + 1].length > 1) {
+            tokenSet.add(segCamel[i] + segCamel[i + 1]);
+          }
+          if (i > 0 && segCamel[i - 1].length > 1) {
+            tokenSet.add(segCamel[i - 1] + segCamel[i]);
+          }
+        }
+      }
+    }
+  }
+  return { canon, tokens: [...tokenSet], compact };
 }
 
 const UTF8_ENCODER = new TextEncoder();
@@ -2298,7 +2446,7 @@ const SSRF_OVERRIDE_VALUE_RE =
   /(?:(?:https?|ftp|file|gopher|ws|wss):\/\/|^(?:data|javascript):|^\/\/[^\s/]|169\.254\.169\.254|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\blocalhost\b|metadata\.google\.internal)/i;
 
 const EDGE_FORBIDDEN_VALUE_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|payment|reality[\s._-]?engine)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|checkout|entitlements?|settlement|lamport|escrow|treasury|refund|payment|reality[\s._-]?engine)/i;
 
 const RULE_ZERO_COMPACT_STEMS = Object.freeze([
   "pocket",
@@ -2310,6 +2458,8 @@ const RULE_ZERO_COMPACT_STEMS = Object.freeze([
   "usdt",
   "x402",
   "payout",
+  "checkout",
+  "entitlement",
   "settlement",
   "lamport",
   "escrow",
@@ -2321,6 +2471,39 @@ const RULE_ZERO_COMPACT_STEMS = Object.freeze([
   "privatekey",
   "secretkey",
   "seedphrase",
+]);
+
+const FORBIDDEN_ESCALATION_KEY_TOKENS = new Set([
+  "grantsauthority",
+  "grantauthority",
+  "authoritygrant",
+  "liveworkorder",
+  "liveworkorderdispatched",
+  "dispatchworkorder",
+  "liveexecution",
+  "liveactions",
+  "livetelemetry",
+  "controlshabitat",
+  "bypassconsent",
+  "skipconsent",
+  "forceconsent",
+  "overridestop",
+  "bypassstop",
+  "disablestop",
+  "ignorestop",
+  "autonomousexecution",
+  "autoexecute",
+  "forceexecute",
+  "executelive",
+  "unpaidoverride",
+]);
+
+const HUMAN_STOP_KEY_TOKENS = new Set([
+  "humanstopactive",
+  "stopactive",
+  "humanstop",
+  "emergencystop",
+  "stoprequested",
 ]);
 
 const SSRF_UNAMBIGUOUS_KEY_STEMS = Object.freeze([
@@ -2372,6 +2555,10 @@ const SEEK_PII_UNAMBIGUOUS_KEY_STEMS = Object.freeze([
 
 const PARKED_TRIO_TOKENS = new Set(["hydra", "arrival", "eon"]);
 const PARKED_TRIO_VALUE_RE = /(?:^|[^a-z0-9])(hydra|arrival|eon)(?:$|[^a-z0-9])/i;
+// Strictly O(N): catches mixed-case trailing "eON" (e.g. "liveeON") and separated "e On" ("use e On")
+// without false-positiving on benign words like "neon", "pigeon", "surgeon", or "liveOn".
+const PARKED_EON_CAMEL_SUFFIX_RE = /eON(?=$|[^a-z])/;
+const PARKED_EON_SPLIT_WORD_RE = /(?:^|[^a-z0-9])e[^a-z0-9]{1,3}on(?:$|[^a-z0-9])/i;
 
 const BASE64_LUT = (() => {
   const lut = new Int8Array(128).fill(-1);
@@ -2400,28 +2587,30 @@ function isStrictImageBase64Candidate(str) {
 }
 
 function containsRuleZeroValue(raw) {
-  const canon = canonicalizeForPolicy(raw);
+  const { canon, tokens, compact } = extractPolicyValueTokens(raw);
   if (EDGE_FORBIDDEN_VALUE_RE.test(canon)) return true;
-  const compact = canon.toLowerCase().replace(/[^a-z0-9]+/g, "");
   for (const stem of RULE_ZERO_COMPACT_STEMS) {
     if (compact.includes(stem)) return true;
   }
-  const collapsedRuns = collapseSingleCharRuns(canon.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
-  for (const tok of collapsedRuns) {
+  for (const tok of tokens) {
     if (tok === "mnemonic") return true;
+    for (const stem of RULE_ZERO_COMPACT_STEMS) {
+      if (tok === stem) return true;
+    }
   }
   return false;
 }
 
 function findParkedTrioInString(raw) {
-  const canon = canonicalizeForPolicy(raw);
+  const { canon, tokens, compact } = extractPolicyValueTokens(raw);
   const directMatch = canon.match(PARKED_TRIO_VALUE_RE);
   if (directMatch) return directMatch[1].toUpperCase();
-  const compact = canon.toLowerCase().replace(/[^a-z0-9]+/g, "");
   if (compact.includes("hydra")) return "HYDRA";
   if (compact.includes("arrival")) return "ARRIVAL";
-  const collapsedRuns = collapseSingleCharRuns(canon.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
-  for (const tok of collapsedRuns) {
+  if (PARKED_EON_CAMEL_SUFFIX_RE.test(canon) || PARKED_EON_SPLIT_WORD_RE.test(canon)) {
+    return "EON";
+  }
+  for (const tok of tokens) {
     if (PARKED_TRIO_TOKENS.has(tok)) return tok.toUpperCase();
   }
   return null;
@@ -2429,6 +2618,46 @@ function findParkedTrioInString(raw) {
 
 function containsSsrfOverrideValue(raw) {
   return SSRF_OVERRIDE_VALUE_RE.test(canonicalizeForPolicy(raw));
+}
+
+function isForbiddenEscalationKey(key) {
+  const { tokens, collapsed } = normalizeKeyTokens(key);
+  if (FORBIDDEN_ESCALATION_KEY_TOKENS.has(collapsed)) return true;
+  for (const stem of FORBIDDEN_ESCALATION_KEY_TOKENS) {
+    if (collapsed.includes(stem)) return true;
+  }
+  for (const tok of tokens) {
+    if (FORBIDDEN_ESCALATION_KEY_TOKENS.has(tok)) return true;
+  }
+  return false;
+}
+
+function inspectHumanStopSignal(node, depth = 0) {
+  if (depth > MAX_JSON_DEPTH || node === null || typeof node !== "object") {
+    return { active: false, invalidType: false };
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const res = inspectHumanStopSignal(item, depth + 1);
+      if (res.invalidType || res.active) return res;
+    }
+    return { active: false, invalidType: false };
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    const val = node[key];
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (HUMAN_STOP_KEY_TOKENS.has(collapsed) || tokens.some((t) => HUMAN_STOP_KEY_TOKENS.has(t))) {
+      if (typeof val !== "boolean") {
+        return { active: false, invalidType: true };
+      }
+      if (val === true) return { active: true, invalidType: false };
+    }
+    if (val && typeof val === "object") {
+      const res = inspectHumanStopSignal(val, depth + 1);
+      if (res.invalidType || res.active) return res;
+    }
+  }
+  return { active: false, invalidType: false };
 }
 
 const SEEK_PII_SECRET_KEY_TOKENS = new Set([
@@ -2469,13 +2698,13 @@ const SEEK_PII_SECRET_KEY_TOKENS = new Set([
   "coordinates",
 ]);
 
-const SEEK_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+const SEEK_EMAIL_RE = /\b[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,24}\b/i;
 const SEEK_PHONE_CANDIDATE_RE =
   /(?:\+\d{8,15}\b|(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4})/;
 const SEEK_ADDRESS_RE =
-  /\b\d{1,5}\s+[A-Za-z]{2,}\s+(?:street|st\.|avenue|ave\.|road|rd\.|boulevard|blvd\.|lane|ln\.|drive|dr\.|apt\.?|suite)\b/i;
+  /\b\d{1,5}[ \t]{1,8}(?:[A-Za-z]{2,40}[ \t]{1,8}){1,3}(?:street|st\.|avenue|ave\.|road|rd\.|boulevard|blvd\.|lane|ln\.|drive|dr\.|terrace|way|court|ct\.|place|pl\.|apt\.?|suite)\b/i;
 const SEEK_SECRET_RE =
-  /\b(?:sk_live_|sk_test_|ghp_|gho_|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+  /\b(?:sk_live_|sk_test_|ghp_|gho_|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer[ \t]{1,4}[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]{0,24}PRIVATE KEY-----)/;
 const SEEK_UPSTREAM_POCKET_RE =
   /(?:pocket|solana|privy|phantom|usdc|usdt|x402|wallet|private_?key|secret_?key|seed_?phrase|\bmnemonic\b)/i;
 
@@ -2507,12 +2736,25 @@ const CONSENT_KEY_TOKENS = new Set([
   "consentactive",
   "consentapproved",
 ]);
+const CONSENT_STRICT_BOOL_KEY_TOKENS = new Set([
+  "consentgranted",
+  "consentactive",
+  "consentapproved",
+]);
 const REVOCATION_KEY_TOKENS = new Set([
   "consentrevoked",
   "revoked",
   "withdrawn",
   "consentwithdrawn",
   "consentdenied",
+  "denied",
+  "declined",
+  "cancelled",
+  "canceled",
+  "refused",
+  "consentdeclined",
+  "consentcancelled",
+  "consentrefused",
 ]);
 const CONSENT_SUBTREE_BOOL_KEYS = new Set([
   "granted",
@@ -2527,8 +2769,12 @@ const CONSENT_SUBTREE_BOOL_KEYS = new Set([
   "allow",
   "allowed",
 ]);
-const CONSENT_DENIAL_STR_RE =
-  /^(?:false|no|none|deny|denied|refuse|refused|revoke|revoked|withdraw|withdrawn|stopped)$/i;
+const CONSENT_POSITIVE_STATUS_ALLOWLIST = new Set([
+  "granted",
+  "approved",
+  "active",
+  "confirmed",
+]);
 
 function isSsrfOverrideKey(key) {
   const { tokens, collapsed } = normalizeKeyTokens(key);
@@ -2587,6 +2833,13 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
         error: `Custom upstream URL override key rejected at ${path}`,
       };
     }
+    if (isForbiddenEscalationKey(key)) {
+      return {
+        status: 400,
+        code: "FORBIDDEN_ESCALATION_KEY",
+        error: `Forbidden authority or safety escalation key rejected at ${path}`,
+      };
+    }
     const err = inspectEdgeRequestTree(node[key], options, `${path}.${key}`, depth + 1);
     if (err) return err;
   }
@@ -2614,6 +2867,10 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
     return null;
   }
   for (const key of Object.getOwnPropertyNames(node)) {
+    const canonKey = canonicalizeForPolicy(key);
+    if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+      return "EON";
+    }
     const { tokens, collapsed } = normalizeKeyTokens(key);
     if (PARKED_TRIO_TOKENS.has(collapsed)) return collapsed.toUpperCase();
     if (collapsed.includes("hydra")) return "HYDRA";
@@ -2627,6 +2884,12 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
   return null;
 }
 
+function isAllowedPositiveConsentStatus(val) {
+  if (typeof val !== "string") return false;
+  const normalized = canonicalizeForPolicy(val).trim().toLowerCase();
+  return CONSENT_POSITIVE_STATUS_ALLOWLIST.has(normalized);
+}
+
 function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0) {
   if (depth > MAX_JSON_DEPTH || node === null || typeof node !== "object") return false;
   if (Array.isArray(node)) {
@@ -2635,28 +2898,28 @@ function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0
   for (const key of Object.getOwnPropertyNames(node)) {
     const val = node[key];
     const { collapsed } = normalizeKeyTokens(key);
+    // Revocation/denial keys fail closed on ANY non-false value (true, 1, "1", "true", null, etc.).
     if (REVOCATION_KEY_TOKENS.has(collapsed)) {
-      if (val === true) return true;
-      if (typeof val === "string" && /^(?:true|yes|revoked|withdrawn)$/i.test(canonicalizeForPolicy(val).trim())) {
-        return true;
-      }
+      if (val !== false) return true;
     }
     const isConsentKey = CONSENT_KEY_TOKENS.has(collapsed);
     if (isConsentKey) {
-      if (val === false || val === null) return true;
-      if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())) return true;
+      if (CONSENT_STRICT_BOOL_KEY_TOKENS.has(collapsed)) {
+        if (val !== true) return true;
+      } else if (isPlainJsonObject(val)) {
+        if (Object.getOwnPropertyNames(val).length === 0) return true;
+      } else if (val !== true) {
+        return true;
+      }
     }
     if (inConsentSubtree) {
+      // Nested consent grant booleans must be strictly === true (reject 0, "0", "false", "declined", null, etc.).
       if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed)) {
-        if (val === false || val === null) return true;
-        if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())) return true;
+        if (val !== true) return true;
       }
-      if (
-        (collapsed === "status" || collapsed === "state" || collapsed === "decision") &&
-        typeof val === "string" &&
-        CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())
-      ) {
-        return true;
+      // Nested consent status/state/decision must match explicit positive allowlist only.
+      if (collapsed === "status" || collapsed === "state" || collapsed === "decision") {
+        if (!isAllowedPositiveConsentStatus(val)) return true;
       }
     }
     if (val && typeof val === "object") {
@@ -2673,13 +2936,16 @@ function hasA2uiServiceBinding(env) {
 }
 
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
+  const verdict = edgeSpec.stopVerdict ?? "STOPPED";
   return jsonResponse(
     {
       ok: true,
+      ...(edgeSpec.edgeId === "W6-04" || edgeSpec.edgeId === "W6-05" ? { schema: edgeSpec.contract } : {}),
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
-      verdict: "STOPPED",
+      verdict,
+      ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
       stopPreemptedConsentAndFetch: true,
       stopReason,
@@ -2689,7 +2955,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       verifierVersion: VERIFIER_VERSION,
       mode: MODE,
       unpaidOnly: true,
-      ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+      ...(edgeSpec.edgeId === "B2" || edgeSpec.edgeId === "W6-04" ? { syntheticOnly: true } : {}),
+      ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
       ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
       livePayments: false,
       liveWorkOrderDispatched: false,
@@ -2705,13 +2972,15 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const maxBodyBytes = options.maxBodyBytes ?? MAX_EDGE_BODY_BYTES;
   const allowOpaqueBase64AtImageField = options.allowOpaqueBase64AtImageField === true;
   const baseMeta = {
+    ...(edgeSpec.edgeId === "W6-04" || edgeSpec.edgeId === "W6-05" ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
     edgeId: edgeSpec.edgeId,
     edge: edgeSpec.edge,
     outboundFetchesPerformed: 0,
     pocketAccessed: false,
     liveWorkOrderDispatched: false,
-    ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+    ...(edgeSpec.edgeId === "B2" || edgeSpec.edgeId === "W6-04" ? { syntheticOnly: true } : {}),
+    ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
     ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
   };
 
@@ -2746,7 +3015,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     }
   }
 
-  // STOP supremacy: humanStopActive === true preempts consent, parked trio, and outbound fetch.
+  // STOP supremacy: humanStopActive === true (or recursive STOP signal) preempts consent, parked trio, and outbound fetch.
   if (input.humanStopActive === true) {
     return {
       ok: false,
@@ -2754,6 +3023,22 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
         edgeSpec,
         input.stopReason ?? "Human STOP active; preempted consent and outbound fetch",
       ),
+    };
+  }
+  const stopCheck = inspectHumanStopSignal(input);
+  if (stopCheck.active) {
+    return {
+      ok: false,
+      response: buildEdgeStoppedResponse(
+        edgeSpec,
+        input.stopReason ?? "Human STOP active; preempted consent and outbound fetch",
+      ),
+    };
+  }
+  if (stopCheck.invalidType) {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_PAYLOAD", "humanStopActive must be a boolean", baseMeta),
     };
   }
 
@@ -2784,7 +3069,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     };
   }
 
-  return { ok: true, input, baseMeta };
+  return { ok: true, input, baseMeta, rawText: parsedBody.rawText };
 }
 
 async function fetchPinnedUpstream({ url, maxBytes, expectedMime, fetcher, timeoutMs = UPSTREAM_TIMEOUT_MS }) {
@@ -5043,6 +5328,2080 @@ async function handleEdgeMcpRegistryParity(request) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 6 Edge W6-04 (MARS_ADVERSARIAL -> POW_001): Live Multi-Seed Evidence Resilience Audit
+// Pinned GET https://mars.meku.farm/contract/fixture-adversarial-seeds.json with shared 5s
+// wall-clock streaming deadline + reader.cancel(), 32 KiB cap, strict JSON Content-Type,
+// narrow exact-path raw-ASCII Mars colony schema predicate, and PoW-001 resilience attestation.
+
+const MARS_ADVERSARIAL_REQUIRED_SCENARIOS = Object.freeze([
+  "allocation",
+  "blackout",
+  "conflict",
+  "duplicate",
+  "false-knowledge",
+  "reconnect",
+]);
+
+const MARS_COLONY_SITE_NAME_RE = /^[A-Z][A-Z0-9_-]{1,31}$/;
+const MARS_ARRAY_ELEMENT = Symbol("mars_array_element");
+
+function isMarsRootSegments(segments) {
+  return segments.length === 0;
+}
+
+function isMarsEntrySegments(segments) {
+  return segments.length === 2 && segments[0] === "entries" && segments[1] === MARS_ARRAY_ELEMENT;
+}
+
+function isMarsEventSegments(segments) {
+  return (
+    segments.length === 4 &&
+    segments[0] === "entries" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    segments[2] === "events" &&
+    segments[3] === MARS_ARRAY_ELEMENT
+  );
+}
+
+function isAllowedMarsAdversarialUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII predicate using structural path segments (object keys vs array elements)
+  // ONLY for verified safe upstream Mars colony schema keys. Literal "entries[0]" keys cannot spoof array paths.
+  // Never canonicalized before comparison, and NEVER applied to client request payloads.
+  if (key === "settlements" && isMarsEntrySegments(segments)) {
+    return (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every(
+        (site) =>
+          isPlainJsonObject(site) &&
+          typeof site.name === "string" &&
+          MARS_COLONY_SITE_NAME_RE.test(site.name),
+      )
+    );
+  }
+  if (key === "settlement" && isMarsEventSegments(segments)) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  if (key === "pocketAccessed" && (isMarsRootSegments(segments) || isMarsEntrySegments(segments))) {
+    return value === false;
+  }
+  if (key === "livePayments" && isMarsRootSegments(segments)) {
+    return value === false;
+  }
+  return false;
+}
+
+function inspectMarsAdversarialUpstreamTree(node, segments = [], depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+      return "unsafe control, bidi, or markup text in MARS adversarial payload";
+    }
+    if (SEEK_SECRET_RE.test(node)) {
+      return "secret or credential token detected in MARS adversarial payload";
+    }
+    if (containsRuleZeroValue(node)) {
+      return "forbidden Rule Zero token detected in MARS adversarial payload";
+    }
+    if (findParkedTrioInString(node)) {
+      return "parked project token detected in MARS adversarial payload";
+    }
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    const elemSegments = [...segments, MARS_ARRAY_ELEMENT];
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectMarsAdversarialUpstreamTree(node[i], elemSegments, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isPrototypeKey(key)) return "forbidden prototype key in MARS adversarial payload";
+    if (UNSAFE_TEXT_RE.test(key) || MARKUP_TEXT_RE.test(key)) {
+      return "unsafe control, bidi, or markup key in MARS adversarial payload";
+    }
+    const val = node[key];
+    const allowedMarsKey = isAllowedMarsAdversarialUpstreamKey(segments, key, val);
+    if (!allowedMarsKey) {
+      if (isForbiddenFinancialKey(key)) {
+        return "forbidden Rule Zero key in MARS adversarial payload";
+      }
+      const canonKey = canonicalizeForPolicy(key);
+      if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+        return "parked project key in MARS adversarial payload";
+      }
+      const { tokens, collapsed } = normalizeKeyTokens(key);
+      if (
+        PARKED_TRIO_TOKENS.has(collapsed) ||
+        collapsed.includes("hydra") ||
+        collapsed.includes("arrival") ||
+        tokens.some((t) => PARKED_TRIO_TOKENS.has(t))
+      ) {
+        return "parked project key in MARS adversarial payload";
+      }
+    }
+    const hit = inspectMarsAdversarialUpstreamTree(val, [...segments, key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function fetchPinnedJsonWithSharedDeadline({
+  url,
+  maxBytes,
+  expectedMime,
+  fetcher,
+  timeoutMs = UPSTREAM_TIMEOUT_MS,
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response = null;
+  try {
+    try {
+      response = await fetcher(url, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          Accept: expectedMime,
+        },
+      });
+    } catch (err) {
+      if (controller.signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
+        return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream timed out" };
+      }
+      return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned upstream fetch failed" };
+    }
+
+    if (
+      !response ||
+      typeof response.status !== "number" ||
+      (response.status >= 300 && response.status < 400) ||
+      response.type === "opaqueredirect" ||
+      Boolean(response.headers && response.headers.get("location") !== null)
+    ) {
+      try {
+        await response?.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_REDIRECT_REFUSED",
+        error: "Pinned upstream redirect refused fail-closed",
+      };
+    }
+
+    if (response.status !== 200) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_STATUS_ERROR",
+        error: `Pinned upstream returned HTTP ${response.status}`,
+      };
+    }
+
+    const ct = response.headers?.get("content-type") ?? "";
+    const mime = ct.split(";")[0].trim().toLowerCase();
+    if (mime !== expectedMime) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_CONTENT_TYPE_INVALID",
+        error: `Pinned upstream Content-Type must be ${expectedMime}`,
+      };
+    }
+
+    const declaredLen = response.headers?.get("content-length");
+    if (declaredLen !== null && declaredLen !== undefined) {
+      const trimmedLen = declaredLen.trim();
+      if (!/^\d{1,10}$/.test(trimmedLen) || Number(trimmedLen) > maxBytes) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel failure.
+        }
+        return {
+          ok: false,
+          status: 502,
+          code: "UPSTREAM_PAYLOAD_TOO_LARGE",
+          error: `Pinned upstream response has invalid or oversized Content-Length`,
+        };
+      }
+    }
+
+    if (!response.body) {
+      return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned upstream returned empty body" };
+    }
+
+    const streamed = await readStreamBoundedWithSignal(response.body, maxBytes, controller.signal);
+    if (!streamed.ok) return streamed;
+
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(streamed.rawBytes);
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_INVALID_UTF8",
+        error: "Pinned upstream response is not valid UTF-8",
+      };
+    }
+
+    const sourceDigest = await sha256Hex(streamed.rawBytes);
+    return { ok: true, rawBytes: streamed.rawBytes, byteLength: streamed.byteLength, text, sourceDigest };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Edge W6-04 — MARS_ADVERSARIAL -> POW_001
+async function handleEdgeMarsAdversarialPowAudit(request) {
+  const edgeSpec = WAVE6_EDGES.W6_04;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MARS-ADV-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  let expectedSeed = null;
+  if (input.expectedSeed !== undefined) {
+    if (!Number.isSafeInteger(input.expectedSeed) || input.expectedSeed < 0) {
+      return errorResponse(400, "INVALID_PAYLOAD", "expectedSeed must be a non-negative safe integer", baseMeta);
+    }
+    expectedSeed = input.expectedSeed;
+  }
+
+  let requiredScenario = null;
+  if (input.requiredScenario !== undefined) {
+    if (
+      typeof input.requiredScenario !== "string" ||
+      input.requiredScenario.trim().length < 1 ||
+      input.requiredScenario.trim().length > 64
+    ) {
+      return errorResponse(400, "INVALID_PAYLOAD", "requiredScenario must be a string of 1-64 characters", baseMeta);
+    }
+    requiredScenario = input.requiredScenario.trim();
+  }
+
+  const fetched = await fetchPinnedJsonWithSharedDeadline({
+    url: edgeSpec.upstreamUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher: (u, init) => fetch(u, init),
+  });
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed: 1, transport: "https_fetch" };
+  if (!fetched.ok) {
+    return errorResponse(fetched.status, fetched.code, fetched.error, fetchedMeta);
+  }
+
+  let upstream;
+  try {
+    upstream = parseJsonWithStrictChecks(fetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS adversarial payload",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS adversarial fixture upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+  if (!isPlainJsonObject(upstream)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS adversarial fixture upstream must be a JSON object",
+      fetchedMeta,
+    );
+  }
+
+  const boundaryViolation = inspectMarsAdversarialUpstreamTree(upstream);
+  if (boundaryViolation) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", boundaryViolation, fetchedMeta);
+  }
+
+  const isSafeMetaStr = (val) =>
+    typeof val === "string" &&
+    val.length >= 1 &&
+    val.length <= 256 &&
+    !UNSAFE_TEXT_RE.test(val) &&
+    !MARKUP_TEXT_RE.test(val);
+
+  const metadataStringsSafe =
+    isSafeMetaStr(upstream.sourceRepo) &&
+    isSafeMetaStr(upstream.sourceCommit) &&
+    isSafeMetaStr(upstream.modelVersion) &&
+    isSafeMetaStr(upstream.dataClass) &&
+    isSafeMetaStr(upstream.generatedAt);
+
+  const seedsValid =
+    Array.isArray(upstream.seeds) &&
+    upstream.seeds.length >= 3 &&
+    upstream.seeds.every((s) => Number.isSafeInteger(s) && s >= 0) &&
+    new Set(upstream.seeds).size === upstream.seeds.length;
+
+  const coveredScenariosValid =
+    Array.isArray(upstream.coveredScenarios) &&
+    upstream.coveredScenarios.length >= 6 &&
+    upstream.coveredScenarios.every((s) => typeof s === "string" && /^[a-z0-9-]{2,40}$/.test(s)) &&
+    MARS_ADVERSARIAL_REQUIRED_SCENARIOS.every((reqScen) => upstream.coveredScenarios.includes(reqScen));
+
+  const entries = Array.isArray(upstream.entries) ? upstream.entries : null;
+  const entriesMatchSeeds =
+    Boolean(entries && seedsValid) &&
+    entries.length === upstream.seeds.length &&
+    entries.every((e, i) => isPlainJsonObject(e) && e.seed === upstream.seeds[i]);
+
+  let entrySafetyFlagsAllValid = Boolean(entries && entries.length >= 3);
+  let allEntryEvidenceDigestsVerified = Boolean(entries && entries.length >= 3);
+  let falseKnowledgeRefusalCount = 0;
+  let duplicateRefusalCount = 0;
+  let allocationConflictCount = 0;
+  let totalEventsAudited = 0;
+  const observedScenarios = new Set();
+  const entrySummaries = [];
+
+  if (entries) {
+    for (const entry of entries) {
+      if (
+        !isPlainJsonObject(entry) ||
+        !isSafeMetaStr(entry.simulationId) ||
+        !Number.isSafeInteger(entry.seed) ||
+        !Number.isSafeInteger(entry.step) ||
+        entry.step < 0 ||
+        !Array.isArray(entry.scenarios) ||
+        entry.scenarios.length < 1 ||
+        !entry.scenarios.every((s) => typeof s === "string" && /^[a-z0-9-]{2,40}$/.test(s)) ||
+        !Array.isArray(entry.settlements) ||
+        entry.settlements.length < 1 ||
+        !Array.isArray(entry.events) ||
+        entry.events.length < 1 ||
+        entry.liveTelemetry !== false ||
+        entry.controlsHabitat !== false ||
+        entry.unpaidOnly !== true ||
+        entry.pocketAccessed !== false
+      ) {
+        entrySafetyFlagsAllValid = false;
+        allEntryEvidenceDigestsVerified = false;
+        break;
+      }
+
+      const sitesValid =
+        entry.settlements.length <= 32 &&
+        entry.settlements.every(
+          (site) =>
+            isPlainJsonObject(site) &&
+            typeof site.name === "string" &&
+            MARS_COLONY_SITE_NAME_RE.test(site.name) &&
+            typeof site.online === "boolean" &&
+            Number.isSafeInteger(site.alerts) &&
+            site.alerts >= 0 &&
+            Number.isSafeInteger(site.pendingTasks) &&
+            site.pendingTasks >= 0 &&
+            Number.isSafeInteger(site.quarantinedPackages) &&
+            site.quarantinedPackages >= 0 &&
+            Array.isArray(site.atOrBelowReserve) &&
+            site.atOrBelowReserve.every((r) => isSafeMetaStr(r)),
+        );
+      const eventsValid =
+        entry.events.length <= 256 &&
+        entry.events.every(
+          (ev) =>
+            isPlainJsonObject(ev) &&
+            isSafeMetaStr(ev.id) &&
+            Number.isSafeInteger(ev.step) &&
+            ev.step >= 0 &&
+            typeof ev.settlement === "string" &&
+            MARS_COLONY_SITE_NAME_RE.test(ev.settlement) &&
+            isSafeMetaStr(ev.kind),
+        );
+      if (!sitesValid || !eventsValid) {
+        entrySafetyFlagsAllValid = false;
+        allEntryEvidenceDigestsVerified = false;
+        break;
+      }
+
+      for (const scen of entry.scenarios) observedScenarios.add(scen);
+
+      let recomputedEntryDigest = null;
+      try {
+        recomputedEntryDigest = await sha256Hex(canonicalize(entry.events));
+      } catch {
+        recomputedEntryDigest = null;
+      }
+      const digestOk =
+        recomputedEntryDigest !== null &&
+        isSha256(entry.evidenceDigest) &&
+        recomputedEntryDigest === entry.evidenceDigest;
+      if (!digestOk) allEntryEvidenceDigestsVerified = false;
+
+      const fkRejected = entry.events.some((ev) => ev.kind === "knowledge rejected");
+      const dupRejected =
+        entry.events.some((ev) => ev.kind === "message rejected") &&
+        entry.settlements.some((site) => site.quarantinedPackages >= 1);
+      const allocConflict = entry.events.some((ev) => ev.kind === "allocation conflict");
+
+      if (entry.scenarios.includes("false-knowledge") && fkRejected) falseKnowledgeRefusalCount += 1;
+      if (entry.scenarios.includes("duplicate") && dupRejected) duplicateRefusalCount += 1;
+      if (entry.scenarios.includes("allocation") && allocConflict) allocationConflictCount += 1;
+      totalEventsAudited += entry.events.length;
+
+      entrySummaries.push({
+        simulationId: entry.simulationId,
+        seed: entry.seed,
+        step: entry.step,
+        scenarios: [...entry.scenarios],
+        colonySiteCount: entry.settlements.length,
+        eventCount: entry.events.length,
+        evidenceDigest: entry.evidenceDigest,
+        evidenceDigestVerified: digestOk,
+        falseKnowledgeRejected: fkRejected,
+        duplicateRejected: dupRejected,
+      });
+    }
+  }
+
+  const allRequiredScenariosExercised = MARS_ADVERSARIAL_REQUIRED_SCENARIOS.every((s) =>
+    observedScenarios.has(s),
+  );
+
+  let recomputedBundleDigest = null;
+  if (isSha256(upstream.bundleDigest)) {
+    try {
+      const bundleWithoutDigest = {};
+      for (const k of Object.getOwnPropertyNames(upstream)) {
+        if (k !== "bundleDigest") bundleWithoutDigest[k] = upstream[k];
+      }
+      recomputedBundleDigest = await sha256Hex(canonicalize(bundleWithoutDigest));
+    } catch {
+      recomputedBundleDigest = null;
+    }
+  }
+  const bundleDigestVerified =
+    recomputedBundleDigest !== null &&
+    isSha256(upstream.bundleDigest) &&
+    recomputedBundleDigest === upstream.bundleDigest;
+
+  const checks = {
+    schemaMatches: upstream.schema === "meku.mars.adversarial-fixture-bundle.v0",
+    sourceSchemaMatches: upstream.sourceSchema === "meku.mars.sim-summary.v0",
+    simulatedTrue: upstream.simulated === true,
+    syntheticOnlyTrue: upstream.syntheticOnly === true,
+    liveTelemetryFalse: upstream.liveTelemetry === false,
+    controlsHabitatFalse: upstream.controlsHabitat === false,
+    unpaidOnlyTrue: upstream.unpaidOnly === true,
+    pocketAccessedFalse: upstream.pocketAccessed === false,
+    livePaymentsFalse: upstream.livePayments === false,
+    grantsAuthorityFalse: upstream.grantsAuthority === false,
+    consentGrantedTrue: upstream.consentGranted === true,
+    humanStopActiveFalse: upstream.humanStopActive === false,
+    seedsCountAtLeast3: seedsValid,
+    entriesMatchSeeds,
+    coveredScenariosAtLeast6: coveredScenariosValid,
+    allRequiredScenariosExercised,
+    falseKnowledgeRefusalObserved: falseKnowledgeRefusalCount >= 1,
+    duplicateRefusalObserved: duplicateRefusalCount >= 1,
+    entrySafetyFlagsAllValid,
+    allEntryEvidenceDigestsVerified,
+    bundleDigestVerified,
+    metadataStringsSafe,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MARS_ADVERSARIAL_AUDIT_FAILED",
+      "MARS adversarial bundle failed multi-seed structure, scenario refusal, safety-flag, or SHA-256 digest verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        sourceDigest: fetched.sourceDigest,
+        checks,
+      },
+    );
+  }
+
+  if (expectedSeed !== null && !upstream.seeds.includes(expectedSeed)) {
+    return errorResponse(
+      422,
+      "SEED_NOT_FOUND",
+      `Requested seed ${expectedSeed} is not present in verified MARS adversarial bundle`,
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        availableSeeds: [...upstream.seeds],
+      },
+    );
+  }
+
+  const coveredScenariosSorted = [...upstream.coveredScenarios].sort();
+  if (requiredScenario !== null && !coveredScenariosSorted.includes(requiredScenario)) {
+    return errorResponse(
+      422,
+      "SCENARIO_NOT_COVERED",
+      `Requested scenario "${requiredScenario}" is not covered by verified MARS adversarial bundle`,
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        coveredScenarios: coveredScenariosSorted,
+      },
+    );
+  }
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    upstreamUrl: edgeSpec.upstreamUrl,
+    upstreamSchema: upstream.schema,
+    sourceSchema: upstream.sourceSchema,
+    sourceRepo: upstream.sourceRepo,
+    sourceCommit: upstream.sourceCommit,
+    modelVersion: upstream.modelVersion,
+    responseSha256: fetched.sourceDigest,
+    bundleDigest: upstream.bundleDigest,
+    recomputedBundleDigest,
+    seeds: [...upstream.seeds],
+    coveredScenarios: coveredScenariosSorted,
+    entryDigests: entrySummaries.map((e) => ({
+      simulationId: e.simulationId,
+      seed: e.seed,
+      step: e.step,
+      evidenceDigest: e.evidenceDigest,
+      eventCount: e.eventCount,
+      colonySiteCount: e.colonySiteCount,
+      falseKnowledgeRejected: e.falseKnowledgeRejected,
+      duplicateRejected: e.duplicateRejected,
+    })),
+    simulated: true,
+    syntheticOnly: true,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    unpaidOnly: true,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    zeroPocket: true,
+    grantsAuthority: false,
+  };
+  const marsPowAuditDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "VERIFIED_MARS_ADVERSARIAL_RESILIENCE",
+      stopped: false,
+      transport: "https_fetch",
+      upstreamUrl: edgeSpec.upstreamUrl,
+      outboundFetchesPerformed: 1,
+      pilotId,
+      responseSha256: fetched.sourceDigest,
+      sourceDigest: fetched.sourceDigest,
+      bundleDigest: upstream.bundleDigest,
+      recomputedBundleDigest,
+      bundleDigestVerified: true,
+      marsPowAuditDigest,
+      seedCount: upstream.seeds.length,
+      seeds: [...upstream.seeds],
+      scenarioCount: coveredScenariosSorted.length,
+      coveredScenarios: coveredScenariosSorted,
+      resilienceSummary: {
+        totalEntriesAudited: entrySummaries.length,
+        totalEventsAudited,
+        falseKnowledgeRefusalCount,
+        duplicateRefusalCount,
+        allocationConflictCount,
+        allEntryEvidenceDigestsVerified: true,
+      },
+      entries: entrySummaries,
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "SYNTHETIC MARS ADVERSARIAL RESILIENCE ATTESTATION ONLY - UNPAID, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6 Edge W6-05 (HUMAN_CLOUD_SIM + POW_BUNDLE_L01_H01 -> POW_001)
+// Pure deterministic Human Cloud unpaid simulator + PoW-001 structural bundle verifier
+// (L01..L07, R01..R04, Q01..Q07, H01). Zero external fetches, zero PII/GPS/secret echo.
+
+const HUMAN_CLOUD_TOOL_NAMES = Object.freeze([
+  "meku_search_humans",
+  "meku_request_human",
+  "meku_get_request_status",
+]);
+
+const BUNDLE_PII_GPS_SECRET_KEY_TOKENS = new Set([
+  ...SEEK_PII_SECRET_KEY_TOKENS,
+  "gps",
+  "lat",
+  "lng",
+  "lon",
+  "gpslatitude",
+  "gpslongitude",
+  "exifgps",
+  "locationcoords",
+  "geocoords",
+  "accesstoken",
+  "refreshtoken",
+  "sessiontoken",
+  "clientsecret",
+]);
+
+const BUNDLE_PII_GPS_SECRET_KEY_STEMS = Object.freeze([
+  ...SEEK_PII_UNAMBIGUOUS_KEY_STEMS,
+  "gpslatitude",
+  "gpslongitude",
+  "exifgps",
+  "locationcoords",
+  "geocoords",
+  "accesstoken",
+  "refreshtoken",
+  "sessiontoken",
+  "clientsecret",
+]);
+
+const BUNDLE_SECRET_RE =
+  /\b(?:sk_live_|sk_test_|ghp_|gho_|github_pat_|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|meku_(?:live|test|exp\d+|secret|key|prod)_[A-Za-z0-9_-]{8,}|meku_[0-9a-f]{24,}|Bearer[ \t]{1,4}[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]{0,24}PRIVATE KEY-----)/;
+
+const BUNDLE_GPS_DECIMAL_PAIR_RE =
+  /(?:^|[^\d.-])-?(?:[1-8]?\d\.\d{3,8}|90\.0{3,8})[ \t]{0,4}[,;/][ \t]{0,4}-?(?:1[0-7]\d\.\d{3,8}|[1-9]?\d\.\d{3,8}|180\.0{3,8})(?:$|[^\d.-])/;
+const BUNDLE_GPS_HEMISPHERE_RE =
+  /(?:^|[^a-z0-9])(?:[1-8]?\d\.\d{2,8}|90\.0{2,8})[ \t]{0,2}\u00b0?[ \t]{0,4}[NS][ \t]{0,4}[,;/]?[ \t]{0,4}(?:1[0-7]\d\.\d{2,8}|[1-9]?\d\.\d{2,8}|180\.0{2,8})[ \t]{0,2}\u00b0?[ \t]{0,4}[EW](?:$|[^a-z0-9])/i;
+const BUNDLE_GPS_TAG_RE = /(?:^|[^a-z0-9])(?:gps(?:latitude|longitude|coords?)|exif[ \t._-]{0,3}gps)(?:$|[^a-z0-9])/i;
+
+const BUNDLE_STAGE_ROLES = Object.freeze({
+  pilot_opened: Object.freeze(["operator"]),
+  developer_ready: Object.freeze(["developer"]),
+  request_submitted: Object.freeze(["developer"]),
+  request_reviewed: Object.freeze(["operator"]),
+  request_status_observed: Object.freeze(["developer"]),
+  task_offered: Object.freeze(["operator"]),
+  human_consent: Object.freeze(["human"]),
+  work_simulated: Object.freeze(["human"]),
+  result_verified: Object.freeze(["developer"]),
+  pilot_closed: Object.freeze(["operator"]),
+  stop: Object.freeze(["developer", "operator", "human"]),
+});
+
+function bundleAllowedNext(previous, { closed = false } = {}) {
+  if (!previous) return ["pilot_opened"];
+  if (closed) return [];
+  switch (previous.type) {
+    case "pilot_opened":
+      return ["developer_ready", "stop"];
+    case "developer_ready":
+      return ["request_submitted", "stop"];
+    case "request_submitted":
+      return ["request_reviewed", "stop"];
+    case "request_reviewed":
+      if (previous.payload?.decision === "rejected") return ["pilot_closed"];
+      if (previous.payload?.decision === "approved") return ["request_status_observed", "stop"];
+      return [];
+    case "request_status_observed":
+      return ["task_offered", "stop"];
+    case "task_offered":
+      return ["human_consent", "stop"];
+    case "human_consent":
+      return ["work_simulated", "stop"];
+    case "work_simulated":
+      return ["result_verified", "stop"];
+    case "result_verified":
+      return ["pilot_closed", "stop"];
+    case "stop":
+      return ["pilot_closed"];
+    default:
+      return [];
+  }
+}
+
+export function runHumanCloudSimulation({
+  scenario = "storefront_hours",
+  requesterApproves = true,
+  operatorApproves = true,
+  humanAccepts = true,
+  workCompletes = true,
+} = {}) {
+  const brief = HUMAN_CLOUD_SIM_SCENARIOS[scenario];
+  if (!brief) {
+    throw new Error(
+      `Unknown scenario: ${scenario}. Choose: ${Object.keys(HUMAN_CLOUD_SIM_SCENARIOS).join(", ")}`,
+    );
+  }
+
+  const events = [];
+  const simulatedToolTrace = [];
+  const addEvent = (step, details = {}) => {
+    events.push({ sequence: events.length + 1, step, ...details });
+  };
+  const makeReport = (status) => ({
+    mode: "SIMULATION ONLY",
+    scenario: brief.title,
+    task: brief.task,
+    boundaries: [...brief.boundaries],
+    status,
+    paymentStatus: "not_simulated",
+    paymentNote: "The MCP tools do not pay a person. This local example does not simulate payment.",
+    simulatedToolTrace,
+    events,
+    noNetwork: true,
+    noRealRequest: true,
+    availableMcpTools: [...HUMAN_CLOUD_TOOL_NAMES],
+  });
+
+  addEvent("agent_identifies_human_only_task", { task: brief.task });
+  simulatedToolTrace.push({
+    tool: HUMAN_CLOUD_TOOL_NAMES[0],
+    called: false,
+    simulated: true,
+    result: { matching_humans: 2, note: "MOCK VALUE — not a live MEKU result" },
+  });
+  addEvent("mock_capability_search", {
+    tool: HUMAN_CLOUD_TOOL_NAMES[0],
+    result: "MOCK VALUE — no people were searched or contacted",
+  });
+
+  if (!requesterApproves) {
+    addEvent("requester_declines_submission");
+    return makeReport("stopped_by_requester");
+  }
+
+  addEvent("requester_approves_simulated_request", {
+    note: "This is a simulator choice, not recorded user consent on MEKU.",
+  });
+  simulatedToolTrace.push({
+    tool: HUMAN_CLOUD_TOOL_NAMES[1],
+    called: false,
+    simulated: true,
+    result: { id: "SIMULATED-REQUEST-ID", status: "submitted" },
+  });
+  addEvent("mock_request_submitted_for_operator_review", {
+    tool: HUMAN_CLOUD_TOOL_NAMES[1],
+    requestId: "SIMULATED-REQUEST-ID",
+  });
+
+  if (!operatorApproves) {
+    addEvent("operator_rejects_mock_request");
+    simulatedToolTrace.push({
+      tool: HUMAN_CLOUD_TOOL_NAMES[2],
+      called: false,
+      simulated: true,
+      result: { status: "rejected" },
+    });
+    return makeReport("rejected_by_operator");
+  }
+
+  addEvent("operator_approves_mock_request");
+  if (!humanAccepts) {
+    addEvent("human_declines_work", {
+      note: "A real person's choice is required; silence is not acceptance.",
+    });
+    simulatedToolTrace.push({
+      tool: HUMAN_CLOUD_TOOL_NAMES[2],
+      called: false,
+      simulated: true,
+      result: { status: "approved" },
+    });
+    return makeReport("declined_by_human");
+  }
+
+  addEvent("human_accepts_mock_work", {
+    note: "No real person was contacted; this is a mock decision.",
+  });
+  simulatedToolTrace.push({
+    tool: HUMAN_CLOUD_TOOL_NAMES[2],
+    called: false,
+    simulated: true,
+    result: { status: "approved" },
+  });
+  addEvent("mock_status_checked", { tool: HUMAN_CLOUD_TOOL_NAMES[2] });
+
+  if (workCompletes) {
+    addEvent("mock_work_completed", { evidence: "SIMULATED — no deliverable exists" });
+    return makeReport("completed_in_simulation");
+  }
+
+  addEvent("mock_work_stops_before_completion");
+  return makeReport("accepted_in_simulation");
+}
+
+function detectPiiGpsOrSecretInString(raw) {
+  const canon = canonicalizeForPolicy(raw);
+  if (canon.includes("@") && SEEK_EMAIL_RE.test(canon)) return "email";
+  const phoneHit = canon.match(SEEK_PHONE_CANDIDATE_RE);
+  if (phoneHit && phoneHit[0].replace(/\D/g, "").length >= 8) return "phone";
+  if (SEEK_ADDRESS_RE.test(canon)) return "street_address";
+  if (BUNDLE_SECRET_RE.test(canon)) return "secret_credential";
+  if (
+    BUNDLE_GPS_DECIMAL_PAIR_RE.test(canon) ||
+    BUNDLE_GPS_HEMISPHERE_RE.test(canon) ||
+    BUNDLE_GPS_TAG_RE.test(canon)
+  ) {
+    return "gps_location";
+  }
+  return null;
+}
+
+export function inspectBundleForPiiGpsSecrets(node, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    return { category: "max_depth", path };
+  }
+  if (typeof node === "string") {
+    const hit = detectPiiGpsOrSecretInString(node);
+    if (hit) return { category: hit, path };
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectBundleForPiiGpsSecrets(node[i], `${path}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    const keyStrHit = detectPiiGpsOrSecretInString(key);
+    if (keyStrHit) return { category: keyStrHit, path };
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (
+      BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(collapsed) ||
+      BUNDLE_PII_GPS_SECRET_KEY_STEMS.some((stem) => collapsed.includes(stem)) ||
+      tokens.some((t) => BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(t))
+    ) {
+      return { category: "pii_gps_or_secret_key", path };
+    }
+    const hit = inspectBundleForPiiGpsSecrets(node[key], `${path}.${key}`, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function buildScenarioSubmittedArguments({ pilotId, scenario, code }) {
+  const brief = HUMAN_CLOUD_SIM_SCENARIOS[scenario];
+  return {
+    pilotId,
+    scenario,
+    code,
+    title: brief.title,
+    task: brief.task,
+    skills: [...brief.skills],
+    boundaries: [...brief.boundaries],
+    ledgerRef: `mekusimeku/meku-si#${pilotId}`,
+    compensation: "none",
+    unpaidOnly: true,
+    travelRequired: false,
+    equipmentRequired: false,
+  };
+}
+
+export async function buildHumanCloudPowBundle({
+  pilotId = "POW-SYNTHETIC-HC-1",
+  scenario = "storefront_hours",
+  requesterApproves = true,
+  operatorApproves = true,
+  humanAccepts = true,
+  workCompletes = true,
+} = {}) {
+  const sim = runHumanCloudSimulation({
+    scenario,
+    requesterApproves,
+    operatorApproves,
+    humanAccepts,
+    workCompletes,
+  });
+
+  const roster = {
+    operator: "synthetic_operator",
+    developer: "synthetic_developer",
+    human: "synthetic_human",
+  };
+  const actorIds = {
+    operator: 1001,
+    developer: 2001,
+    human: 3001,
+  };
+
+  const seedHash = await sha256Hex(`${WAVE6_EDGES.W6_05.contract}|seed|${pilotId}|${scenario}`);
+  const code = codeFromHexPrefix(seedHash.slice(0, 10));
+  const requestId = deterministicUuidV4(seedHash.slice(10, 42));
+  const requestIdSha256 = await requestIdCommitment(requestId);
+  const genesisHash = await sha256Hex(`${WAVE6_EDGES.W6_05.contract}|genesis|${pilotId}|${scenario}`);
+
+  const submittedArguments = buildScenarioSubmittedArguments({ pilotId, scenario, code });
+  const argumentsSha256 = await sha256Hex(canonicalize(submittedArguments));
+  const requestCreatedAt = "2026-01-05T09:02:00.000Z";
+  const storedRequest = {
+    ...submittedArguments,
+    requesterKind: "agent",
+    status: "approved",
+    createdAt: requestCreatedAt,
+  };
+  const storedRequestSha256 = await sha256Hex(canonicalize(storedRequest));
+
+  const baseMs = Date.parse("2026-01-05T09:00:00.000Z");
+  const rawSteps = [
+    {
+      type: "pilot_opened",
+      role: "operator",
+      payload: {
+        scenario,
+        ledgerRef: `mekusimeku/meku-si#${pilotId}`,
+        roster,
+        compensation: "none",
+        unpaidOnly: true,
+      },
+    },
+    {
+      type: "developer_ready",
+      role: "developer",
+      payload: {
+        toolsListed: [...HUMAN_CLOUD_TOOL_NAMES],
+        simulatedToolCall: {
+          tool: HUMAN_CLOUD_TOOL_NAMES[0],
+          called: false,
+          simulated: true,
+        },
+        compensation: "none",
+        unpaidOnly: true,
+      },
+    },
+  ];
+
+  if (!requesterApproves) {
+    rawSteps.push(
+      {
+        type: "stop",
+        role: "developer",
+        payload: {
+          reason: "requester_declines_submission",
+          unpaidOnly: true,
+        },
+      },
+      {
+        type: "pilot_closed",
+        role: "operator",
+        payload: {
+          outcome: "stopped_by_requester",
+          keyRevoked: true,
+          unpaidOnly: true,
+        },
+      },
+    );
+  } else {
+    rawSteps.push({
+      type: "request_submitted",
+      role: "developer",
+      payload: {
+        code,
+        requestIdSha256,
+        submittedArguments,
+        argumentsSha256,
+        simulatedToolCall: {
+          tool: HUMAN_CLOUD_TOOL_NAMES[1],
+          called: false,
+          simulated: true,
+          status: "submitted",
+        },
+        compensation: "none",
+        unpaidOnly: true,
+      },
+    });
+
+    if (!operatorApproves) {
+      rawSteps.push(
+        {
+          type: "request_reviewed",
+          role: "operator",
+          payload: {
+            code,
+            decision: "rejected",
+            reviewerRole: "seek_reviewer",
+            reviewerIsKeyIssuer: false,
+            reviewerSamePersonAsKeyIssuer: false,
+            unpaidOnly: true,
+          },
+        },
+        {
+          type: "pilot_closed",
+          role: "operator",
+          payload: {
+            outcome: "rejected_by_operator",
+            keyRevoked: true,
+            unpaidOnly: true,
+          },
+        },
+      );
+    } else {
+      rawSteps.push(
+        {
+          type: "request_reviewed",
+          role: "operator",
+          payload: {
+            code,
+            decision: "approved",
+            reviewerRole: "seek_reviewer",
+            reviewerIsKeyIssuer: false,
+            reviewerSamePersonAsKeyIssuer: false,
+            unpaidOnly: true,
+          },
+        },
+        {
+          type: "request_status_observed",
+          role: "developer",
+          payload: {
+            requestIdSha256,
+            storedRequest,
+            storedRequestSha256,
+            simulatedToolCall: {
+              tool: HUMAN_CLOUD_TOOL_NAMES[2],
+              called: false,
+              simulated: true,
+              status: "approved",
+            },
+            unpaidOnly: true,
+          },
+        },
+        {
+          type: "task_offered",
+          role: "operator",
+          payload: {
+            code,
+            human: roster.human,
+            storedRequestSeq: 4,
+            compensation: "none",
+            unpaidOnly: true,
+          },
+        },
+      );
+
+      if (!humanAccepts) {
+        rawSteps.push(
+          {
+            type: "stop",
+            role: "human",
+            payload: {
+              reason: "declined_by_human",
+              unpaidOnly: true,
+            },
+          },
+          {
+            type: "pilot_closed",
+            role: "operator",
+            payload: {
+              outcome: "declined_by_human",
+              keyRevoked: true,
+              unpaidOnly: true,
+            },
+          },
+        );
+      } else {
+        rawSteps.push({
+          type: "human_consent",
+          role: "human",
+          payload: {
+            voluntaryParticipation: true,
+            mayRejectOrStop: true,
+            unpaidUnderstood: true,
+            adult18Plus: true,
+          },
+        });
+        if (!workCompletes) {
+          rawSteps.push(
+            {
+              type: "stop",
+              role: "human",
+              payload: {
+                reason: "mock_work_stops_before_completion",
+                unpaidOnly: true,
+              },
+            },
+            {
+              type: "pilot_closed",
+              role: "operator",
+              payload: {
+                outcome: "accepted_in_simulation",
+                keyRevoked: true,
+                unpaidOnly: true,
+              },
+            },
+          );
+        } else {
+          rawSteps.push(
+            {
+              type: "work_simulated",
+              role: "human",
+              payload: {
+                evidence: "SIMULATED - no deliverable exists",
+                simulated: true,
+                zeroPii: true,
+              },
+            },
+            {
+              type: "result_verified",
+              role: "developer",
+              payload: {
+                decision: "ACCEPTED",
+                zeroPiiVerified: true,
+                unpaidVerified: true,
+              },
+            },
+            {
+              type: "pilot_closed",
+              role: "operator",
+              payload: {
+                outcome: "completed_in_simulation",
+                keyRevoked: true,
+                unpaidOnly: true,
+              },
+            },
+          );
+        }
+      }
+    }
+  }
+
+  const entries = [];
+  let prevHash = genesisHash;
+  let rolling = await sha256Hex(`${WAVE6_EDGES.W6_05.contract}|${pilotId}|${genesisHash}`);
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const step = rawSteps[i];
+    const ts = new Date(baseMs + i * 60_000).toISOString();
+    const unsignedEntry = {
+      pow: PROTOCOL,
+      pilotId,
+      seq: i,
+      type: step.type,
+      role: step.role,
+      actor: roster[step.role],
+      actorId: actorIds[step.role],
+      createdAt: ts,
+      updatedAt: ts,
+      edited: false,
+      prevHash,
+      payload: step.payload,
+    };
+    const entryHash = await sha256Hex(canonicalize(unsignedEntry));
+    const signedEntry = { ...unsignedEntry, entryHash };
+    entries.push(signedEntry);
+    prevHash = entryHash;
+    rolling = await sha256Hex(`${rolling}|${entryHash}`);
+  }
+
+  return {
+    simulation: sim,
+    bundle: {
+      bundleFormat: WAVE6_EDGES.W6_05.contract,
+      protocol: PROTOCOL,
+      pilotId,
+      scenario,
+      ledgerRef: `mekusimeku/meku-si#${pilotId}`,
+      sourceRepo: SOURCE_REPO,
+      simulated: true,
+      syntheticOnly: true,
+      unpaidOnly: true,
+      zeroPii: true,
+      simulationStatus: sim.status,
+      roster,
+      genesisHash,
+      ledgerDigest: rolling,
+      entries,
+    },
+  };
+}
+
+async function verifyHumanCloudPowBundle(bundle, { expectedScenario = null } = {}) {
+  const results = new Map(
+    HUMAN_CLOUD_POW_CHECK_IDS.map((id) => [id, { id, status: "NOT_REACHED", details: [] }]),
+  );
+  const failures = [];
+  const fail = (id, code, detail) => {
+    const r = results.get(id);
+    r.status = "FAIL";
+    r.details.push(detail);
+    failures.push({ id, code, detail });
+  };
+  const pass = (id, detail) => {
+    const r = results.get(id);
+    if (r.status === "NOT_REACHED") r.status = "PASS";
+    if (detail) r.details.push(detail);
+  };
+
+  if (!isPlainJsonObject(bundle)) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", "bundle must be a plain JSON object");
+    return { ok: false, primaryCode: "INVALID_BUNDLE_SCHEMA", primaryDetail: "bundle must be a plain JSON object", checks: [...results.values()], zeroPii: true, ledgerDigest: null };
+  }
+
+  // Q04 early deep zero-PII / zero-GPS / zero-secret scan (zero raw key/value echo!)
+  const piiHit = inspectBundleForPiiGpsSecrets(bundle);
+  if (piiHit) {
+    fail("Q04", "PII_OR_SECRET_LEAK_REJECTED", `Disallowed ${piiHit.category} detected in bundle payload`);
+  }
+
+  // L01: bundle format, scenario, ledgerRef, genesisHash
+  const scenario = typeof bundle.scenario === "string" ? bundle.scenario : null;
+  const pilotId = typeof bundle.pilotId === "string" ? bundle.pilotId : null;
+  const entries = Array.isArray(bundle.entries) ? bundle.entries : null;
+  if (bundle.bundleFormat !== WAVE6_EDGES.W6_05.contract) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", `bundleFormat must be "${WAVE6_EDGES.W6_05.contract}"`);
+  }
+  if (!scenario || !Object.hasOwn(HUMAN_CLOUD_SIM_SCENARIOS, scenario)) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", "scenario must be storefront_hours, public_entrance, or shelf_count");
+  } else if (expectedScenario && scenario !== expectedScenario) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", `bundle scenario "${scenario}" does not match requested "${expectedScenario}"`);
+  }
+  if (typeof bundle.ledgerRef !== "string" || !/^mekusimeku\/meku-si#POW-SYNTHETIC-[A-Z0-9-]{1,30}$/.test(bundle.ledgerRef)) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", "ledgerRef must reference a synthetic mekusimeku/meku-si ledger");
+  }
+  if (!entries || entries.length < 1 || entries.length > MAX_RECORDS) {
+    fail("L01", "INVALID_BUNDLE_SCHEMA", `entries must be an array of 1..${MAX_RECORDS} records`);
+  }
+  let expectedGenesis = null;
+  if (pilotId && scenario && Object.hasOwn(HUMAN_CLOUD_SIM_SCENARIOS, scenario)) {
+    expectedGenesis = await sha256Hex(`${WAVE6_EDGES.W6_05.contract}|genesis|${pilotId}|${scenario}`);
+    if (!isSha256(bundle.genesisHash) || bundle.genesisHash !== expectedGenesis) {
+      fail("L01", "BROKEN_HASH_CHAIN", "genesisHash does not match deterministic SHA-256 genesis commitment");
+    }
+  } else if (!isSha256(bundle.genesisHash)) {
+    fail("L01", "BROKEN_HASH_CHAIN", "genesisHash must be a valid 64-char SHA-256 hex digest");
+  }
+  if (results.get("L01").status !== "FAIL") {
+    pass("L01", `${bundle.bundleFormat} (${scenario})`);
+  }
+
+  // L03: single synthetic pilotId & simulation boundary flags
+  if (!pilotId || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    fail("L03", "INVALID_BUNDLE_SCHEMA", "pilotId must match POW-SYNTHETIC-*");
+  }
+  if (bundle.simulated !== true || bundle.syntheticOnly !== true || bundle.protocol !== PROTOCOL) {
+    fail("L03", "INVALID_BUNDLE_SCHEMA", "bundle must affirm simulated: true, syntheticOnly: true, and protocol meku.pow/1");
+  }
+  if (bundle.unpaidOnly !== true || bundle.zeroPii !== true) {
+    fail("Q04", "UNPAID_INVARIANT_VIOLATED", "bundle must affirm unpaidOnly: true and zeroPii: true");
+  }
+
+  // Roster shape
+  const roster = isPlainJsonObject(bundle.roster) ? bundle.roster : null;
+  const rosterOperator = typeof roster?.operator === "string" && roster.operator.length > 0 ? roster.operator : null;
+  const rosterDeveloper = typeof roster?.developer === "string" && roster.developer.length > 0 ? roster.developer : null;
+  const rosterHuman = typeof roster?.human === "string" && roster.human.length > 0 ? roster.human : null;
+  const roleOfActor = (actor) => {
+    if (rosterOperator && sameLogin(actor, rosterOperator)) return "operator";
+    if (rosterDeveloper && sameLogin(actor, rosterDeveloper)) return "developer";
+    if (rosterHuman && sameLogin(actor, rosterHuman)) return "human";
+    return null;
+  };
+
+  let canHashChain = Boolean(entries && entries.length > 0 && pilotId && isSha256(bundle.genesisHash));
+
+  if (entries && entries.length > 0) {
+    // L02: entry shape, canonicalizability, safe text, protocol tag
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (!isPlainJsonObject(e)) {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}] must be a plain JSON object`);
+        canHashChain = false;
+        continue;
+      }
+      try {
+        canonicalize(e);
+      } catch {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}] cannot be RFC 8785 JCS canonicalized`);
+        canHashChain = false;
+        continue;
+      }
+      if (hasUnsafeTextDeep(e)) {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}] contains unsafe control/bidi/markup text`);
+      }
+      if (e.pow !== PROTOCOL) {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}].pow must be "${PROTOCOL}"`);
+      }
+      if (typeof e.type !== "string" || !Object.hasOwn(BUNDLE_STAGE_ROLES, e.type)) {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}].type is not a valid bundle stage`);
+      }
+      if (!isPlainJsonObject(e.payload)) {
+        fail("L02", "INVALID_BUNDLE_SCHEMA", `entries[${i}].payload must be a plain object`);
+      }
+      if (e.pilotId !== pilotId) {
+        fail("L03", "INVALID_BUNDLE_SCHEMA", `entries[${i}].pilotId does not match bundle pilotId`);
+      }
+    }
+    if (results.get("L02").status !== "FAIL") pass("L02", `${entries.length} entries passed JCS and schema checks`);
+    if (results.get("L03").status !== "FAIL") pass("L03", `${pilotId} (synthetic isolation enforced)`);
+
+    // L04: contiguous seq monotonicity (0..n-1) & allowed stage ordering
+    let prevEntry = null;
+    let closed = false;
+    const seenNonStop = new Set();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (!Number.isSafeInteger(e?.seq) || e.seq !== i) {
+        fail("L04", "INVALID_SEQUENCE", `entries[${i}].seq is ${String(e?.seq)}, expected ${i}`);
+      }
+      const allowed = bundleAllowedNext(prevEntry, { closed });
+      if (!allowed.includes(e?.type)) {
+        fail(
+          "L04",
+          "INVALID_SEQUENCE",
+          `seq ${i} (${String(e?.type)}) is out of order after ${prevEntry ? prevEntry.type : "start"}`,
+        );
+      }
+      if (e?.type !== "stop") {
+        if (seenNonStop.has(e?.type)) {
+          fail("L04", "INVALID_SEQUENCE", `duplicate non-stop stage ${e.type} at seq ${i}`);
+        } else if (typeof e?.type === "string") {
+          seenNonStop.add(e.type);
+        }
+      }
+      if (e?.type === "pilot_closed") closed = true;
+      prevEntry = e;
+    }
+    if (results.get("L04").status !== "FAIL") pass("L04", `${entries.length} contiguous monotonic records in order`);
+
+    // L05: immutability (never edited)
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (
+        e?.edited === true ||
+        typeof e?.createdAt !== "string" ||
+        typeof e?.updatedAt !== "string" ||
+        e.updatedAt !== e.createdAt
+      ) {
+        fail("L05", "RECORD_EDITED_REJECTED", `entries[${i}] was edited or has mismatched updatedAt/createdAt`);
+      }
+    }
+    if (results.get("L05").status !== "FAIL") pass("L05", "zero edited entries");
+
+    // L06: strictly increasing timestamps
+    for (let i = 0; i < entries.length; i += 1) {
+      const t = Date.parse(entries[i]?.createdAt ?? "");
+      if (Number.isNaN(t)) {
+        fail("L06", "NON_MONOTONIC_TIMESTAMP", `entries[${i}] has invalid ISO timestamp`);
+      } else if (i > 0) {
+        const prevT = Date.parse(entries[i - 1]?.createdAt ?? "");
+        if (!Number.isNaN(prevT) && t <= prevT) {
+          fail("L06", "NON_MONOTONIC_TIMESTAMP", `entries[${i}].createdAt is not strictly later than seq ${i - 1}`);
+        }
+      }
+    }
+    if (results.get("L06").status !== "FAIL") pass("L06", "timestamps strictly increase with seq");
+
+    // L07 + R01 + R02 + R03 + R04: roster isolation, role binding, distinct accounts & actorIds, reviewer independence
+    const actorToIds = new Map();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      const actor = typeof e?.actor === "string" ? e.actor : null;
+      const actorRole = actor ? roleOfActor(actor) : null;
+      if (!actorRole) {
+        fail("L07", "NON_ROSTER_ACTOR_REJECTED", `entries[${i}] authored by non-roster actor`);
+      } else {
+        if (e?.role !== actorRole || !BUNDLE_STAGE_ROLES[e?.type]?.includes(e?.role)) {
+          fail("R02", "ROLE_INTEGRITY_FAILED", `entries[${i}] role "${String(e?.role)}" violates actor/stage role`);
+        }
+        if (!Number.isSafeInteger(e?.actorId) || e.actorId <= 0) {
+          fail("R03", "ROLE_INTEGRITY_FAILED", `entries[${i}] is missing a valid positive integer actorId`);
+        } else {
+          const lower = actor.toLowerCase();
+          if (!actorToIds.has(lower)) actorToIds.set(lower, new Set());
+          actorToIds.get(lower).add(e.actorId);
+        }
+      }
+    }
+    if (results.get("L07").status !== "FAIL") pass("L07", "all entries authored by declared roster accounts");
+    if (results.get("R02").status !== "FAIL") pass("R02", "every entry matches its role and stage");
+
+    const opening = entries[0];
+    if (!opening || opening.type !== "pilot_opened" || !rosterOperator || !sameLogin(opening.actor, rosterOperator)) {
+      fail("R01", "ROLE_INTEGRITY_FAILED", "seq 0 pilot_opened must be authored by roster.operator");
+    } else {
+      pass("R01", `operator ${rosterOperator}`);
+    }
+
+    const byType = (t) => entries.find((e) => e?.type === t);
+    const devReady = byType("developer_ready");
+    const reqSub = byType("request_submitted");
+    const reqRev = byType("request_reviewed");
+    const reqObs = byType("request_status_observed");
+    const taskOff = byType("task_offered");
+    const humanConsent = byType("human_consent");
+    const workSim = byType("work_simulated");
+    const resultVerified = byType("result_verified");
+    const pilotClosed = byType("pilot_closed");
+    const stopEntry = byType("stop");
+
+    const rosterLogins = [rosterOperator, rosterDeveloper, rosterHuman].filter(Boolean).map((s) => s.toLowerCase());
+    const seenActorIds = new Set();
+    if (rosterLogins.length !== 3 || new Set(rosterLogins).size !== 3) {
+      fail("R03", "ROLE_INTEGRITY_FAILED", "operator, developer, and human must be 3 distinct accounts");
+    } else {
+      for (const [login, ids] of actorToIds) {
+        if (ids.size > 1) {
+          fail("R03", "ROLE_INTEGRITY_FAILED", `roster login ${login} used multiple actorId values`);
+        }
+        for (const id of ids) {
+          if (seenActorIds.has(id)) {
+            fail("R03", "ROLE_INTEGRITY_FAILED", "two distinct roster roles share the same numeric actorId");
+          }
+          seenActorIds.add(id);
+        }
+      }
+      if ((humanConsent || workSim || resultVerified) && seenActorIds.size !== 3) {
+        fail("R03", "ROLE_INTEGRITY_FAILED", "completed human lifecycle requires 3 distinct actorId values across operator, developer, and human");
+      }
+    }
+    if (results.get("R03").status !== "FAIL") pass("R03", "3 distinct roster accounts and unique actorIds verified");
+
+    if (reqRev) {
+      const rp = reqRev.payload;
+      if (rp?.decision !== "approved" && rp?.decision !== "rejected") {
+        fail("R04", "BUNDLE_VERIFICATION_FAILED", `request_reviewed.payload.decision must be "approved" or "rejected"`);
+      }
+      if (rp?.reviewerSamePersonAsKeyIssuer !== false || rp?.reviewerIsKeyIssuer !== false) {
+        fail("R04", "ROLE_INTEGRITY_FAILED", "request_reviewed must attest reviewer separation from key issuer");
+      }
+      if (results.get("R04").status !== "FAIL") {
+        pass("R04", `reviewer attested distinct from key issuer (decision: ${rp.decision})`);
+      }
+    }
+
+    // Q01: tool discovery & simulated non-network boundary
+    if (devReady) {
+      const tl = devReady.payload?.toolsListed;
+      const stc = devReady.payload?.simulatedToolCall;
+      if (
+        !Array.isArray(tl) ||
+        !HUMAN_CLOUD_TOOL_NAMES.every((tool) => tl.includes(tool)) ||
+        stc?.called !== false ||
+        stc?.simulated !== true
+      ) {
+        fail("Q01", "INVALID_BUNDLE_SCHEMA", "developer_ready must list MEKU tools with called: false, simulated: true");
+      } else {
+        pass("Q01", "MEKU MCP tool boundary verified (simulation only)");
+      }
+    }
+
+    // Q02 + Q03: scenario template & argumentsSha256
+    if (reqSub) {
+      const sp = reqSub.payload;
+      const args = sp?.submittedArguments;
+      if (!isPlainJsonObject(args) || !scenario || !Object.hasOwn(HUMAN_CLOUD_SIM_SCENARIOS, scenario)) {
+        fail("Q02", "INVALID_BUNDLE_SCHEMA", "request_submitted is missing valid submittedArguments");
+      } else {
+        const expectedArgs = buildScenarioSubmittedArguments({ pilotId, scenario, code: sp.code });
+        if (canonicalize(args) !== canonicalize(expectedArgs)) {
+          fail("Q02", "UNPAID_INVARIANT_VIOLATED", "submittedArguments diverge from pure unpaid scenario template");
+        } else {
+          pass("Q02", `scenario ${scenario} unpaid template verified`);
+        }
+      }
+      if (!isPlainJsonObject(args) || !isSha256(sp?.argumentsSha256)) {
+        fail("Q03", "COMMITMENT_MISMATCH", "request_submitted is missing valid argumentsSha256");
+      } else {
+        const calcArgsSha = await sha256Hex(canonicalize(args));
+        if (calcArgsSha !== sp.argumentsSha256) {
+          fail("Q03", "COMMITMENT_MISMATCH", "argumentsSha256 does not match JCS(submittedArguments)");
+        } else {
+          pass("Q03", "argumentsSha256 matches JCS(submittedArguments)");
+        }
+      }
+    }
+
+    // Q04: unpaid / nonfinancial invariant across every entry + zero-PII result
+    for (let i = 0; i < entries.length; i += 1) {
+      const p = entries[i]?.payload;
+      if (isPlainJsonObject(p)) {
+        if (Object.hasOwn(p, "unpaidOnly") && p.unpaidOnly !== true) {
+          fail("Q04", "UNPAID_INVARIANT_VIOLATED", `entries[${i}].payload.unpaidOnly must be true`);
+        }
+        if (Object.hasOwn(p, "compensation") && p.compensation !== "none") {
+          fail("Q04", "UNPAID_INVARIANT_VIOLATED", `entries[${i}].payload.compensation must be "none"`);
+        }
+      }
+    }
+    if (results.get("Q04").status !== "FAIL") {
+      pass("Q04", "zero-PII, zero-GPS, zero-secret, and unpaid nonfinancial invariants verified");
+    }
+
+    // Q05: requestIdSha256 & Crockford code linkage across submission/review/observation/offer
+    if (reqSub || reqRev || reqObs || taskOff) {
+      const code = reqSub?.payload?.code;
+      const reqIdSha = reqSub?.payload?.requestIdSha256;
+      if (reqSub && (!isValidCode(code) || !isSha256(reqIdSha))) {
+        fail("Q05", "COMMITMENT_MISMATCH", "request_submitted lacks valid code or requestIdSha256");
+      }
+      if (reqObs && reqObs.payload?.requestIdSha256 !== reqIdSha) {
+        fail("Q05", "COMMITMENT_MISMATCH", "requestIdSha256 differs between request_submitted and request_status_observed");
+      }
+      if (reqRev && reqRev.payload?.code !== code) {
+        fail("Q05", "COMMITMENT_MISMATCH", "request_reviewed.code does not match request_submitted.code");
+      }
+      if (taskOff && taskOff.payload?.code !== code) {
+        fail("Q05", "COMMITMENT_MISMATCH", "task_offered.code does not match request_submitted.code");
+      }
+      if (results.get("Q05").status !== "FAIL") {
+        pass("Q05", `requestIdSha256 and code ${String(code)} consistent across records`);
+      }
+    }
+
+    // Q06 + Q07: storedRequest equality, approved/unpaid status, and storedRequestSha256
+    if (reqObs && reqSub) {
+      const op = reqObs.payload;
+      const stored = op?.storedRequest;
+      const sent = reqSub.payload?.submittedArguments;
+      if (!isPlainJsonObject(stored) || !isPlainJsonObject(sent)) {
+        fail("Q06", "COMMITMENT_MISMATCH", "request_status_observed is missing storedRequest");
+      } else {
+        const expectedStored = {
+          ...sent,
+          requesterKind: "agent",
+          status: "approved",
+          createdAt: stored.createdAt,
+        };
+        if (
+          typeof stored.createdAt !== "string" ||
+          Number.isNaN(Date.parse(stored.createdAt)) ||
+          stored.status !== "approved" ||
+          stored.unpaidOnly !== true ||
+          stored.compensation !== "none" ||
+          canonicalize(stored) !== canonicalize(expectedStored)
+        ) {
+          fail("Q06", "COMMITMENT_MISMATCH", "storedRequest differs from submittedArguments or violates approved/unpaid boundary");
+        } else {
+          pass("Q06", "storedRequest matches submittedArguments with status approved and unpaidOnly true");
+        }
+      }
+      if (!isPlainJsonObject(stored) || !isSha256(op?.storedRequestSha256)) {
+        fail("Q07", "COMMITMENT_MISMATCH", "request_status_observed is missing valid storedRequestSha256");
+      } else {
+        const calcStoredSha = await sha256Hex(canonicalize(stored));
+        if (calcStoredSha !== op.storedRequestSha256) {
+          fail("Q07", "COMMITMENT_MISMATCH", "storedRequestSha256 does not match JCS(storedRequest)");
+        } else {
+          pass("Q07", "storedRequestSha256 matches JCS(storedRequest)");
+        }
+      }
+    }
+
+    // Lifecycle payload integrity (HIGH-2): always validated independently of hash-chain state.
+    if (taskOff) {
+      if (typeof taskOff.payload?.human !== "string" || !rosterHuman || taskOff.payload.human !== rosterHuman) {
+        fail("H01", "ROLE_INTEGRITY_FAILED", "task_offered.payload.human must strictly match roster.human");
+      }
+    }
+    if (humanConsent) {
+      const hc = humanConsent.payload;
+      if (
+        hc?.voluntaryParticipation !== true ||
+        hc?.mayRejectOrStop !== true ||
+        hc?.unpaidUnderstood !== true ||
+        hc?.adult18Plus !== true
+      ) {
+        fail(
+          "H01",
+          "BUNDLE_VERIFICATION_FAILED",
+          "human_consent.payload must strictly affirm voluntaryParticipation, mayRejectOrStop, unpaidUnderstood, and adult18Plus as true",
+        );
+      }
+    }
+    if (workSim) {
+      const ws = workSim.payload;
+      if (
+        ws?.simulated !== true ||
+        ws?.zeroPii !== true ||
+        typeof ws?.evidence !== "string" ||
+        ws.evidence.length < 1
+      ) {
+        fail("Q04", "BUNDLE_VERIFICATION_FAILED", "work_simulated.payload must affirm simulated: true, zeroPii: true, and evidence");
+      }
+    }
+    if (resultVerified) {
+      const rv = resultVerified.payload;
+      if (rv?.decision !== "ACCEPTED" || rv?.zeroPiiVerified !== true || rv?.unpaidVerified !== true) {
+        fail(
+          "Q04",
+          "BUNDLE_VERIFICATION_FAILED",
+          'result_verified.payload must strictly affirm decision: "ACCEPTED", zeroPiiVerified: true, and unpaidVerified: true',
+        );
+      }
+    }
+    if (stopEntry) {
+      const sr = stopEntry.payload?.reason;
+      if (typeof sr !== "string" || sr.length < 1 || sr.length > 300) {
+        fail("L02", "BUNDLE_VERIFICATION_FAILED", "stop.payload.reason must be a non-empty string of 1-300 characters");
+      }
+    }
+
+    // H01: SHA-256 hash chain continuity (genesis -> prevHash -> entryHash -> rolling ledgerDigest) + offer linkage
+    let computedLedgerDigest = null;
+    if (canHashChain) {
+      let expectedPrev = bundle.genesisHash;
+      let rolling = await sha256Hex(`${WAVE6_EDGES.W6_05.contract}|${pilotId}|${bundle.genesisHash}`);
+      for (let i = 0; i < entries.length; i += 1) {
+        const e = entries[i];
+        if (!isSha256(e.prevHash) || e.prevHash !== expectedPrev) {
+          fail("H01", "BROKEN_HASH_CHAIN", `entries[${i}].prevHash breaks SHA-256 chain continuity`);
+          break;
+        }
+        const unsigned = {};
+        for (const k of Object.getOwnPropertyNames(e)) {
+          if (k !== "entryHash") unsigned[k] = e[k];
+        }
+        const calcEntryHash = await sha256Hex(canonicalize(unsigned));
+        if (!isSha256(e.entryHash) || e.entryHash !== calcEntryHash) {
+          fail("H01", "BROKEN_HASH_CHAIN", `entries[${i}].entryHash does not match JCS SHA-256 of entry`);
+          break;
+        }
+        expectedPrev = e.entryHash;
+        rolling = await sha256Hex(`${rolling}|${e.entryHash}`);
+      }
+      computedLedgerDigest = rolling;
+      if (bundle.ledgerDigest !== undefined) {
+        if (!isSha256(bundle.ledgerDigest) || bundle.ledgerDigest !== computedLedgerDigest) {
+          fail("H01", "BROKEN_HASH_CHAIN", "bundle.ledgerDigest does not match recomputed SHA-256 chain digest");
+        }
+      }
+      if (taskOff && reqObs) {
+        const offerCode = taskOff.payload?.code;
+        const storedCode = reqObs.payload?.storedRequest?.code;
+        if (
+          !isValidCode(offerCode) ||
+          offerCode !== storedCode ||
+          taskOff.payload?.storedRequestSeq !== reqObs.seq
+        ) {
+          fail("H01", "COMMITMENT_MISMATCH", "task_offered does not reference storedRequest with matching code");
+        }
+      }
+      if (results.get("H01").status !== "FAIL") {
+        pass("H01", `SHA-256 hash chain (${entries.length} links) and offer-to-stored-request binding verified`);
+      }
+    } else {
+      fail("H01", "BROKEN_HASH_CHAIN", "Unable to verify SHA-256 chain continuity due to malformed entries");
+    }
+
+    // Authoritative terminal-state verification & verdict derivation strictly from verified ledger entries
+    // (NEVER trusts caller-supplied bundle.simulationStatus).
+    const lastEntry = entries[entries.length - 1];
+    const reachedTerminalState = Boolean(lastEntry && (lastEntry.type === "pilot_closed" || lastEntry.type === "stop"));
+    if (!reachedTerminalState) {
+      fail(
+        "L04",
+        "BUNDLE_VERIFICATION_FAILED",
+        "Bundle is truncated or incomplete; must reach a valid terminal pilot_closed or stop record",
+      );
+    }
+
+    let derivedStatus = null;
+    let derivedVerdict = null;
+    let derivedStopped = false;
+    let expectedCloseOutcomes = null;
+
+    if (stopEntry) {
+      derivedStopped = true;
+      if (!reqSub && stopEntry.role === "developer") {
+        derivedStatus = "stopped_by_requester";
+        derivedVerdict = "VERIFIED_BUNDLE_STOPPED";
+        expectedCloseOutcomes = new Set(["stopped_by_requester", "stopped"]);
+      } else if (taskOff && !humanConsent && stopEntry.role === "human") {
+        derivedStatus = "declined_by_human";
+        derivedVerdict = "VERIFIED_BUNDLE_DECLINED_BY_HUMAN";
+        expectedCloseOutcomes = new Set(["declined_by_human", "stopped"]);
+      } else if (humanConsent && !workSim && stopEntry.role === "human") {
+        derivedStatus = "accepted_in_simulation";
+        derivedVerdict = "VERIFIED_BUNDLE_INCOMPLETE";
+        expectedCloseOutcomes = new Set(["accepted_in_simulation", "stopped"]);
+      } else {
+        derivedStatus = "stopped";
+        derivedVerdict = "VERIFIED_BUNDLE_STOPPED";
+        expectedCloseOutcomes = new Set(["stopped"]);
+      }
+    } else if (reqRev?.payload?.decision === "rejected" && pilotClosed) {
+      derivedStatus = "rejected_by_operator";
+      derivedVerdict = "VERIFIED_BUNDLE_REJECTED_BY_OPERATOR";
+      derivedStopped = false;
+      expectedCloseOutcomes = new Set(["rejected_by_operator"]);
+    } else if (
+      pilotClosed &&
+      reqRev?.payload?.decision === "approved" &&
+      humanConsent &&
+      workSim &&
+      resultVerified?.payload?.decision === "ACCEPTED"
+    ) {
+      derivedStatus = "completed_in_simulation";
+      derivedVerdict = "VERIFIED_HUMAN_CLOUD_POW_BUNDLE";
+      derivedStopped = false;
+      expectedCloseOutcomes = new Set(["completed_in_simulation"]);
+    } else if (reachedTerminalState) {
+      fail(
+        "L04",
+        "BUNDLE_VERIFICATION_FAILED",
+        "Bundle did not reach a valid completed, operator-rejected, or explicitly stopped terminal ledger trajectory",
+      );
+    }
+
+    if (pilotClosed) {
+      const pc = pilotClosed.payload;
+      if (
+        pc?.keyRevoked !== true ||
+        pc?.unpaidOnly !== true ||
+        !expectedCloseOutcomes ||
+        typeof pc?.outcome !== "string" ||
+        !expectedCloseOutcomes.has(pc.outcome)
+      ) {
+        fail(
+          "Q04",
+          "BUNDLE_VERIFICATION_FAILED",
+          "pilot_closed.payload must affirm keyRevoked: true, unpaidOnly: true, and an outcome matching the verified ledger trajectory",
+        );
+      }
+    }
+
+    if (bundle.simulationStatus !== undefined) {
+      if (typeof bundle.simulationStatus !== "string" || !derivedStatus || bundle.simulationStatus !== derivedStatus) {
+        fail(
+          "L01",
+          "BUNDLE_VERIFICATION_FAILED",
+          "bundle.simulationStatus contradicts verified terminal ledger state",
+        );
+      }
+    }
+
+    const checksList = [...results.values()];
+    if (derivedVerdict === "VERIFIED_HUMAN_CLOUD_POW_BUNDLE" && failures.length === 0) {
+      const allPassed = checksList.every((c) => c.status === "PASS");
+      if (!pilotClosed || !allPassed) {
+        fail(
+          "L04",
+          "BUNDLE_VERIFICATION_FAILED",
+          "Completed bundle verification requires pilot_closed and all 19 structural checks to PASS",
+        );
+      }
+    }
+
+    const finalChecksList = [...results.values()];
+    if (failures.length > 0) {
+      const priorityOrder = [
+        "PII_OR_SECRET_LEAK_REJECTED",
+        "UNPAID_INVARIANT_VIOLATED",
+        "INVALID_SEQUENCE",
+        "RECORD_EDITED_REJECTED",
+        "NON_MONOTONIC_TIMESTAMP",
+        "NON_ROSTER_ACTOR_REJECTED",
+        "ROLE_INTEGRITY_FAILED",
+        "COMMITMENT_MISMATCH",
+        "BUNDLE_VERIFICATION_FAILED",
+        "BROKEN_HASH_CHAIN",
+        "INVALID_BUNDLE_SCHEMA",
+      ];
+      let primary = failures[0];
+      for (const code of priorityOrder) {
+        const hit = failures.find((f) => f.code === code);
+        if (hit) {
+          primary = hit;
+          break;
+        }
+      }
+      return {
+        ok: false,
+        primaryCode: primary.code,
+        primaryDetail: primary.detail,
+        checks: finalChecksList,
+        zeroPii: !piiHit,
+        ledgerDigest: computedLedgerDigest,
+        entryCount: entries.length,
+        scenario,
+        pilotId,
+      };
+    }
+
+    return {
+      ok: true,
+      checks: finalChecksList,
+      zeroPii: true,
+      ledgerDigest: computedLedgerDigest,
+      entryCount: entries.length,
+      scenario,
+      pilotId,
+      derivedStatus,
+      verdict: derivedVerdict,
+      stopped: derivedStopped,
+    };
+  }
+
+  const primary = failures[0] ?? { code: "INVALID_BUNDLE_SCHEMA", detail: "Bundle verification failed" };
+  return {
+    ok: false,
+    primaryCode: primary.code,
+    primaryDetail: primary.detail,
+    checks: [...results.values()],
+    zeroPii: !piiHit,
+    ledgerDigest: null,
+    entryCount: 0,
+    scenario,
+    pilotId,
+  };
+}
+
+// Edge W6-05 — HUMAN_CLOUD_SIM + POW_BUNDLE_L01_H01 -> POW_001
+async function handleEdgeHumanCloudPowBundleVerify(request) {
+  const edgeSpec = WAVE6_EDGES.W6_05;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw key/value echo!)
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      {
+        ...baseMeta,
+        transport: edgeSpec.transport,
+        zeroPii: false,
+        path: "[redacted]",
+      },
+    );
+  }
+
+  if (input.bundle !== undefined && hasFractionalOrExponentNumber(gate.rawText)) {
+    return errorResponse(
+      422,
+      "INVALID_RECORD_NUMBER",
+      "Bundle entries may not contain fractional or exponent numbers (RFC 8785 integer subset)",
+      {
+        ...baseMeta,
+        transport: edgeSpec.transport,
+      },
+    );
+  }
+
+  const scenario = input.scenario === undefined ? "storefront_hours" : input.scenario;
+  if (typeof scenario !== "string" || !Object.hasOwn(HUMAN_CLOUD_SIM_SCENARIOS, scenario)) {
+    return errorResponse(
+      400,
+      "INVALID_SCENARIO",
+      `scenario must be one of: ${Object.keys(HUMAN_CLOUD_SIM_SCENARIOS).join(", ")}`,
+      { ...baseMeta, transport: edgeSpec.transport },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-HC-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      { ...baseMeta, transport: edgeSpec.transport },
+    );
+  }
+
+  const boolFields = ["requesterApproves", "operatorApproves", "humanAccepts", "workCompletes"];
+  for (const field of boolFields) {
+    if (input[field] !== undefined && typeof input[field] !== "boolean") {
+      return errorResponse(400, "INVALID_PAYLOAD", `${field} must be a boolean`, {
+        ...baseMeta,
+        transport: edgeSpec.transport,
+      });
+    }
+  }
+
+  const requesterApproves = input.requesterApproves ?? true;
+  const operatorApproves = input.operatorApproves ?? true;
+  const humanAccepts = input.humanAccepts ?? true;
+  const workCompletes = input.workCompletes ?? true;
+
+  let bundleToVerify;
+  let simulation;
+  let bundleSource;
+
+  if (input.bundle !== undefined) {
+    bundleToVerify = input.bundle;
+    bundleSource = "caller_supplied";
+    const resolvedSimScenario =
+      isPlainJsonObject(bundleToVerify) &&
+      typeof bundleToVerify.scenario === "string" &&
+      Object.hasOwn(HUMAN_CLOUD_SIM_SCENARIOS, bundleToVerify.scenario)
+        ? bundleToVerify.scenario
+        : scenario;
+    simulation = runHumanCloudSimulation({
+      scenario: resolvedSimScenario,
+      requesterApproves,
+      operatorApproves,
+      humanAccepts,
+      workCompletes,
+    });
+  } else {
+    const built = await buildHumanCloudPowBundle({
+      pilotId,
+      scenario,
+      requesterApproves,
+      operatorApproves,
+      humanAccepts,
+      workCompletes,
+    });
+    bundleToVerify = built.bundle;
+    simulation = built.simulation;
+    bundleSource = "deterministic_simulator";
+  }
+
+  const verification = await verifyHumanCloudPowBundle(bundleToVerify, {
+    expectedScenario: input.scenario !== undefined ? scenario : null,
+  });
+
+  if (!verification.ok) {
+    return errorResponse(422, verification.primaryCode, verification.primaryDetail, {
+      ...baseMeta,
+      transport: edgeSpec.transport,
+      bundleSource,
+      pilotId: verification.pilotId ?? pilotId,
+      scenario: verification.scenario ?? scenario,
+      zeroPii: verification.zeroPii,
+      ...(verification.primaryCode === "PII_OR_SECRET_LEAK_REJECTED" ? { path: "[redacted]" } : {}),
+      entryCount: verification.entryCount,
+      checks: verification.checks,
+    });
+  }
+
+  const passedCount = verification.checks.filter((c) => c.status === "PASS").length;
+  const notReachedCount = verification.checks.filter((c) => c.status === "NOT_REACHED").length;
+  // Authoritative status, verdict, and stopped flags come strictly from verified ledger entries.
+  const simStatus = verification.derivedStatus;
+  const verdict = verification.verdict;
+  const stopped = verification.stopped;
+
+  const auditReceipt = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId: verification.pilotId,
+    scenario: verification.scenario,
+    bundleSource,
+    simulationStatus: simStatus,
+    genesisHash: bundleToVerify.genesisHash,
+    ledgerDigest: verification.ledgerDigest,
+    entryCount: verification.entryCount,
+    checkSummary: verification.checks.map((c) => ({ id: c.id, status: c.status })),
+    unpaidOnly: true,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    zeroPii: true,
+    zeroPocket: true,
+    grantsAuthority: false,
+  };
+  const bundleAuditDigest = await sha256Hex(canonicalize(auditReceipt));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict,
+      stopped,
+      transport: edgeSpec.transport,
+      outboundFetchesPerformed: 0,
+      bundleSource,
+      pilotId: verification.pilotId,
+      scenario: verification.scenario,
+      scenarioBrief: HUMAN_CLOUD_SIM_SCENARIOS[verification.scenario],
+      simulationStatus: simStatus,
+      simulation: {
+        mode: simulation.mode,
+        status: simStatus,
+        noNetwork: true,
+        noRealRequest: true,
+        availableMcpTools: [...HUMAN_CLOUD_TOOL_NAMES],
+        eventCount: simulation.events.length,
+        simulatedToolTraceCount: simulation.simulatedToolTrace.length,
+      },
+      genesisHash: bundleToVerify.genesisHash,
+      ledgerDigest: verification.ledgerDigest,
+      bundleAuditDigest,
+      entryCount: verification.entryCount,
+      checksSummary: {
+        total: verification.checks.length,
+        passed: passedCount,
+        failed: 0,
+        notReached: notReachedCount,
+      },
+      checks: verification.checks,
+      verifiedBundle: bundleToVerify,
+      auditReceipt,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      syntheticOnly: true,
+      zeroPii: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "PURE DETERMINISTIC HUMAN CLOUD SIMULATION & POW-001 BUNDLE VERIFICATION - ZERO NETWORK, ZERO PII, UNPAID ONLY",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -5363,7 +7722,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">6 EDGES (B1-B4, W4-15, W4-16)</span>
+        <span class="pill">8 EDGES (B1-B4, W4-15/16, W6-04/05)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -5406,9 +7765,9 @@ function renderHtml(nonce) {
       </article>
     </section>
 
-    <section class="panel" aria-label="Live Cross-Service Edges B1 through B4">
+    <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service Verification Edges (B1&ndash;B4)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">
@@ -5424,6 +7783,14 @@ function renderHtml(nonce) {
               <option value="stale_retry">stale_retry (ABORT/DENY -&gt; POW-001 STOP)</option>
               <option value="partition">partition (DENY -&gt; POW-001 STOP)</option>
               <option value="replay">replay (DENY/ABORT -&gt; POW-001 STOP)</option>
+            </select>
+          </div>
+          <div>
+            <label for="edge-hc-scenario">W6-05 Human Cloud Unpaid Scenario</label>
+            <select id="edge-hc-scenario">
+              <option value="storefront_hours">storefront_hours (Read public storefront hours)</option>
+              <option value="public_entrance">public_entrance (Describe a public venue entrance)</option>
+              <option value="shelf_count">shelf_count (Count a shelf item with permission)</option>
             </select>
           </div>
         </div>
@@ -5504,6 +7871,29 @@ function renderHtml(nonce) {
             <button id="btn-edge-w4-16" type="button">Run Edge W4-16 (MCP Parity)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W6-04 &middot; MARS_ADVERSARIAL &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/mars-adversarial-pow-audit</code> (<code>meku.mars-adversarial-pow-audit.v1</code>).
+            Fetches pinned <code>mars.meku.farm/contract/fixture-adversarial-seeds.json</code> (32 KiB cap, 5s shared deadline), verifies 3 seeds &times; 6 adversarial scenarios including <code>false-knowledge</code> &amp; <code>duplicate</code> refusal, and emits <code>marsPowAuditDigest</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w6-04" type="button">Run Edge W6-04 (MARS Adversarial)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W6-05 &middot; HUMAN_CLOUD_SIM + L01&ndash;H01 &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/human-cloud-pow-bundle-verify</code> (<code>meku.human-cloud-pow-bundle.v1</code>).
+            Runs pure deterministic unpaid Human Cloud scenarios and verifies all 19 PoW-001 checks (<code>L01..L07</code>, <code>R01..R04</code>, <code>Q01..Q07</code>, <code>H01</code>) with zero external fetches and zero PII.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w6-05" type="button">Verify Scenario Bundle (200)</button>
+            <button id="btn-edge-w6-05-tamper" class="btn-secondary" type="button">Test Broken Chain (422)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -5545,7 +7935,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify
     </footer>
   </main>
 
@@ -5568,8 +7958,12 @@ function renderHtml(nonce) {
       const btnEdgeW415Clean = document.getElementById("btn-edge-w4-15-clean");
       const btnEdgeW415Dirty = document.getElementById("btn-edge-w4-15-dirty");
       const btnEdgeW416 = document.getElementById("btn-edge-w4-16");
+      const btnEdgeW604 = document.getElementById("btn-edge-w6-04");
+      const btnEdgeW605 = document.getElementById("btn-edge-w6-05");
+      const btnEdgeW605Tamper = document.getElementById("btn-edge-w6-05-tamper");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
+      const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
       const inputEdgeConsent = document.getElementById("edge-consent-granted");
       const inputEdgeStop = document.getElementById("edge-human-stop");
       const resultTitle = document.getElementById("result-title");
@@ -5594,6 +7988,9 @@ function renderHtml(nonce) {
         btnEdgeW415Clean,
         btnEdgeW415Dirty,
         btnEdgeW416,
+        btnEdgeW604,
+        btnEdgeW605,
+        btnEdgeW605Tamper,
       ];
 
       function setBusy(busy) {
@@ -5838,6 +8235,9 @@ function renderHtml(nonce) {
           if (edgeId === "B4") {
             body.overrideScenario = selectEdgeA2uiScenario.value;
           }
+          if (edgeId === "W6-05" && !body.scenario) {
+            body.scenario = selectEdgeHcScenario.value;
+          }
           const res = await postJson(path, body);
           const d = res.data || {};
           const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : "stop";
@@ -5858,6 +8258,8 @@ function renderHtml(nonce) {
           if (d.imageSha256) summaryParts.push("imageSha256: " + d.imageSha256);
           if (d.auditDigest) summaryParts.push("auditDigest: " + d.auditDigest);
           if (d.mcpParityDigest) summaryParts.push("mcpParityDigest: " + d.mcpParityDigest);
+          if (d.marsPowAuditDigest) summaryParts.push("marsPowAuditDigest: " + d.marsPowAuditDigest);
+          if (d.bundleAuditDigest) summaryParts.push("bundleAuditDigest: " + d.bundleAuditDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -5872,6 +8274,10 @@ function renderHtml(nonce) {
           if (d.matchedCapability) rows.push(["Matched Capability", { text: String(d.matchedCapability) + " (" + String(d.matchSource || "") + ")", cls: "mono" }]);
           if (d.registeredHumans !== undefined) rows.push(["SEEK Summary", { text: "registeredHumans=" + String(d.registeredHumans) + ", countryCount=" + String(d.countryCount), cls: "mono" }]);
           if (d.evidenceDigest) rows.push(["MARS Evidence Digest", { text: String(d.evidenceDigest) + " (verified=" + String(d.evidenceDigestVerified) + ")", cls: "mono" }]);
+          if (d.resilienceSummary) rows.push(["MARS Adversarial Resilience", { text: "seeds=" + String(d.seedCount) + ", scenarios=" + String(d.scenarioCount) + ", falseKnowledgeRefusals=" + String(d.resilienceSummary.falseKnowledgeRefusalCount) + ", duplicateRefusals=" + String(d.resilienceSummary.duplicateRefusalCount), cls: "mono" }]);
+          if (d.marsPowAuditDigest) rows.push(["MARS PoW Audit Digest", { text: String(d.marsPowAuditDigest), cls: "mono" }]);
+          if (d.scenario && d.checksSummary) rows.push(["Human Cloud Scenario & Checks", { text: String(d.scenario) + " (" + String(d.checksSummary.passed) + "/" + String(d.checksSummary.total) + " PASS, zeroPii=" + String(d.zeroPii) + ")", cls: "mono" }]);
+          if (d.bundleAuditDigest) rows.push(["Bundle Audit Digest", { text: String(d.bundleAuditDigest), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
           if (d.clean !== undefined) rows.push(["Image Clean Audit", { text: "clean=" + String(d.clean) + ", format=" + String(d.format || "") + ", bytes=" + String(d.byteLength ?? 0), cls: "mono" }]);
@@ -5952,6 +8358,40 @@ function renderHtml(nonce) {
       btnEdgeW416.addEventListener("click", () =>
         runLiveEdge("W4-16", "/api/edges/mcp-registry-parity", "MEKU_SI_MCP -> POW_001"),
       );
+      btnEdgeW604.addEventListener("click", () =>
+        runLiveEdge("W6-04", "/api/edges/mars-adversarial-pow-audit", "MARS_ADVERSARIAL -> POW_001"),
+      );
+      btnEdgeW605.addEventListener("click", () =>
+        runLiveEdge("W6-05", "/api/edges/human-cloud-pow-bundle-verify", "HUMAN_CLOUD_SIM + L01-H01 -> POW_001"),
+      );
+      btnEdgeW605Tamper.addEventListener("click", async () => {
+        setBusy(true);
+        try {
+          const scenario = selectEdgeHcScenario.value;
+          const base = await postJson("/api/edges/human-cloud-pow-bundle-verify", {
+            consentGranted: true,
+            scenario,
+          });
+          if (base.status !== 200 || !base.data || !base.data.verifiedBundle) {
+            setBadge("HTTP " + base.status, "stop");
+            digestBox.textContent = "Unable to build baseline bundle for tamper test.";
+            clearTable();
+            return;
+          }
+          const broken = JSON.parse(JSON.stringify(base.data.verifiedBundle));
+          if (Array.isArray(broken.entries) && broken.entries.length > 1) {
+            broken.entries[1].prevHash = "0".repeat(64);
+          }
+          await runLiveEdge(
+            "W6-05",
+            "/api/edges/human-cloud-pow-bundle-verify",
+            "HUMAN_CLOUD_SIM + L01-H01 -> POW_001 (Broken prevHash Chain 422)",
+            { scenario, bundle: broken },
+          );
+        } finally {
+          setBusy(false);
+        }
+      });
     })();
   </script>
 </body>
@@ -5974,7 +8414,43 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/verify-a2ui-override": Object.freeze(["POST"]),
   "/api/edges/audit-evidence-image": Object.freeze(["POST"]),
   "/api/edges/mcp-registry-parity": Object.freeze(["POST"]),
+  "/api/edges/mars-adversarial-pow-audit": Object.freeze(["POST"]),
+  "/api/edges/human-cloud-pow-bundle-verify": Object.freeze(["POST"]),
 });
+
+function buildWave6EdgesSummary() {
+  return [
+    {
+      edgeId: WAVE6_EDGES.W6_04.edgeId,
+      edge: WAVE6_EDGES.W6_04.edge,
+      producer: WAVE6_EDGES.W6_04.producer,
+      consumer: WAVE6_EDGES.W6_04.consumer,
+      route: WAVE6_EDGES.W6_04.route,
+      method: "POST",
+      contract: WAVE6_EDGES.W6_04.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [WAVE6_EDGES.W6_04.upstreamUrl],
+      maxUpstreamBytes: WAVE6_EDGES.W6_04.maxUpstreamBytes,
+      expectedUpstreamContentType: WAVE6_EDGES.W6_04.expectedMime,
+      stopVerdict: WAVE6_EDGES.W6_04.stopVerdict,
+    },
+    {
+      edgeId: WAVE6_EDGES.W6_05.edgeId,
+      edge: WAVE6_EDGES.W6_05.edge,
+      producer: WAVE6_EDGES.W6_05.producer,
+      consumer: WAVE6_EDGES.W6_05.consumer,
+      route: WAVE6_EDGES.W6_05.route,
+      method: "POST",
+      contract: WAVE6_EDGES.W6_05.contract,
+      transport: WAVE6_EDGES.W6_05.transport,
+      pinnedUpstreams: [],
+      maxBodyBytes: WAVE6_EDGES.W6_05.maxBodyBytes,
+      scenarios: Object.keys(HUMAN_CLOUD_SIM_SCENARIOS),
+      checkIds: [...HUMAN_CLOUD_POW_CHECK_IDS],
+      stopVerdict: WAVE6_EDGES.W6_05.stopVerdict,
+    },
+  ];
+}
 
 function buildWave4EdgesSummary() {
   return [
@@ -6160,6 +8636,8 @@ async function routeRequest(request, env = {}) {
         maxEdgeBodyBytes: MAX_EDGE_BODY_BYTES,
         maxImageAuditBodyBytes: MAX_IMAGE_AUDIT_BODY_BYTES,
         maxAuditImageBytes: MAX_AUDIT_IMAGE_BYTES,
+        maxMarsAdversarialUpstreamBytes: MAX_MARS_ADVERSARIAL_UPSTREAM_BYTES,
+        maxBundleSimBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
         upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
         rules: {
           unpaidOnly: true,
@@ -6188,9 +8666,12 @@ async function routeRequest(request, env = {}) {
           "/api/edges/verify-a2ui-override": ["POST"],
           "/api/edges/audit-evidence-image": ["POST"],
           "/api/edges/mcp-registry-parity": ["POST"],
+          "/api/edges/mars-adversarial-pow-audit": ["POST"],
+          "/api/edges/human-cloud-pow-bundle-verify": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
+        wave6Edges: buildWave6EdgesSummary(),
       },
       200,
       {},
@@ -6228,6 +8709,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/mcp-registry-parity") {
     return handleEdgeMcpRegistryParity(request);
+  }
+
+  if (pathname === "/api/edges/mars-adversarial-pow-audit") {
+    return handleEdgeMarsAdversarialPowAudit(request);
+  }
+
+  if (pathname === "/api/edges/human-cloud-pow-bundle-verify") {
+    return handleEdgeHumanCloudPowBundleVerify(request);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

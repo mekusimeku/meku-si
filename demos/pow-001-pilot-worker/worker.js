@@ -14302,6 +14302,8 @@ export async function pngPixelDataComplete(
   }
 }
 
+const MAX_W10_JPEG_PIXELS = 4194304;
+
 /**
  * Strips ALL JPEG APPn (0xE0..0xEF) and COM (0xFE) metadata segments plus trailing bytes after EOI,
  * keeping only structural frame/table/scan segments (SOI, SOF, DHT, DQT, DAC, DRI, SOS+scan, EOI).
@@ -14316,6 +14318,8 @@ export function scrubJpegSegments(
   let offset = 2;
   let segments = 0;
   let sawSof = false;
+  let sofWidth = 0;
+  let sofHeight = 0;
   let sawSos = false;
   let ended = false;
   while (offset + 2 <= bytes.length) {
@@ -14344,7 +14348,17 @@ export function scrubJpegSegments(
     if (marker === 0xdd && length !== 4) throw new Error("invalid JPEG DRI segment length");
     const segEnd = lenPos + length;
     const isMetaSegment = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
-    if (JPEG_SOF_MARKERS.has(marker)) sawSof = true;
+    if (JPEG_SOF_MARKERS.has(marker)) {
+      const seg = bytes.subarray(lenPos + 2, segEnd);
+      if (seg.length < 5) throw new Error("invalid JPEG SOF segment length");
+      const height = (seg[1] << 8) | seg[2];
+      const width = (seg[3] << 8) | seg[4];
+      if (width < 1 || height < 1) throw new Error("JPEG SOF dimensions must be positive");
+      if (width * height > MAX_W10_JPEG_PIXELS) throw new Error("JPEG SOF pixel count exceeds safe limit");
+      sawSof = true;
+      sofWidth = width;
+      sofHeight = height;
+    }
     if (marker === 0xda) {
       sawSos = true;
       let i = segEnd;
@@ -14364,7 +14378,9 @@ export function scrubJpegSegments(
     }
     offset = segEnd;
   }
-  if (!ended || !sawSof || !sawSos) throw new Error("incomplete JPEG image structure");
+  if (!ended || !sawSof || !sawSos || sofWidth < 1 || sofHeight < 1) {
+    throw new Error("incomplete JPEG image structure");
+  }
   return joinByteParts(parts);
 }
 
@@ -14398,15 +14414,17 @@ const MCP_AGGREGATE_SEARCH_NOTE =
 export const EXPORTER_VERSION = "meku.pow-export/2";
 
 export const COMMENT_LINK =
-  /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})\/(?:issues|pull)\/\d{1,9}#issuecomment-(\d{1,15})$/;
+  /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/(?!\.{1,2}\/)([A-Za-z0-9._-]{1,100})\/(?:issues|pull)\/\d{1,9}#issuecomment-(\d{1,15})$/;
 
 export const GITHUB_ASSET_BUCKETS = Object.freeze(
   new Set(["github-production-user-asset-6210df.s3.amazonaws.com"]),
 );
 
 const POW_LEDGER_URL_RE =
-  /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9]\d{0,8}$/;
+  /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/(?!\.{1,2}\/)([A-Za-z0-9._-]{1,100})\/issues\/[1-9]\d{0,8}$/;
 const GITHUB_USERCONTENT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.githubusercontent\.com$/;
+const RAW_DOT_SEGMENT_RE = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
+const RAW_ENCODED_TRAVERSAL_RE = /%2e|%25|%2f|%5c|\\/i;
 
 /** Strict UTF-16 well-formedness check rejecting unpaired high or low surrogates. */
 export function isWellFormedString(value) {
@@ -14564,9 +14582,45 @@ export function allowedAssetHost(host) {
   return GITHUB_USERCONTENT_HOST_RE.test(host);
 }
 
-/** Strict GitHub PoW ledger issue URL parser (ported from tools/pow/export.mjs). */
+function extractRawUrlPathBeforeQueryOrHash(rawUrl) {
+  const schemeEnd = rawUrl.indexOf("://");
+  if (schemeEnd === -1) return "";
+  const rest = rawUrl.slice(schemeEnd + 3);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx === -1) return "";
+  const afterHost = rest.slice(slashIdx);
+  const qIdx = afterHost.indexOf("?");
+  const hIdx = afterHost.indexOf("#");
+  const cutIdx = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
+  return cutIdx === -1 ? afterHost : afterHost.slice(0, cutIdx);
+}
+
+function hasUnsafePathTraversal(rawPath, parsedPathname) {
+  if (
+    !rawPath ||
+    rawPath.includes("..") ||
+    parsedPathname.includes("..") ||
+    RAW_DOT_SEGMENT_RE.test(rawPath) ||
+    RAW_DOT_SEGMENT_RE.test(parsedPathname) ||
+    RAW_ENCODED_TRAVERSAL_RE.test(rawPath) ||
+    RAW_ENCODED_TRAVERSAL_RE.test(parsedPathname) ||
+    parsedPathname !== rawPath
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Strict GitHub PoW ledger issue URL parser (ported from tools/pow/export.mjs, hardened against dot-segments). */
 export function parseIssueUrl(issueUrl) {
-  if (typeof issueUrl !== "string" || !isWellFormedString(issueUrl) || !POW_LEDGER_URL_RE.test(issueUrl)) {
+  if (
+    typeof issueUrl !== "string" ||
+    !isWellFormedString(issueUrl) ||
+    !POW_LEDGER_URL_RE.test(issueUrl) ||
+    issueUrl.includes("..") ||
+    RAW_DOT_SEGMENT_RE.test(extractRawUrlPathBeforeQueryOrHash(issueUrl)) ||
+    RAW_ENCODED_TRAVERSAL_RE.test(extractRawUrlPathBeforeQueryOrHash(issueUrl))
+  ) {
     throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
   }
   const parsed = new URL(issueUrl);
@@ -14577,18 +14631,78 @@ export function parseIssueUrl(issueUrl) {
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
-    parsed.hash !== ""
+    parsed.hash !== "" ||
+    parsed.href !== issueUrl
   ) {
     throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
   }
-  const [, owner, repo, , number] = parsed.pathname.split("/");
-  return { owner, repo, number: Number(number) };
+  const parts = parsed.pathname.split("/");
+  if (parts.length !== 5 || parts[0] !== "" || parts[3] !== "issues") {
+    throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
+  }
+  const owner = parts[1];
+  const repo = parts[2];
+  const numStr = parts[4];
+  if (
+    owner === "." ||
+    owner === ".." ||
+    repo === "." ||
+    repo === ".." ||
+    repo.includes("..") ||
+    !/^[1-9]\d{0,8}$/.test(numStr)
+  ) {
+    throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
+  }
+  const num = Number(numStr);
+  if (!Number.isSafeInteger(num) || num < 1) {
+    throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
+  }
+  return { owner, repo, number: num };
+}
+
+/** Strict GitHub PoW comment link parser (rejects dot-segments, path traversal, and URL normalization drift). */
+export function parseCommentLink(commentLink) {
+  if (typeof commentLink !== "string" || !isWellFormedString(commentLink) || !COMMENT_LINK.test(commentLink)) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  const rawPath = extractRawUrlPathBeforeQueryOrHash(commentLink);
+  if (commentLink.includes("..") || RAW_DOT_SEGMENT_RE.test(rawPath) || RAW_ENCODED_TRAVERSAL_RE.test(rawPath)) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  const parsed = new URL(commentLink);
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "github.com" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.href !== commentLink ||
+    hasUnsafePathTraversal(rawPath, parsed.pathname)
+  ) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  const parts = parsed.pathname.split("/");
+  if (parts.length !== 5 || parts[0] !== "" || (parts[3] !== "issues" && parts[3] !== "pull")) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  const owner = parts[1];
+  const repo = parts[2];
+  if (owner === "." || owner === ".." || repo === "." || repo === ".." || repo.includes("..")) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  const match = commentLink.match(COMMENT_LINK);
+  if (!match) {
+    throw new Error("Give a comment link: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>");
+  }
+  return { owner, repo, kind: parts[3], number: Number(parts[4]), commentId: match[3] };
 }
 
 /**
  * Strict single-hop GitHub attachment URL & host validator (passive only — NEVER fetches!).
- * Refuses non-HTTPS, userinfo, custom ports, backslashes, non-allowlisted hosts, arbitrary S3 buckets,
- * and direct S3 bucket access without an immediately preceding github.com hop.
+ * Refuses non-HTTPS, userinfo, custom ports, backslashes, raw/encoded/double-encoded path traversal
+ * (`.`, `..`, `%2e`, `%25`, `%2f`, `%5c`), non-allowlisted hosts, arbitrary S3 buckets, and direct S3
+ * bucket access without an immediately preceding github.com hop.
  */
 export function validatePowExportAssetHop(candidateUrl, { previousHost = null } = {}) {
   if (
@@ -14618,17 +14732,17 @@ export function validatePowExportAssetHop(candidateUrl, { previousHost = null } 
   if (GITHUB_ASSET_BUCKETS.has(host) && previousHost !== "github.com") {
     return { ok: false, reason: "s3-bucket-requires-github-hop" };
   }
+  const rawPath = extractRawUrlPathBeforeQueryOrHash(candidateUrl);
+  if (rawPath.length < 2 || hasUnsafePathTraversal(rawPath, address.pathname)) {
+    return { ok: false, reason: "path-traversal-forbidden" };
+  }
   if (previousHost === null) {
     if (
       !ATTACHMENT_ONLY_RE.test(candidateUrl) ||
-      candidateUrl.includes("..") ||
-      address.pathname.includes("..") ||
       address.href.toLowerCase() !== candidateUrl.toLowerCase()
     ) {
       return { ok: false, reason: "invalid-initial-attachment-path" };
     }
-  } else if (candidateUrl.includes("..") || /%2e/i.test(address.pathname)) {
-    return { ok: false, reason: "path-traversal-forbidden" };
   }
   return { ok: true, host, isAssetBucket: GITHUB_ASSET_BUCKETS.has(host) };
 }
@@ -15931,7 +16045,10 @@ async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
   }
 
   const rawCommentLink = input.commentLink === undefined ? W10_DEFAULT_COMMENT_LINK : input.commentLink;
-  if (typeof rawCommentLink !== "string" || !isWellFormedString(rawCommentLink) || !COMMENT_LINK.test(rawCommentLink)) {
+  let parsedComment;
+  try {
+    parsedComment = parseCommentLink(rawCommentLink);
+  } catch {
     return errorResponse(
       422,
       "INVALID_COMMENT_LINK",
@@ -15939,7 +16056,6 @@ async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
       baseMeta,
     );
   }
-  const commentMatch = rawCommentLink.match(COMMENT_LINK);
 
   const rawAssetCandidate = input.assetCandidate === undefined ? W10_DEFAULT_ASSET_URL : input.assetCandidate;
   const rawPriorStage = input.assetPriorStage === undefined ? null : input.assetPriorStage;
@@ -16266,7 +16382,7 @@ async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
     issueOwner: parsedIssue.owner,
     issueRepo: parsedIssue.repo,
     issueNumber: parsedIssue.number,
-    commentId: commentMatch[3],
+    commentId: parsedComment.commentId,
     assetHost: assetCheck.host,
     assetIsBucket: assetCheck.isAssetBucket,
     marsHumanIntentUrl: pinnedMarsUrl,
@@ -16314,7 +16430,7 @@ async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
         treeDigest: callerTreeDigest,
         aggregateCounts: searchCheck.counts,
         issue: parsedIssue,
-        commentId: commentMatch[3],
+        commentId: parsedComment.commentId,
         assetHost: assetCheck.host,
         assetIsBucket: assetCheck.isAssetBucket,
         bearerChallengeValid: true,

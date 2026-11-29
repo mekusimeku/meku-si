@@ -9957,3 +9957,184 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
   // Zero dead redirect:error paths anywhere in worker.js
   assert.doesNotMatch(workerSource, /redirect\s*:\s*["']error["']/);
 });
+
+test("V-W10-MEKUSI MEDIUM-1: validatePowExportAssetHop & W10-16 refuse raw, %2e, %252e, and /./ path traversal on initial and redirect hops (422, 0 fetches)", async () => {
+  const traversalCases = [
+    ["initial %2e%2e traversal", "https://github.com/user-attachments/assets/%2e%2e/secret", null],
+    ["redirect %2e%2e traversal", "https://github.com/user-attachments/assets/%2e%2e/secret", "github.com"],
+    ["s3 redirect %2e%2e traversal", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/%2e%2e/secret", "github.com"],
+    ["double-encoded %252e%252e on github", "https://github.com/user-attachments/assets/%252e%252e/secret", "github.com"],
+    ["double-encoded %252e%252e on s3", "https://github-production-user-asset-6210df.s3.amazonaws.com/assets/%252e%252e/secret", "github.com"],
+    ["single-dot /./ on github", "https://github.com/user-attachments/assets/./secret", "github.com"],
+    ["single-dot /./ on s3", "https://github-production-user-asset-6210df.s3.amazonaws.com/assets/./secret", "github.com"],
+    ["mixed %2e. traversal on s3", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/%2e./secret", "github.com"],
+    ["encoded slash %2f on s3", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/%2fsecret", "github.com"],
+    ["trailing /. dot segment on s3", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/.", "github.com"],
+  ];
+
+  for (const [label, url, previousHost] of traversalCases) {
+    const res = workerMod.validatePowExportAssetHop(url, { previousHost });
+    assert.equal(res.ok, false, `${label}: direct validatePowExportAssetHop must fail closed`);
+    assert.equal(res.reason, "path-traversal-forbidden", `${label}: expected path-traversal-forbidden, got ${res.reason}`);
+  }
+
+  // Legitimate S3 signed redirect hop with query string still passes cleanly
+  assert.equal(
+    workerMod.validatePowExportAssetHop(
+      "https://github-production-user-asset-6210df.s3.amazonaws.com/12345/evidence.png?X-Amz-Algorithm=AWS4-HMAC-SHA256",
+      { previousHost: "github.com" },
+    ).ok,
+    true,
+  );
+
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on path-traversal assetCandidate");
+    },
+    async () => {
+      for (const [label, assetCandidate, assetPriorStage] of traversalCases) {
+        const body = { consentGranted: true, assetCandidate };
+        if (assetPriorStage !== null) body.assetPriorStage = assetPriorStage;
+        const r = await postJson("/api/edges/mcp-search-tree-and-pow-export-guard", body);
+        assert.equal(r.status, 422, `${label}: HTTP must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "SSRF_ASSET_HOST_REFUSED");
+        assert.equal(b.refusalReason, "path-traversal-forbidden");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W10-MEKUSI MEDIUM-2: parseIssueUrl, COMMENT_LINK & W10-16 reject '.' and '..' repo segments cleanly (422, 0 fetches, never 500 or 200)", async () => {
+  const badIssueUrls = [
+    "https://github.com/mekusimeku/../issues/1",
+    "https://github.com/mekusimeku/./issues/1",
+    "https://github.com/mekusimeku/.../issues/1",
+    "https://github.com/mekusimeku/a..b/issues/1",
+  ];
+  for (const url of badIssueUrls) {
+    assert.throws(() => workerMod.parseIssueUrl(url), `parseIssueUrl must throw for ${url}`);
+  }
+
+  const badCommentLinks = [
+    "https://github.com/mekusimeku/../issues/1#issuecomment-123",
+    "https://github.com/mekusimeku/./issues/1#issuecomment-123",
+    "https://github.com/mekusimeku/.../issues/1#issuecomment-123",
+    "https://github.com/mekusimeku/../pull/1#issuecomment-123",
+  ];
+  for (const link of badCommentLinks) {
+    assert.throws(() => workerMod.parseCommentLink(link), `parseCommentLink must throw for ${link}`);
+  }
+  assert.equal(workerMod.COMMENT_LINK.test("https://github.com/mekusimeku/../issues/1#issuecomment-123"), false);
+  assert.equal(workerMod.COMMENT_LINK.test("https://github.com/mekusimeku/./issues/1#issuecomment-123"), false);
+
+  // Legitimate repo names containing dots (e.g. meku.si, .github) still parse cleanly
+  assert.deepEqual(workerMod.parseIssueUrl("https://github.com/mekusimeku/meku.si/issues/7"), {
+    owner: "mekusimeku",
+    repo: "meku.si",
+    number: 7,
+  });
+  assert.deepEqual(workerMod.parseCommentLink("https://github.com/mekusimeku/meku.si/issues/7#issuecomment-123"), {
+    owner: "mekusimeku",
+    repo: "meku.si",
+    kind: "issues",
+    number: 7,
+    commentId: "123",
+  });
+
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on dot-segment issueCandidate or commentLink");
+    },
+    async () => {
+      for (const issueCandidate of badIssueUrls) {
+        const r = await postJson("/api/edges/mcp-search-tree-and-pow-export-guard", {
+          consentGranted: true,
+          issueCandidate,
+        });
+        assert.equal(r.status, 422, `${issueCandidate} must return 422, never 500`);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_ISSUE_URL");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+      for (const commentLink of badCommentLinks) {
+        const r = await postJson("/api/edges/mcp-search-tree-and-pow-export-guard", {
+          consentGranted: true,
+          commentLink,
+        });
+        assert.equal(r.status, 422, `${commentLink} must return 422, never 200`);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_COMMENT_LINK");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W10-MEKUSI LOW-1: scrubJpegSegments & W10-15 reject zero-payload SOF0, 0x0 SOF0, and oversized pixel-bomb SOF0 (422, 0 fetches)", async () => {
+  const sosAndEoi = Buffer.from([0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x12, 0x34, 0xff, 0xd9]);
+  // 1. Zero-payload SOF0 (length = 2 -> seg.length = 0)
+  const zeroPayloadSof = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x02]), sosAndEoi]);
+  // 2. Short 4-byte payload SOF0 (seg.length = 4 < 5)
+  const shortSof = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x06, 0x08, 0x00, 0x10, 0x00]), sosAndEoi]);
+  // 3. 0x0 SOF0 dimensions
+  const zeroDimSof = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x11, 0x00]),
+    sosAndEoi,
+  ]);
+  // 4. 0x240 SOF0 (height = 0) and 240x0 SOF0 (width = 0)
+  const zeroHeightSof = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x00, 0x00, 0xf0, 0x01, 0x01, 0x11, 0x00]),
+    sosAndEoi,
+  ]);
+  const zeroWidthSof = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xf0, 0x00, 0x00, 0x01, 0x01, 0x11, 0x00]),
+    sosAndEoi,
+  ]);
+  // 5. 65535 x 65535 SOF0 pixel bomb
+  const pixelBombSof = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0xff, 0xff, 0xff, 0xff, 0x01, 0x01, 0x11, 0x00]),
+    sosAndEoi,
+  ]);
+
+  const badJpegs = [
+    ["zero-payload SOF0", zeroPayloadSof],
+    ["short 4-byte SOF0", shortSof],
+    ["0x0 SOF0", zeroDimSof],
+    ["0-height SOF0", zeroHeightSof],
+    ["0-width SOF0", zeroWidthSof],
+    ["65535x65535 pixel-bomb SOF0", pixelBombSof],
+  ];
+
+  for (const [label, buf] of badJpegs) {
+    assert.throws(() => workerMod.scrubJpegSegments(new Uint8Array(buf)), `${label}: scrubJpegSegments must fail closed`);
+  }
+
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on malformed SOF JPEG");
+    },
+    async () => {
+      for (const [label, buf] of badJpegs) {
+        const r = await postJson("/api/edges/pow-png-scrubber-and-pixel-proof", {
+          consentGranted: true,
+          imageBase64: buf.toString("base64"),
+        });
+        assert.equal(r.status, 422, `${label}: HTTP must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_JPEG_STRUCTURE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});

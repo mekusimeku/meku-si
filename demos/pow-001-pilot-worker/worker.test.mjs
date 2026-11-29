@@ -243,7 +243,6 @@ test("GET /healthz returns exact zero-POCKET nonfinancial health payload with li
     unpaidOnly: true,
     livePayments: false,
     zeroPocket: true,
-    pocketAccessed: false,
     grantsAuthority: false,
     a2uiServiceBindingConfigured: false,
     liveEdges: [
@@ -315,7 +314,7 @@ test("GET /contract exposes protocol schema constants, 4 live edges, and safety 
   assert.equal(c.rules.syntheticRequiresExplicitFlag, true);
   assert.equal(c.rules.grantsAuthority, false);
   assert.equal(c.rules.zeroPocket, true);
-  assert.equal(c.rules.pocketAccessed, false);
+  assert.equal(Object.hasOwn(c.rules, "pocketAccessed"), false);
   assert.equal(c.rules.ssrfPinnedUpstreamsOnly, true);
   assert.equal(c.rules.manualRedirectRefusal, true);
   assert.deepEqual(c.rules.parkedTrioRefused, ["HYDRA", "ARRIVAL", "EON"]);
@@ -1949,4 +1948,260 @@ test("Edge B4 (A2UI_OVERRIDE -> POW_001): Service Binding priority, HTTPS fallba
   const bErr = await rErr.json();
   assert.equal(bErr.code, "UPSTREAM_FETCH_FAILED");
   assert.ok(!JSON.stringify(bErr).includes("INTERNAL_SERVICE_BINDING_SECRET_TRACE"));
+});
+
+
+// ---------------------------------------------------------------------------
+// 8. V-NS-B Audit Regressions (HIGH-1, MEDIUM-1, LOW-1, LOW-2, LOW-3)
+
+test("V-NS-B HIGH-1: GET /contract and GET /healthz emit zero /pocket/i keys other than zeroPocket: true (or pocketTouched: false)", async () => {
+  function findUnexpectedPocketKeys(node, path = "$", hits = []) {
+    if (node === null || typeof node !== "object") return hits;
+    if (Array.isArray(node)) {
+      node.forEach((item, i) => findUnexpectedPocketKeys(item, `${path}[${i}]`, hits));
+      return hits;
+    }
+    for (const key of Object.getOwnPropertyNames(node)) {
+      const val = node[key];
+      const nextPath = `${path}.${key}`;
+      if (/pocket/i.test(key)) {
+        const isAllowedZeroPocket =
+          (nextPath === "$.zeroPocket" || nextPath === "$.rules.zeroPocket") && val === true;
+        const isAllowedPocketTouched =
+          (nextPath === "$.pocketTouched" || nextPath === "$.rules.pocketTouched") && val === false;
+        if (!isAllowedZeroPocket && !isAllowedPocketTouched) {
+          hits.push({ path: nextPath, value: val });
+        }
+      }
+      findUnexpectedPocketKeys(val, nextPath, hits);
+    }
+    return hits;
+  }
+
+  const contractBody = await (await req("/contract")).json();
+  assert.deepEqual(findUnexpectedPocketKeys(contractBody), []);
+  assert.equal(contractBody.rules.zeroPocket, true);
+  assert.equal(Object.hasOwn(contractBody.rules, "pocketAccessed"), false);
+
+  const healthzBody = await (await req("/healthz")).json();
+  assert.deepEqual(findUnexpectedPocketKeys(healthzBody), []);
+  assert.equal(healthzBody.zeroPocket, true);
+  assert.equal(Object.hasOwn(healthzBody, "pocketAccessed"), false);
+});
+
+test("V-NS-B MEDIUM-1: Edge B1 inspectSeekUpstreamTree screens object keys for emails, secrets, phones, addresses, telephone/passphrase/birthdate", async () => {
+  const syntheticSecretKey = ["sk", "live", "syntheticTestKey12345"].join("_");
+  const keyAttackFixtures = [
+    makeSeekFixture({ "alice@example.com": "verified-human" }),
+    makeSeekFixture({ [syntheticSecretKey]: "active" }),
+    makeSeekFixture({ "+1-555-867-5309": "contact" }),
+    makeSeekFixture({ "123 Main Street": "hq" }),
+    makeSeekFixture({ telephone: "unlisted" }),
+    makeSeekFixture({ passphrase: "redacted" }),
+    makeSeekFixture({ birthdate: "1990-01-01" }),
+    makeSeekFixture({ nested: { "bob@example.org": "ok" } }),
+  ];
+
+  for (const fixture of keyAttackFixtures) {
+    await withMockFetch(
+      async () =>
+        new Response(JSON.stringify(fixture), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+        assert.equal(res.status, 502, `expected 502 for tainted SEEK key fixture`);
+        const body = await res.json();
+        assert.equal(body.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.equal(body.outboundFetchesPerformed, 1);
+        assert.ok(!JSON.stringify(body).includes("alice@example.com"));
+        assert.ok(!JSON.stringify(body).includes(syntheticSecretKey));
+      },
+    );
+  }
+});
+
+test("V-NS-B LOW-1: nested consent subtree rejects null, denial strings, voluntary_participation: false, and may_reject_or_stop: false with 0 fetches", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on nested consent contradiction");
+  };
+  const mockEnv = { A2UI_SERVICE: { fetch: failIfFetched } };
+
+  const contradictions = [
+    { consentGranted: true, consent: { granted: null } },
+    { consentGranted: true, consent: { granted: "no" } },
+    { consentGranted: true, consent: { active: "false" } },
+    { consentGranted: true, consent: { voluntary_participation: false } },
+    { consentGranted: true, consent: { voluntary_participation: null } },
+    { consentGranted: true, consent: { may_reject_or_stop: false } },
+    { consentGranted: true, consent: { may_reject_or_stop: "revoked" } },
+    { consentGranted: true, humanConsent: { voluntaryParticipation: "denied" } },
+  ];
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path } of EDGE_ROUTES) {
+      for (const payload of contradictions) {
+        const res = await postJson(path, payload, {}, mockEnv);
+        assert.equal(res.status, 403, `${path} must reject nested consent contradiction`);
+        const body = await res.json();
+        assert.equal(body.code, "CONSENT_REQUIRED");
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+});
+
+test("V-NS-B LOW-2: Edge B4 recursively walks parsed JSON to block unicode-escaped \\u0070ocket and Rule Zero fields while allowing public token_identity", async () => {
+  const validHealth = JSON.stringify(makeA2uiHealthFixture());
+  const validDiscovery = JSON.stringify(makeA2uiDiscoveryFixture());
+
+  // 1. Unicode-escaped \u0070ocket in raw JSON text (bypasses raw-string regex, caught by parsed tree walk!)
+  const unicodeEscapedDiscovery = validDiscovery.replace(
+    '"Public connection metadata, synthetic UI and test evidence only"',
+    '"Enable \\u0070ocket routing"',
+  );
+  assert.ok(!/pocket/i.test(unicodeEscapedDiscovery), "raw JSON must not literally contain 'pocket'");
+
+  const unicodeEscapedKeyHealth = '{"name":"meku-human-override-a2ui","a2ui":"1.0","live_actions":false,"\\u0070ocket":true}';
+  assert.ok(!/pocket/i.test(unicodeEscapedKeyHealth), "raw JSON must not literally contain 'pocket'");
+
+  const ruleZeroPairs = [
+    [validHealth, unicodeEscapedDiscovery],
+    [unicodeEscapedKeyHealth, validDiscovery],
+    [validHealth, JSON.stringify(makeA2uiDiscoveryFixture({ note: "connect phantom wallet" }))],
+    [validHealth, JSON.stringify(makeA2uiDiscoveryFixture({ payout_url: "https://example.com" }))],
+    [validHealth, JSON.stringify(makeA2uiDiscoveryFixture({ extra: { escrow: "enabled" } }))],
+    [
+      validHealth,
+      JSON.stringify(
+        makeA2uiDiscoveryFixture({
+          token_identity: {
+            ...makeA2uiDiscoveryFixture().token_identity,
+            unexpected_pocket_key: true,
+          },
+        }),
+      ),
+    ],
+    [
+      validHealth,
+      JSON.stringify(
+        makeA2uiDiscoveryFixture({
+          token_identity: {
+            ...makeA2uiDiscoveryFixture().token_identity,
+            name: "MEKU SI \\u0070ocket".replace("\\u0070", "p"),
+          },
+        }),
+      ),
+    ],
+  ];
+
+  for (const [hText, dText] of ruleZeroPairs) {
+    const envPair = {
+      A2UI_SERVICE: {
+        async fetch(url) {
+          return new Response(url.endsWith("/healthz") ? hText : dText, {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+    };
+    const res = await postJson("/api/edges/verify-a2ui-override", { consentGranted: true }, {}, envPair);
+    assert.equal(res.status, 502, "Rule Zero contamination in parsed A2UI JSON must fail closed with 502");
+    const body = await res.json();
+    assert.equal(body.code, "UPSTREAM_BOUNDARY_VIOLATION");
+  }
+});
+
+test("V-NS-B LOW-3: upstream string hygiene (U+0130 safe title scan, 256-char & UNSAFE_TEXT title checks, B1 list hygiene, B2 metadata & strict settlement path scoping)", async () => {
+  // 1. B3 extractTitleLinear handles U+0130 (Turkish dotted capital I) before <title> without UTF-16 index shift!
+  const turkishPrefixHtml =
+    `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="note" content="${"\u0130".repeat(20)}">` +
+    `<TITLE>MEKU CORE — Digital Reactor Laboratory</TITLE></head>` +
+    `<body><div>LOCAL ONLY · NO LIVE EXECUTION</div></body></html>`;
+  await withMockFetch(
+    async () => new Response(turkishPrefixHtml, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }),
+    async () => {
+      const res = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.title, "MEKU CORE — Digital Reactor Laboratory");
+      assert.equal(body.checks.titleHasMekuCore, true);
+      assert.equal(body.checks.titleLengthAndSafe, true);
+    },
+  );
+
+  // 2. B3 rejects >256-char title and title with UNSAFE_TEXT_RE (bidi override / control char)
+  for (const badTitle of [
+    `MEKU CORE ${"A".repeat(260)}`,
+    "MEKU CORE \u202eReversed",
+    "MEKU CORE \u0007Bell",
+  ]) {
+    await withMockFetch(
+      async () =>
+        new Response(makeCoreHtmlFixture({ title: badTitle }), {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+        assert.equal(res.status, 422);
+        const body = await res.json();
+        assert.equal(body.code, "CORE_ATTESTATION_FAILED");
+        assert.equal(body.checks.titleLengthAndSafe, false);
+      },
+    );
+  }
+
+  // 3. B1 rejects UNSAFE_TEXT_RE or markdown fences inside countries / task_categories / skill_categories
+  for (const badListFixture of [
+    makeSeekFixture({ countries: ["Poland", "Bad\u202eCountry"] }),
+    makeSeekFixture({ task_categories: ["photography", "bad\u0000task"] }),
+    makeSeekFixture({ skill_categories: ["local knowledge", "```injected"] }),
+  ]) {
+    await withMockFetch(
+      async () =>
+        new Response(JSON.stringify(badListFixture), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+        assert.equal(res.status, 502);
+        assert.equal((await res.json()).code, "UPSTREAM_SCHEMA_INVALID");
+      },
+    );
+  }
+
+  // 4. B2 rejects UNSAFE_TEXT_RE in metadata strings (422) and rejects settlement/settlements outside $.settlements / $.events[*].settlement (502)
+  const badMetaMars = await makeMarsFixture({ simulationId: "storm-\u202e-override" });
+  await withMockFetch(
+    async () => new Response(JSON.stringify(badMetaMars), { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const res = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+      assert.equal(res.status, 422);
+      const body = await res.json();
+      assert.equal(body.code, "MARS_EVIDENCE_VERIFICATION_FAILED");
+      assert.equal(body.checks.metadataStringsSafe, false);
+    },
+  );
+
+  for (const badPathMars of [
+    await makeMarsFixture({ settlement: "financial-tx-attempt" }),
+    await makeMarsFixture({ meta: { settlement: "nested-financial" } }),
+    await makeMarsFixture({ nested: { settlements: ["nested-settlements"] } }),
+  ]) {
+    await withMockFetch(
+      async () => new Response(JSON.stringify(badPathMars), { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const res = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+        assert.equal(res.status, 502, "non-habitat settlement/settlements path must fail closed with 502");
+        assert.equal((await res.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
 });

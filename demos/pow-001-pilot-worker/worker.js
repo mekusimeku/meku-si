@@ -2169,6 +2169,7 @@ const SEEK_PII_SECRET_KEY_TOKENS = new Set([
   "emails",
   "phone",
   "phonenumber",
+  "telephone",
   "mobile",
   "address",
   "street",
@@ -2181,6 +2182,7 @@ const SEEK_PII_SECRET_KEY_TOKENS = new Set([
   "passport",
   "dob",
   "dateofbirth",
+  "birthdate",
   "fullname",
   "firstname",
   "lastname",
@@ -2189,6 +2191,7 @@ const SEEK_PII_SECRET_KEY_TOKENS = new Set([
   "apikey",
   "password",
   "passwd",
+  "passphrase",
   "authtoken",
   "bearer",
   "cookie",
@@ -2210,7 +2213,20 @@ const SEEK_UPSTREAM_POCKET_RE =
   /(?:pocket|solana|privy|phantom|usdc|usdt|x402|wallet|private_?key|secret_?key|seed_?phrase|\bmnemonic\b)/i;
 
 const CORE_FORBIDDEN_TOKEN_RE = /(pocket|solana|privy|phantom|usdc|x402)/i;
-const A2UI_FORBIDDEN_POCKET_RE = /(?:pocket|privy|phantom|x402)/i;
+const MAX_CORE_TITLE_LENGTH = 256;
+const A2UI_FORBIDDEN_RULE_ZERO_RE =
+  /(?:pocket|wallet|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|private_?key|secret_?key|seed_?phrase|\bmnemonic\b)/i;
+const A2UI_TOKEN_IDENTITY_ALLOWED_KEYS = new Set([
+  "name",
+  "chain",
+  "token_program",
+  "mint",
+  "official_url",
+  "canonical_machine_url",
+  "explorer",
+  "lab_trade_capability",
+  "token_ownership_grants_agent_access",
+]);
 const VALID_A2UI_SCENARIOS = new Set(["revoke", "stale_retry", "partition", "replay"]);
 
 const CONSENT_KEY_TOKENS = new Set([
@@ -2238,6 +2254,8 @@ const CONSENT_SUBTREE_BOOL_KEYS = new Set([
   "approved",
   "valid",
   "voluntary",
+  "voluntaryparticipation",
+  "mayrejectorstop",
   "confirmed",
   "allow",
   "allowed",
@@ -2348,7 +2366,10 @@ function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0
       if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
     }
     if (inConsentSubtree) {
-      if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed) && val === false) return true;
+      if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed)) {
+        if (val === false || val === null) return true;
+        if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
+      }
       if (
         (collapsed === "status" || collapsed === "state" || collapsed === "decision") &&
         typeof val === "string" &&
@@ -2658,6 +2679,13 @@ function inspectSeekUpstreamTree(node, depth = 0) {
   }
   for (const key of Object.getOwnPropertyNames(node)) {
     if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in upstream payload";
+    if (SEEK_EMAIL_RE.test(key)) return "email detected in upstream key";
+    const keyPhoneHit = key.match(SEEK_PHONE_CANDIDATE_RE);
+    if (keyPhoneHit && keyPhoneHit[0].replace(/\D/g, "").length >= 8) {
+      return "phone number detected in upstream key";
+    }
+    if (SEEK_ADDRESS_RE.test(key)) return "street address detected in upstream key";
+    if (SEEK_SECRET_RE.test(key)) return "secret token detected in upstream key";
     const { tokens, collapsed } = normalizeKeyTokens(key);
     if (SEEK_PII_SECRET_KEY_TOKENS.has(collapsed) || tokens.some((t) => SEEK_PII_SECRET_KEY_TOKENS.has(t))) {
       return "forbidden PII or secret key detected in upstream payload";
@@ -2671,7 +2699,7 @@ function inspectSeekUpstreamTree(node, depth = 0) {
   return null;
 }
 
-function inspectMarsUpstreamForPocket(node, depth = 0) {
+function inspectMarsUpstreamForPocket(node, path = "$", depth = 0) {
   if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
   if (typeof node === "string") {
     if (SEEK_UPSTREAM_POCKET_RE.test(node)) return "forbidden POCKET or financial token in MARS payload";
@@ -2679,38 +2707,92 @@ function inspectMarsUpstreamForPocket(node, depth = 0) {
   }
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
-    for (const item of node) {
-      const hit = inspectMarsUpstreamForPocket(item, depth + 1);
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectMarsUpstreamForPocket(node[i], `${path}[${i}]`, depth + 1);
       if (hit) return hit;
     }
     return null;
   }
   for (const key of Object.getOwnPropertyNames(node)) {
     if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in MARS payload";
-    // MARS habitats legitimately use "settlements" / "settlement"; reject all other POCKET/financial keys.
-    if (key !== "settlements" && key !== "settlement" && isForbiddenFinancialKey(key)) {
+    // Scope MARS habitat "settlements" / "settlement" exemption strictly to $.settlements and $.events[*].settlement.
+    const isAllowedMarsHabitatKey =
+      (path === "$" && key === "settlements") ||
+      (key === "settlement" && /^\$\.events\[\d+\]$/.test(path));
+    if (!isAllowedMarsHabitatKey && isForbiddenFinancialKey(key)) {
       return "forbidden POCKET or financial key in MARS payload";
     }
-    const hit = inspectMarsUpstreamForPocket(node[key], depth + 1);
+    const hit = inspectMarsUpstreamForPocket(node[key], `${path}.${key}`, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function inspectA2uiUpstreamTree(node, { allowTokenIdentity = false } = {}, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node)) return "unsafe control or bidi text in A2UI payload";
+    if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(node)) return "forbidden Rule Zero token in A2UI payload";
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectA2uiUpstreamTree(node[i], { allowTokenIdentity }, `${path}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in A2UI payload";
+    if (UNSAFE_TEXT_RE.test(key)) return "unsafe control or bidi key in A2UI payload";
+    const childPath = `${path}.${key}`;
+    if (allowTokenIdentity && path === "$" && key === "token_identity") {
+      const ti = node[key];
+      if (!ti || typeof ti !== "object" || Array.isArray(ti)) {
+        return "invalid token_identity structure in A2UI discovery payload";
+      }
+      for (const tiKey of Object.getOwnPropertyNames(ti)) {
+        if (PROTOTYPE_KEYS.has(tiKey)) return "forbidden prototype key in A2UI token_identity";
+        if (!A2UI_TOKEN_IDENTITY_ALLOWED_KEYS.has(tiKey)) {
+          return "unexpected key in A2UI token_identity section";
+        }
+        const tiVal = ti[tiKey];
+        if (typeof tiVal === "string") {
+          if (UNSAFE_TEXT_RE.test(tiVal)) return "unsafe control or bidi text in A2UI token_identity";
+          if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(tiVal)) {
+            return "forbidden Rule Zero token in A2UI token_identity";
+          }
+        } else if (typeof tiVal !== "boolean") {
+          return "invalid value type in A2UI token_identity";
+        }
+      }
+      continue;
+    }
+    if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(key)) {
+      return "forbidden Rule Zero key in A2UI payload";
+    }
+    const hit = inspectA2uiUpstreamTree(node[key], { allowTokenIdentity }, childPath, depth + 1);
     if (hit) return hit;
   }
   return null;
 }
 
 function extractTitleLinear(html) {
-  const lower = html.toLowerCase();
+  // ASCII-only case folding preserves exact 1:1 UTF-16 code-unit indices (unlike toLowerCase on U+0130).
+  const asciiLower = html.replace(/[A-Z]/g, (c) => c.toLowerCase());
   let pos = 0;
-  while (pos < lower.length) {
-    const openStart = lower.indexOf("<title", pos);
+  while (pos < asciiLower.length) {
+    const openStart = asciiLower.indexOf("<title", pos);
     if (openStart === -1) return null;
-    const afterTag = lower[openStart + 6];
+    const afterTag = asciiLower[openStart + 6];
     if (afterTag !== ">" && afterTag !== " " && afterTag !== "\t" && afterTag !== "\n" && afterTag !== "\r") {
       pos = openStart + 6;
       continue;
     }
-    const openEnd = lower.indexOf(">", openStart + 6);
+    const openEnd = asciiLower.indexOf(">", openStart + 6);
     if (openEnd === -1) return null;
-    const closeStart = lower.indexOf("</title>", openEnd + 1);
+    const closeStart = asciiLower.indexOf("</title>", openEnd + 1);
     if (closeStart === -1) return null;
     return html.slice(openEnd + 1, closeStart).trim();
   }
@@ -2769,7 +2851,15 @@ async function handleEdgeSeekMatchedRequest(request) {
   }
 
   const isStringList = (arr) =>
-    Array.isArray(arr) && arr.every((s) => typeof s === "string" && s.trim().length > 0 && s.length <= 120);
+    Array.isArray(arr) &&
+    arr.every(
+      (s) =>
+        typeof s === "string" &&
+        s.trim().length > 0 &&
+        s.length <= 120 &&
+        !UNSAFE_TEXT_RE.test(s) &&
+        !MARKUP_TEXT_RE.test(s),
+    );
 
   if (
     typeof upstream.accepting_requests !== "boolean" ||
@@ -2938,6 +3028,16 @@ async function handleEdgeVerifyMarsEvidence(request) {
     }
   }
 
+  const isSafeMarsMeta = (val) =>
+    val === undefined ||
+    (typeof val === "string" && val.length <= 256 && !UNSAFE_TEXT_RE.test(val) && !MARKUP_TEXT_RE.test(val));
+  const metadataStringsSafe =
+    isSafeMarsMeta(upstream.simulationId) &&
+    isSafeMarsMeta(upstream.modelVersion) &&
+    isSafeMarsMeta(upstream.dataClass) &&
+    isSafeMarsMeta(upstream.sourceRepo) &&
+    isSafeMarsMeta(upstream.sourceCommit);
+
   const checks = {
     schemaMatches: upstream.schema === "meku.mars.sim-summary.v0",
     simulatedTrue: upstream.simulated === true,
@@ -2949,6 +3049,7 @@ async function handleEdgeVerifyMarsEvidence(request) {
       recomputedEvidenceDigest !== null &&
       isSha256(upstream.evidenceDigest) &&
       recomputedEvidenceDigest === upstream.evidenceDigest,
+    metadataStringsSafe,
   };
 
   if (Object.values(checks).some((ok) => ok !== true)) {
@@ -3057,8 +3158,14 @@ async function handleEdgeAttestCoreStatic(request) {
   }
 
   const title = extractTitleLinear(fetched.text);
+  const titleLengthAndSafe =
+    typeof title === "string" &&
+    title.length > 0 &&
+    title.length <= MAX_CORE_TITLE_LENGTH &&
+    !UNSAFE_TEXT_RE.test(title);
   const checks = {
-    titleHasMekuCore: typeof title === "string" && title.includes("MEKU CORE"),
+    titleHasMekuCore: titleLengthAndSafe && title.includes("MEKU CORE"),
+    titleLengthAndSafe,
     hasLocalOnly: fetched.text.includes("LOCAL ONLY"),
     hasNoLiveExecution: fetched.text.includes("NO LIVE EXECUTION"),
     zeroFinancialTokens: !CORE_FORBIDDEN_TOKEN_RE.test(fetched.text),
@@ -3262,13 +3369,11 @@ async function handleEdgeVerifyA2uiOverride(request, env) {
     return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "A2UI upstream responses must be JSON objects", fetchedMeta);
   }
 
-  if (A2UI_FORBIDDEN_POCKET_RE.test(healthRes.text) || A2UI_FORBIDDEN_POCKET_RE.test(discoveryRes.text)) {
-    return errorResponse(
-      502,
-      "UPSTREAM_BOUNDARY_VIOLATION",
-      "A2UI upstream payload violated zero-POCKET boundary",
-      fetchedMeta,
-    );
+  const a2uiBoundaryViolation =
+    inspectA2uiUpstreamTree(health, { allowTokenIdentity: false }) ??
+    inspectA2uiUpstreamTree(discovery, { allowTokenIdentity: true });
+  if (a2uiBoundaryViolation) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryViolation, fetchedMeta);
   }
 
   const checks = {
@@ -4388,7 +4493,6 @@ async function routeRequest(request, env = {}) {
         unpaidOnly: true,
         livePayments: false,
         zeroPocket: true,
-        pocketAccessed: false,
         grantsAuthority: false,
         a2uiServiceBindingConfigured: a2uiBound,
         liveEdges: buildLiveEdgesSummary(env).map((e) => ({
@@ -4425,7 +4529,6 @@ async function routeRequest(request, env = {}) {
           unpaidOnly: true,
           livePayments: false,
           zeroPocket: true,
-          pocketAccessed: false,
           grantsAuthority: false,
           stopSupremacy: true,
           stopPreemptsConsentAndFetch: true,
@@ -4518,7 +4621,6 @@ export default {
           unpaidOnly: true,
           livePayments: false,
           zeroPocket: true,
-          pocketAccessed: false,
           grantsAuthority: false,
         },
         500,

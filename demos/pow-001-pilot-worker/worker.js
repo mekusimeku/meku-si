@@ -1,0 +1,2878 @@
+// MEKU SI · POW-001 Isolated Zero-POCKET Cloudflare Worker Pilot & Verifier
+// Pure ES module using Web Crypto (crypto.subtle) SHA-256 only.
+// Zero npm dependencies, zero Node builtins, zero bindings, zero wallets, zero POCKET.
+// Protocol parity: meku.pow/1 (tools/pow/lib.mjs, tools/pow/verify.mjs).
+
+export const PROTOCOL = "meku.pow/1";
+export const VERIFIER_VERSION = "meku.pow-verify/3";
+export const SERVICE_NAME = "meku-pow-001-pilot";
+export const SOURCE_REPO = "mekusimeku/meku-si";
+export const MODE = "ISOLATED_PILOT_VERIFIER";
+export const MCP_ENDPOINT = "https://meku.farm/api/public/mcp";
+export const VARIANT = "operator-relayed";
+export const TASK_KIND = "fresh-code-photo";
+export const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const CODE_LENGTH = 8;
+export const OBJECTS = Object.freeze([
+  "SPOON",
+  "CUP",
+  "PLATE",
+  "BOWL",
+  "SOCK",
+  "TOWEL",
+  "PEN",
+  "SHOE",
+]);
+export const EVIDENCE_HOURS_AFTER_REVEAL = 48;
+export const CYCLE_HOURS = 168;
+export const BUDGET_TEXT = "None - unpaid pilot, no payment of any kind";
+export const MAX_BODY_BYTES = 16384;
+export const MAX_JSON_DEPTH = 16;
+export const MAX_RECORDS = 32;
+export const MAX_IDEMPOTENCY_ENTRIES = 256;
+export const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
+export const RECORD_ORDER = Object.freeze([
+  "pilot_opened",
+  "developer_ready",
+  "request_submitted",
+  "request_reviewed",
+  "request_status_observed",
+  "task_offered",
+  "human_consent",
+  "object_revealed",
+  "evidence_submitted",
+  "result_returned",
+  "requester_decision",
+  "pilot_closed",
+]);
+
+const RECORD_ROLES = Object.freeze({
+  pilot_opened: Object.freeze(["operator"]),
+  developer_ready: Object.freeze(["developer"]),
+  request_submitted: Object.freeze(["developer"]),
+  request_reviewed: Object.freeze(["operator"]),
+  request_status_observed: Object.freeze(["developer"]),
+  task_offered: Object.freeze(["operator"]),
+  human_consent: Object.freeze(["human"]),
+  object_revealed: Object.freeze(["developer"]),
+  evidence_submitted: Object.freeze(["human"]),
+  result_returned: Object.freeze(["operator"]),
+  requester_decision: Object.freeze(["developer"]),
+  pilot_closed: Object.freeze(["operator"]),
+  stop: Object.freeze(["developer", "operator", "human"]),
+});
+
+const PAYMENT_REQUIRED_TYPES = new Set([
+  "pilot_opened",
+  "developer_ready",
+  "request_submitted",
+  "task_offered",
+]);
+
+const PRE_CONSENT_STAGES = new Set([
+  "pilot_opened",
+  "developer_ready",
+  "request_submitted",
+  "request_reviewed",
+  "request_status_observed",
+  "task_offered",
+]);
+
+const ALLOWED_STOP_AFTER_STAGES = new Set(RECORD_ORDER);
+const VALID_STOP_ROLES = new Set(["human", "developer", "operator"]);
+
+const PILOT_ID_RE = /^POW-(?:\d{3}|SYNTHETIC-[A-Z0-9-]{1,30})$/;
+const SYNTHETIC_PILOT_ID_RE = /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const OBJECT_SALT_RE = /^[0-9a-f]{32}$/;
+const REQUEST_ID_RE = /^[0-9a-f-]{36}$/i;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+const CODE_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+const SUFFIX_RE = /^[0-9A-HJKMNP-TV-Z]{2}$/;
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const MARKUP_TEXT_RE = /<!--|-->|```|~~~/;
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const FORBIDDEN_FINANCIAL_TOKENS = new Set([
+  "pocket",
+  "wallet",
+  "wallets",
+  "solana",
+  "sol",
+  "privy",
+  "phantom",
+  "usdc",
+  "usdt",
+  "payout",
+  "payouts",
+  "x402",
+  "settlement",
+  "settle",
+  "mint",
+  "token",
+  "tokens",
+  "lamport",
+  "lamports",
+  "escrow",
+  "bounty",
+  "treasury",
+  "payment",
+  "payments",
+  "price",
+  "amount",
+  "currency",
+  "fee",
+  "fees",
+  "invoice",
+  "stripe",
+  "crypto",
+  "tx",
+  "txid",
+  "txhash",
+  "signer",
+  "signature",
+  "mnemonic",
+  "seedphrase",
+  "privatekey",
+  "secretkey",
+  "spl",
+]);
+
+const FORBIDDEN_FINANCIAL_SUBSTRING_RE =
+  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury)/i;
+
+const UTF8_ENCODER = new TextEncoder();
+
+// Bounded per-isolate idempotency replay map (stores only plain data, never Request/Response handles).
+const idempotencyStore = new Map();
+
+export const isSyntheticPilot = (pilotId) =>
+  typeof pilotId === "string" && pilotId.startsWith("POW-SYNTHETIC-");
+
+export const isSha256 = (value) => typeof value === "string" && SHA256_RE.test(value);
+export const isObjectSalt = (value) => typeof value === "string" && OBJECT_SALT_RE.test(value);
+export const isValidCode = (code) => typeof code === "string" && CODE_RE.test(code);
+
+/**
+ * RFC 8785 (JCS) canonicalization matching tools/pow/lib.mjs exactly:
+ * null, booleans, safe integers, well-formed Unicode strings, arrays, plain objects.
+ */
+export function canonicalize(value, depth = 0) {
+  if (depth > 32) throw new Error("Maximum canonicalization depth exceeded.");
+  if (value === null || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Error("Only safe integers are allowed in records.");
+    return String(value);
+  }
+  if (typeof value === "string") {
+    if (typeof value.isWellFormed === "function" && !value.isWellFormed()) {
+      throw new Error("Strings must be well-formed Unicode.");
+    }
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalize(item, depth + 1)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error("Only plain objects are allowed.");
+    }
+    // Default Array.prototype.sort compares UTF-16 code units, as RFC 8785 requires.
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalize(value[key], depth + 1)}`).join(",")}}`;
+  }
+  throw new Error(`Unsupported value type: ${typeof value}`);
+}
+
+export async function sha256Hex(data) {
+  const bytes =
+    typeof data === "string"
+      ? UTF8_ENCODER.encode(data)
+      : data instanceof Uint8Array
+        ? data
+        : new Uint8Array(data);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const view = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < view.length; i += 1) {
+    hex += view[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export async function recordHash(record) {
+  return sha256Hex(canonicalize(record));
+}
+
+/**
+ * Rolling ledger digest over records 0..n in seq order.
+ * Exact parity with tools/pow/lib.mjs:
+ * d = sha256("meku.pow/1|" + pilot_id); for each record: d = sha256(d + "|" + sha256(JCS(record))).
+ */
+export async function ledgerDigest(pilotId, records) {
+  let digest = await sha256Hex(`${PROTOCOL}|${pilotId}`);
+  for (const record of records) {
+    const rh = await recordHash(record);
+    digest = await sha256Hex(`${digest}|${rh}`);
+  }
+  return digest;
+}
+
+export async function requestIdCommitment(requestId) {
+  if (typeof requestId !== "string" || !REQUEST_ID_RE.test(requestId)) {
+    throw new Error("Invalid request id.");
+  }
+  return sha256Hex(`${PROTOCOL}|request-id|${requestId.toLowerCase()}`);
+}
+
+export async function objectCommitment(salt) {
+  return sha256Hex(`${PROTOCOL}|object-salt|${salt}`);
+}
+
+export async function objectFor(salt, consentCommentId) {
+  if (!isObjectSalt(salt) || !Number.isSafeInteger(consentCommentId) || consentCommentId < 1) {
+    throw new Error("Invalid salt or comment id.");
+  }
+  const h = await sha256Hex(`${PROTOCOL}|object|${salt}|${consentCommentId}`);
+  return OBJECTS[Number.parseInt(h.slice(0, 8), 16) % OBJECTS.length];
+}
+
+export async function suffixFor(salt, consentCommentId) {
+  if (!isObjectSalt(salt) || !Number.isSafeInteger(consentCommentId) || consentCommentId < 1) {
+    throw new Error("Invalid salt or comment id.");
+  }
+  const h = await sha256Hex(`${PROTOCOL}|suffix|${salt}|${consentCommentId}`);
+  return (
+    CODE_ALPHABET[Number.parseInt(h.slice(0, 2), 16) % 32] +
+    CODE_ALPHABET[Number.parseInt(h.slice(2, 4), 16) % 32]
+  );
+}
+
+/**
+ * Allowed next record types, matching tools/pow/verify.mjs exactly, including
+ * STOP at any active stage AND post-close human consent withdrawal STOP.
+ */
+export function allowedNext(previous, { closed = false, stopped = false } = {}) {
+  if (!previous) return ["pilot_opened"];
+  if (closed) return previous.type === "pilot_closed" && !stopped ? ["stop"] : [];
+  switch (previous.type) {
+    case "pilot_opened":
+      return ["developer_ready", "stop"];
+    case "developer_ready":
+      return ["request_submitted", "stop"];
+    case "request_submitted":
+      return ["request_reviewed", "stop"];
+    case "request_reviewed":
+      return previous.decision === "rejected" ? ["pilot_closed"] : ["request_status_observed", "stop"];
+    case "request_status_observed":
+      return ["task_offered", "stop"];
+    case "task_offered":
+      return ["human_consent", "stop"];
+    case "human_consent":
+      return ["object_revealed", "stop"];
+    case "object_revealed":
+      return ["evidence_submitted", "stop"];
+    case "evidence_submitted":
+      return ["result_returned", "stop"];
+    case "result_returned":
+      return ["requester_decision", "stop"];
+    case "requester_decision":
+      return ["pilot_closed", "stop"];
+    case "stop":
+      return ["pilot_closed"];
+    default:
+      return [];
+  }
+}
+
+export function buildRequestArguments({ pilotId, code, ledgerUrl }) {
+  if (!PILOT_ID_RE.test(pilotId ?? "")) throw new Error("Invalid pilot id.");
+  if (!isValidCode(code)) throw new Error("Invalid code.");
+  return {
+    title: `${pilotId}: handwritten code photo (unpaid pilot)`,
+    action: "Handwrite a code on paper, place one named everyday object beside it, take one photo",
+    description:
+      `MEKU ${pilotId} independent proof-of-work pilot. Unpaid: no payment, token or wallet of any kind. ` +
+      `Code: ${code}. If you freely agree: (1) handwrite the code ${code} on paper; ` +
+      `(2) after you post your consent in the public record, the developer will post 2 more characters to ` +
+      `write after the code and name one everyday object; place that object next to the paper; (3) take one ` +
+      `photo showing only the paper and the object on a ` +
+      `plain surface - no people, faces, screens, documents, addresses or windows; (4) post a screenshot of ` +
+      `that photo in the public record (screenshots normally carry no location data). Under 5 minutes, at a place ` +
+      `you already are. No travel, purchase or special equipment. You may refuse or stop at any time without ` +
+      `penalty. Public record: ${ledgerUrl}`,
+    skills: [],
+    deliverable: "One metadata-free photo of the handwritten code and the named object",
+    timeframe: "Within 7 days; photo within 48 hours after the object is named",
+    budget_text: BUDGET_TEXT,
+    travel_required: false,
+    equipment_required: false,
+    idempotencyKey: `${pilotId}.${code}`,
+  };
+}
+
+function codeFromHexPrefix(hex10) {
+  let bits = 0n;
+  for (let i = 0; i < 10; i += 2) {
+    bits = (bits << 8n) | BigInt(Number.parseInt(hex10.slice(i, i + 2), 16));
+  }
+  let code = "";
+  for (let i = CODE_LENGTH - 1; i >= 0; i -= 1) {
+    code += CODE_ALPHABET[Number((bits >> BigInt(i * 5)) & 31n)];
+  }
+  return code;
+}
+
+function deterministicUuidV4(hex32) {
+  const s = hex32.toLowerCase();
+  const variant = ["8", "9", "a", "b"][Number.parseInt(s[16], 16) % 4];
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-4${s.slice(13, 16)}-${variant}${s.slice(17, 20)}-${s.slice(20, 32)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Security headers, request parsing & nonfinancial boundary enforcement
+
+function baseSecurityHeaders(extra = {}) {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "geolocation=(), camera=(), microphone=(), payment=(), usb=()",
+    ...extra,
+  };
+}
+
+function jsonResponse(payload, status = 200, extraHeaders = {}, isHead = false) {
+  const headers = baseSecurityHeaders({
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+    ...extraHeaders,
+  });
+  return new Response(isHead ? null : `${JSON.stringify(payload, null, 2)}\n`, { status, headers });
+}
+
+function errorResponse(status, code, error, details = {}) {
+  return jsonResponse(
+    {
+      ok: false,
+      code,
+      error,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      zeroPocket: true,
+      grantsAuthority: false,
+      ...details,
+    },
+    status,
+  );
+}
+
+function isForbiddenFinancialKey(key) {
+  if (FORBIDDEN_FINANCIAL_SUBSTRING_RE.test(key)) return true;
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const tokens = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const token of tokens) {
+    if (FORBIDDEN_FINANCIAL_TOKENS.has(token)) return true;
+  }
+  return false;
+}
+
+function inspectObjectTree(node, options, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    return { status: 400, code: "MAX_DEPTH_EXCEEDED", error: `JSON nesting depth exceeds ${MAX_JSON_DEPTH}` };
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const err = inspectObjectTree(node[i], options, `${path}[${i}]`, depth + 1);
+      if (err) return err;
+    }
+    return null;
+  }
+  const ownKeys = Object.getOwnPropertyNames(node);
+  for (const key of ownKeys) {
+    if (PROTOTYPE_KEYS.has(key)) {
+      return {
+        status: 400,
+        code: "PROTOTYPE_POLLUTION_REJECTED",
+        error: `Forbidden prototype key rejected at ${path}.${key}`,
+      };
+    }
+    const isRecordRootPayment =
+      options.allowRecordPayment === true && key === "payment" && /^\$\.records\[\d+\]$/.test(path);
+    if (!isRecordRootPayment && isForbiddenFinancialKey(key)) {
+      return {
+        status: 400,
+        code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+        error: `Forbidden financial or POCKET field rejected at ${path}.${key}`,
+      };
+    }
+    const err = inspectObjectTree(node[key], options, `${path}.${key}`, depth + 1);
+    if (err) return err;
+  }
+  return null;
+}
+
+function hasUnsafeTextDeep(value, depth = 0) {
+  if (depth > 32) return "nesting depth exceeds limit";
+  if (typeof value === "string") {
+    if (UNSAFE_TEXT_RE.test(value)) return "contains control or bidirectional override characters";
+    if (MARKUP_TEXT_RE.test(value)) return "contains comment marker or code fence";
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const problem = hasUnsafeTextDeep(item, depth + 1);
+      if (problem) return problem;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    for (const v of Object.values(value)) {
+      const problem = hasUnsafeTextDeep(v, depth + 1);
+      if (problem) return problem;
+    }
+  }
+  return null;
+}
+
+function parseJsonWithStrictChecks(rawText) {
+  // Reject duplicate or prototype keys during JSON.parse reviver traversal.
+  let prototypeViolation = null;
+  const parsed = JSON.parse(rawText, (key, value) => {
+    if (PROTOTYPE_KEYS.has(key)) {
+      prototypeViolation = key;
+    }
+    return value;
+  });
+  if (prototypeViolation !== null) {
+    const err = new Error(`Forbidden prototype key: ${prototypeViolation}`);
+    err.code = "PROTOTYPE_POLLUTION_REJECTED";
+    throw err;
+  }
+  return parsed;
+}
+
+function hasFractionalOrExponentNumber(jsonText) {
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < jsonText.length; i += 1) {
+    const c = jsonText[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === "-" || (c >= "0" && c <= "9")) {
+      let j = i;
+      while (j < jsonText.length && /[-+0-9.eE]/.test(jsonText[j])) j += 1;
+      if (/[.eE]/.test(jsonText.slice(i, j))) return true;
+      i = j - 1;
+    }
+  }
+  return false;
+}
+
+async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
+  const ct = request.headers.get("content-type") ?? "";
+  const mime = ct.split(";")[0].trim().toLowerCase();
+  if (mime !== "application/json") {
+    return {
+      ok: false,
+      response: errorResponse(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json"),
+    };
+  }
+  const declaredLen = request.headers.get("content-length");
+  if (declaredLen !== null && declaredLen.trim() !== "") {
+    const n = Number(declaredLen);
+    if (!Number.isFinite(n) || n < 0) {
+      return {
+        ok: false,
+        response: errorResponse(400, "INVALID_CONTENT_LENGTH", "Invalid Content-Length header"),
+      };
+    }
+    if (n > MAX_BODY_BYTES) {
+      return {
+        ok: false,
+        response: errorResponse(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          `Request body exceeds ${MAX_BODY_BYTES} byte limit`,
+        ),
+      };
+    }
+  }
+  if (!request.body) {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_JSON", "Request body must be a JSON object"),
+    };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += chunk.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel error after limit breach.
+        }
+        return {
+          ok: false,
+          response: errorResponse(
+            413,
+            "PAYLOAD_TOO_LARGE",
+            `Request body exceeds ${MAX_BODY_BYTES} byte limit`,
+          ),
+        };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_BODY", "Unable to read request body"),
+    };
+  }
+  if (total === 0) {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_JSON", "Request body cannot be empty"),
+    };
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  let rawText;
+  try {
+    rawText = new TextDecoder("utf-8", { fatal: true }).decode(combined);
+  } catch {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_UTF8", "Request body must be valid UTF-8"),
+    };
+  }
+  let parsed;
+  try {
+    parsed = parseJsonWithStrictChecks(rawText);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return {
+        ok: false,
+        response: errorResponse(400, "PROTOTYPE_POLLUTION_REJECTED", err.message),
+      };
+    }
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_JSON", "Request body is not valid JSON"),
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_PAYLOAD", "JSON body must be an object"),
+    };
+  }
+  const treeErr = inspectObjectTree(parsed, { allowRecordPayment });
+  if (treeErr) {
+    return {
+      ok: false,
+      response: errorResponse(treeErr.status, treeErr.code, treeErr.error),
+    };
+  }
+  return { ok: true, data: parsed, rawText };
+}
+
+// ---------------------------------------------------------------------------
+// Bounded per-isolate idempotency replay store (STOP always preempts replay)
+
+function pruneIdempotencyStore(now) {
+  for (const [k, entry] of idempotencyStore) {
+    if (now - entry.createdAt > IDEMPOTENCY_TTL_MS) {
+      idempotencyStore.delete(k);
+    }
+  }
+  while (idempotencyStore.size >= MAX_IDEMPOTENCY_ENTRIES) {
+    const oldestKey = idempotencyStore.keys().next().value;
+    if (oldestKey === undefined) break;
+    idempotencyStore.delete(oldestKey);
+  }
+}
+
+function checkIdempotency(scopeKey, payloadDigest, { isStop = false } = {}) {
+  const now = Date.now();
+  const existing = idempotencyStore.get(scopeKey);
+  if (!existing) return { action: "execute", stopPreemptedReplay: false };
+  if (now - existing.createdAt > IDEMPOTENCY_TTL_MS) {
+    idempotencyStore.delete(scopeKey);
+    return { action: "execute", stopPreemptedReplay: false };
+  }
+  // STOP supremacy: STOP always preempts cached non-stopped replays and never yields 409.
+  if (isStop) {
+    return { action: "execute", stopPreemptedReplay: true };
+  }
+  if (existing.payloadDigest === payloadDigest) {
+    return { action: "replay", entry: existing };
+  }
+  return { action: "conflict", existing };
+}
+
+function saveIdempotency(scopeKey, payloadDigest, status, body, { stopped = false } = {}) {
+  const now = Date.now();
+  pruneIdempotencyStore(now);
+  idempotencyStore.set(scopeKey, {
+    payloadDigest,
+    status,
+    body,
+    stopped,
+    createdAt: now,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic POW-001 cycle simulation
+
+async function buildSyntheticCycleRecords({
+  pilotId,
+  seed,
+  stopAfterStage,
+  postCloseStop,
+  stopRole,
+  stopReason,
+}) {
+  const issueUrl = "https://github.com/synthetic-example/synthetic-ledger/issues/1";
+  const protocolUrl = "https://github.com/mekusimeku/meku-si/blob/main/docs/proof-of-work/protocol.md";
+  const operator = "synthetic_operator";
+  const developer = "synthetic_developer";
+  const human = "synthetic_human";
+
+  const seedHash = await sha256Hex(`${PROTOCOL}|synthetic-seed|${pilotId}|${seed}`);
+  const saltHash = await sha256Hex(`${seedHash}|object-salt`);
+  const reqIdHash = await sha256Hex(`${seedHash}|request-id`);
+  const evidenceSha256 = await sha256Hex(`${seedHash}|synthetic-evidence-png`);
+
+  const code = codeFromHexPrefix(seedHash.slice(0, 10));
+  const salt = saltHash.slice(0, 32);
+  const requestId = deterministicUuidV4(reqIdHash.slice(0, 32));
+  const consentCommentId = 1000 + (Number.parseInt(seedHash.slice(10, 14), 16) % 9000);
+
+  const reqArgs = buildRequestArguments({ pilotId, code, ledgerUrl: issueUrl });
+  const argsSha256 = await sha256Hex(canonicalize(reqArgs));
+  const reqIdSha256 = await requestIdCommitment(requestId);
+  const objCommitment = await objectCommitment(salt);
+  const revealedObject = await objectFor(salt, consentCommentId);
+  const revealedSuffix = await suffixFor(salt, consentCommentId);
+
+  const createdAt = "2026-01-05T09:19:00.000Z";
+  const submitObservedAt = "2026-01-05T09:19:30.000Z";
+  const statusObservedAt = "2026-01-05T10:09:30.000Z";
+
+  const storedRequest = {
+    title: reqArgs.title,
+    action: reqArgs.action,
+    description: reqArgs.description,
+    country: null,
+    region: null,
+    skills: [],
+    deliverable: reqArgs.deliverable,
+    timeframe: reqArgs.timeframe,
+    budget_text: reqArgs.budget_text,
+    travel_required: false,
+    equipment_required: false,
+    requester_kind: "agent",
+    status: "approved",
+    created_at: createdAt,
+  };
+  const storedRequestSha256 = await sha256Hex(canonicalize(storedRequest));
+  const submitResponseTextSha256 = await sha256Hex(
+    canonicalize({ id: requestId, status: "submitted", created_at: createdAt, deduplicated: false }),
+  );
+  const statusResponseTextSha256 = await sha256Hex(
+    canonicalize({ request: { id: requestId, ...storedRequest } }),
+  );
+
+  const fullRecords = [
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 0,
+      type: "pilot_opened",
+      role: "operator",
+      protocol: protocolUrl,
+      mcp_endpoint: MCP_ENDPOINT,
+      variant: VARIANT,
+      roster: { operator, developer },
+      task: {
+        kind: TASK_KIND,
+        code_alphabet: CODE_ALPHABET,
+        code_length: CODE_LENGTH,
+        objects: [...OBJECTS],
+        evidence_hours_after_reveal: EVIDENCE_HOURS_AFTER_REVEAL,
+        cycle_hours: CYCLE_HOURS,
+      },
+      payment: "none",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 1,
+      type: "developer_ready",
+      role: "developer",
+      client: { name: "meku-pow-pilot-worker", version: "1.0.0" },
+      agent: "Synthetic test agent (isolated pilot verifier)",
+      server: { name: "meku-human-cloud", version: "1.0.0", protocol_version: "2025-06-18" },
+      tools_listed: ["meku_search_humans", "meku_request_human", "meku_get_request_status"],
+      independence: {
+        not_meku_staff_or_contractor: true,
+        not_paid_by_meku: true,
+        no_meku_financial_interest: true,
+        controls_own_agent: true,
+      },
+      payment: "none",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 2,
+      type: "request_submitted",
+      role: "developer",
+      code,
+      object_commitment: objCommitment,
+      arguments: reqArgs,
+      arguments_sha256: argsSha256,
+      request_id_sha256: reqIdSha256,
+      response: { status: "submitted", created_at: createdAt, deduplicated: false },
+      response_text_sha256: submitResponseTextSha256,
+      observed_at: submitObservedAt,
+      payment: "none",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 3,
+      type: "request_reviewed",
+      role: "operator",
+      code,
+      decision: "approved",
+      reviewer_role: "seek_reviewer",
+      reviewer_is_key_issuer: false,
+      reviewer_same_person_as_key_issuer: false,
+      note: "Synthetic pilot review",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 4,
+      type: "request_status_observed",
+      role: "developer",
+      request_id_sha256: reqIdSha256,
+      stored_request: storedRequest,
+      stored_request_sha256: storedRequestSha256,
+      response_text_sha256: statusResponseTextSha256,
+      observed_at: statusObservedAt,
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 5,
+      type: "task_offered",
+      role: "operator",
+      code,
+      human,
+      human_is_registered_meku_human: true,
+      task_shown: "ledger-seq-4",
+      channel: "github",
+      payment: "none",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 6,
+      type: "human_consent",
+      role: "human",
+      consents: {
+        voluntary_participation: true,
+        may_reject_or_stop: true,
+        responsible_for_safety: true,
+        safety_checklist: true,
+      },
+      adult_18_plus: true,
+      unpaid_understood: true,
+      publication: { photo_public: true, github_login_public: true },
+      independence: { not_meku_staff_or_contractor: true, not_the_developer: true },
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 7,
+      type: "object_revealed",
+      role: "developer",
+      object: revealedObject,
+      suffix: revealedSuffix,
+      salt,
+      consent_comment_id: consentCommentId,
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 8,
+      type: "evidence_submitted",
+      role: "human",
+      statements: {
+        code_physically_written: true,
+        object_placed_after_reveal: true,
+        no_people_or_personal_data: true,
+        metadata_removed: true,
+      },
+      evidence: "attached-in-this-comment",
+    },
+    {
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 9,
+      type: "result_returned",
+      role: "operator",
+      code,
+      evidence: "ledger-seq-8",
+      meku_check: {
+        code_visible: true,
+        object_visible: true,
+        no_personal_data_visible: true,
+      },
+      note: "Synthetic check",
+    },
+  ];
+
+  // seq 10 requester_decision commits to rolling ledger digest through seq 9.
+  const digestThrough9 = await ledgerDigest(pilotId, fullRecords);
+  fullRecords.push({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 10,
+    type: "requester_decision",
+    role: "developer",
+    decision: "ACCEPTED",
+    checks: {
+      code_visible: true,
+      code_matches: true,
+      object_visible: true,
+      object_matches: true,
+      no_personal_data_visible: true,
+    },
+    evidence_sha256: evidenceSha256,
+    ledger_digest: digestThrough9,
+    reason: "Synthetic acceptance for isolated pilot verification",
+  });
+  fullRecords.push({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 11,
+    type: "pilot_closed",
+    role: "operator",
+    key_revoked: true,
+    outcome: "completed",
+    note: "Synthetic pilot key revoked",
+  });
+
+  let records = fullRecords;
+  let stopped = false;
+  let isPostCloseStop = false;
+
+  if (stopAfterStage && stopAfterStage !== "pilot_closed") {
+    const idx = RECORD_ORDER.indexOf(stopAfterStage);
+    records = fullRecords.slice(0, idx + 1);
+    records.push({
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: records.length,
+      type: "stop",
+      role: stopRole,
+      reason: stopReason,
+    });
+    records.push({
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: records.length,
+      type: "pilot_closed",
+      role: "operator",
+      key_revoked: true,
+      outcome: "stopped",
+      note: "Synthetic pilot closed after STOP preemption",
+    });
+    stopped = true;
+  } else if (postCloseStop || stopAfterStage === "pilot_closed") {
+    records = [...fullRecords];
+    records.push({
+      pow: PROTOCOL,
+      pilot_id: pilotId,
+      seq: 12,
+      type: "stop",
+      role: "human",
+      reason: stopReason || "Post-close human consent withdrawal",
+    });
+    stopped = true;
+    isPostCloseStop = true;
+  }
+
+  const stageReceipts = [];
+  let rolling = await sha256Hex(`${PROTOCOL}|${pilotId}`);
+  for (const record of records) {
+    const rh = await recordHash(record);
+    rolling = await sha256Hex(`${rolling}|${rh}`);
+    stageReceipts.push({
+      seq: record.seq,
+      type: record.type,
+      role: record.role,
+      recordHash: rh,
+      rollingDigest: rolling,
+    });
+  }
+
+  const hasReveal = records.some((r) => r.type === "object_revealed");
+  return {
+    records,
+    stageReceipts,
+    computedDigest: rolling,
+    stopped,
+    isPostCloseStop,
+    code,
+    objectReveal: hasReveal
+      ? {
+          object: revealedObject,
+          suffix: revealedSuffix,
+          consentCommentId,
+          objectCommitment: objCommitment,
+        }
+      : null,
+  };
+}
+
+function tamperHexDigest(hex) {
+  const last = hex.slice(-1);
+  return `${hex.slice(0, -1)}${last === "0" ? "1" : "0"}`;
+}
+
+async function handleSimulateCycle(request) {
+  const parsedBody = await readBoundedJson(request, { allowRecordPayment: false });
+  if (!parsedBody.ok) return parsedBody.response;
+  const input = parsedBody.data;
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "Simulation only generates POW-SYNTHETIC-* pilot IDs matching /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+    );
+  }
+
+  const seed = input.seed === undefined ? "pow-001-default" : input.seed;
+  if (typeof seed !== "string" || seed.length < 1 || seed.length > 128 || UNSAFE_TEXT_RE.test(seed)) {
+    return errorResponse(400, "INVALID_SEED", "seed must be a safe string of 1-128 characters");
+  }
+
+  if (input.humanConsent !== undefined && typeof input.humanConsent !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "humanConsent must be a boolean");
+  }
+  if (input.allowSynthetic !== undefined && typeof input.allowSynthetic !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "allowSynthetic must be a boolean");
+  }
+  if (input.postCloseStop !== undefined && typeof input.postCloseStop !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "postCloseStop must be a boolean");
+  }
+  if (input.tamperDigest !== undefined && typeof input.tamperDigest !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "tamperDigest must be a boolean");
+  }
+  if (input.stopAfterStage !== undefined) {
+    if (typeof input.stopAfterStage !== "string" || !ALLOWED_STOP_AFTER_STAGES.has(input.stopAfterStage)) {
+      return errorResponse(
+        400,
+        "INVALID_STOP_STAGE",
+        `stopAfterStage must be one of: ${RECORD_ORDER.join(", ")}`,
+      );
+    }
+  }
+  const stopRole = input.stopRole === undefined ? "human" : input.stopRole;
+  if (typeof stopRole !== "string" || !VALID_STOP_ROLES.has(stopRole)) {
+    return errorResponse(400, "INVALID_STOP_ROLE", "stopRole must be human, developer, or operator");
+  }
+  const stopReason =
+    input.stopReason === undefined
+      ? input.postCloseStop || input.stopAfterStage === "pilot_closed"
+        ? "Post-close human consent withdrawal"
+        : "Human STOP preemption exercised"
+      : input.stopReason;
+  if (
+    typeof stopReason !== "string" ||
+    stopReason.length < 1 ||
+    stopReason.length > 300 ||
+    UNSAFE_TEXT_RE.test(stopReason) ||
+    MARKUP_TEXT_RE.test(stopReason)
+  ) {
+    return errorResponse(400, "INVALID_STOP_REASON", "stopReason must be a safe string of 1-300 characters");
+  }
+  if (input.idempotencyKey !== undefined) {
+    if (typeof input.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_RE.test(input.idempotencyKey)) {
+      return errorResponse(
+        400,
+        "INVALID_IDEMPOTENCY_KEY",
+        "idempotencyKey must be 1-80 letters, digits, dots, underscores, colons, or dashes",
+      );
+    }
+  }
+
+  const isStop = Boolean(input.stopAfterStage) || input.postCloseStop === true;
+  const requiresConsent =
+    !isStop ||
+    input.postCloseStop === true ||
+    (input.stopAfterStage !== undefined && !PRE_CONSENT_STAGES.has(input.stopAfterStage));
+
+  // Enforce explicit synthetic flag (matching tools/pow/verify.mjs L03) and consent gating.
+  if (input.allowSynthetic === false) {
+    return errorResponse(
+      422,
+      "SYNTHETIC_NOT_ALLOWED_AS_REAL_PILOT",
+      `${pilotId} is synthetic test data and cannot be treated as a real pilot without allowSynthetic: true`,
+      { pilotId, synthetic: true },
+    );
+  }
+  if (input.humanConsent === false && requiresConsent) {
+    return errorResponse(
+      403,
+      "CONSENT_REQUIRED",
+      "Human consent is required before proceeding past task_offered or completing a cycle",
+      { pilotId, synthetic: true },
+    );
+  }
+  if (input.allowSynthetic !== true) {
+    return errorResponse(
+      422,
+      "SYNTHETIC_NOT_ALLOWED_AS_REAL_PILOT",
+      `${pilotId} is synthetic test data and requires explicit allowSynthetic: true`,
+      { pilotId, synthetic: true },
+    );
+  }
+  if (requiresConsent && input.humanConsent !== true) {
+    return errorResponse(
+      403,
+      "CONSENT_REQUIRED",
+      "Explicit humanConsent: true is required unless STOP preempts before human_consent",
+      { pilotId, synthetic: true },
+    );
+  }
+
+  // Bounded per-isolate idempotency replay check (STOP always preempts replay).
+  let idempScopeKey = null;
+  let payloadDigest = null;
+  let stopPreemptedReplay = false;
+  if (input.idempotencyKey) {
+    idempScopeKey = `simulate:${input.idempotencyKey}`;
+    const canonicalPayload = {
+      pilotId,
+      seed,
+      humanConsent: Boolean(input.humanConsent),
+      stopAfterStage: input.stopAfterStage ?? null,
+      postCloseStop: Boolean(input.postCloseStop),
+      stopRole,
+      stopReason,
+      tamperDigest: Boolean(input.tamperDigest),
+      allowSynthetic: Boolean(input.allowSynthetic),
+    };
+    payloadDigest = await sha256Hex(canonicalize(canonicalPayload));
+    const check = checkIdempotency(idempScopeKey, payloadDigest, { isStop });
+    if (check.action === "replay") {
+      return jsonResponse({ ...check.entry.body, replayed: true }, check.entry.status);
+    }
+    if (check.action === "conflict") {
+      return errorResponse(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "idempotencyKey was already used with a different payload digest",
+        { idempotencyKey: input.idempotencyKey, pilotId },
+      );
+    }
+    stopPreemptedReplay = check.stopPreemptedReplay;
+  }
+
+  const sim = await buildSyntheticCycleRecords({
+    pilotId,
+    seed,
+    stopAfterStage: input.stopAfterStage,
+    postCloseStop: input.postCloseStop === true,
+    stopRole,
+    stopReason,
+  });
+
+  const tampered = input.tamperDigest === true;
+  const outputDigest = tampered ? tamperHexDigest(sim.computedDigest) : sim.computedDigest;
+
+  const responseBody = {
+    ok: true,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    mode: MODE,
+    pilotId,
+    synthetic: true,
+    verdict: sim.stopped ? "STOPPED" : "SYNTHETIC_SIMULATED",
+    stopped: sim.stopped,
+    postCloseStop: sim.isPostCloseStop,
+    recordCount: sim.records.length,
+    code: sim.code,
+    objectReveal: sim.objectReveal,
+    ledgerDigest: outputDigest,
+    tampered,
+    stageReceipts: sim.stageReceipts,
+    records: sim.records,
+    replayed: false,
+    stopPreemptedReplay,
+    unpaidOnly: true,
+    livePayments: false,
+    zeroPocket: true,
+    grantsAuthority: false,
+    notice: "SYNTHETIC TEST DATA - NOT EVIDENCE OF ANY REAL WORK CYCLE",
+  };
+
+  if (idempScopeKey && payloadDigest) {
+    saveIdempotency(idempScopeKey, payloadDigest, 200, responseBody, { stopped: sim.stopped });
+  }
+
+  return jsonResponse(responseBody, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Bundle comment extraction helper (matching tools/pow/lib.mjs readRecordComment & STOP_WORDS)
+
+const STOP_WORDS = [
+  "stop", "halt", "stopp", "stoppen", "aufhören", "arrête", "arrêtez", "arrêter", "arrêt", "fermati", "fermatevi",
+  "parar", "detener", "basta", "berhenti", "batal", "dur", "durdur", "tigil", "dừng", "стоп", "хватит",
+  "停止", "停", "やめて", "止めて", "やめる", "ストップ", "중지", "멈춰", "그만", "توقف", "रुको", "หยุด",
+];
+const NOT_WORD_RE = /[^\p{L}\p{M}\p{N}]+/gu;
+const normalizeStopWord = (text) =>
+  String(text)
+    .normalize("NFKD")
+    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .normalize("NFKC")
+    .toLowerCase();
+const STOP_WORD_SET = new Set(STOP_WORDS.map((w) => normalizeStopWord(w).replace(NOT_WORD_RE, "")));
+const STOP_SIGN_RE = /^[\s!.]*(?:\u{1F6D1}|\u26D4)[\s!.\uFE0F\u{1F6D1}\u26D4]*$/u;
+
+const jsonTrim = (text) => String(text).replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+const HEADER_LINE_RE =
+  /^MEKU proof-of-work record: (?:seq [0-9]{1,4} )?[a-z_]{1,40} \(POW-[A-Z0-9-]{1,40}\)(?: - write ([0-9A-HJKMNP-TV-Z]{10}) and put an? ([A-Z]{2,5}) next to it)?$/;
+const ATTACHMENT_ONLY_RE =
+  /^https:\/\/(?:github\.com\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|user-images\.githubusercontent\.com\/\d{1,12}\/[A-Za-z0-9._-]{1,200})$/i;
+const IMAGE_AT_START_RE = /^(?:!\[[^\]\n]{0,200}\]\([^)\s]{1,300}\)|<img\b[^<>\n]{0,1000}>)/i;
+const IMAGE_AT_END_RE = /(?:!\[[^\]\n]{0,200}\]\([^)\s]{1,300}\)|<img\b[^<>\n]{0,1000}>)$/i;
+
+export function isStopWord(text) {
+  const t = String(text)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/^(?:[ \t]*>)+/, ""))
+    .filter((line) => !/^[ \t]*(?:```|~~~)/.test(line))
+    .join("\n")
+    .replace(/:(?:stop_sign|octagonal_sign):/g, "\u{1F6D1}")
+    .replace(/:no_entry:/g, "\u26D4");
+  if (STOP_SIGN_RE.test(t)) return true;
+  const plain = normalizeStopWord(t);
+  if (STOP_WORD_SET.has(plain.replace(NOT_WORD_RE, ""))) return true;
+  const words = plain.split(NOT_WORD_RE).filter(Boolean);
+  return words.length > 0 && words.every((w) => STOP_WORD_SET.has(w));
+}
+
+function wordsBesideRecord(body) {
+  let text = String(body ?? "").replace(/\r\n?/g, "\n");
+  text = text.replace(/```json[^\n]*\n[\s\S]*?(?:```|$)/g, "\n");
+  text = text.replace(/<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)/gi, "\n");
+  text = text.replace(/^MEKU proof-of-work record:[^\n]*$/gm, "\n");
+  const open = text.indexOf("{");
+  const close = text.lastIndexOf("}");
+  if (open !== -1 && close > open && text.slice(open, close + 1).includes(PROTOCOL)) {
+    text = `${text.slice(0, open)}\n${text.slice(close + 1)}`;
+  }
+  return jsonTrim(text);
+}
+
+function parseAttachmentMarkup(markup) {
+  let url = null;
+  const md = markup.match(/^!\[([^\]\n<>`]{0,200})\]\(([^)\s]{1,300})\)$/);
+  if (md) {
+    url = md[2];
+  } else {
+    const tag = markup.match(/^<img((?:[ ]+[a-z]{1,10}="[^"<>`\n]{0,300}")+)[ ]*\/?>$/i);
+    if (!tag) return null;
+    const attrs = new Map();
+    for (const [, name, value] of tag[1].matchAll(/[ ]+([a-z]{1,10})="([^"]*)"/gi)) {
+      const key = name.toLowerCase();
+      if (attrs.has(key) || !["width", "height", "alt", "src"].includes(key)) return null;
+      if ((key === "width" || key === "height") && !/^[0-9]{1,5}$/.test(value)) return null;
+      attrs.set(key, value);
+    }
+    url = attrs.get("src") ?? null;
+  }
+  return url && ATTACHMENT_ONLY_RE.test(url) ? url : null;
+}
+
+function sameLogin(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+}
+
+function extractRecordsFromBundle(bundle) {
+  if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
+    return { ok: false, status: 400, code: "INVALID_BUNDLE", error: "bundle must be a JSON object" };
+  }
+  if (!Array.isArray(bundle.comments)) {
+    return { ok: false, status: 400, code: "INVALID_BUNDLE", error: "bundle.comments must be an array" };
+  }
+  const ordered = bundle.comments
+    .slice()
+    .sort((a, b) => Date.parse(a?.created_at ?? "") - Date.parse(b?.created_at ?? "") || String(a?.id ?? "").localeCompare(String(b?.id ?? "")));
+  const records = [];
+  const plainTextStops = [];
+
+  for (const comment of ordered) {
+    const raw = String(comment?.body ?? "");
+    const hasAttempt = raw.includes(PROTOCOL) || /```json/i.test(raw);
+    if (!hasAttempt) {
+      if (isStopWord(raw)) {
+        plainTextStops.push({
+          commentId: comment?.id ?? null,
+          author: typeof comment?.author === "string" ? comment.author : null,
+          createdAt: typeof comment?.created_at === "string" ? comment.created_at : null,
+        });
+      }
+      continue;
+    }
+
+    // Check if human wrote STOP beside a record before rejecting malformed comment text.
+    const beside = wordsBesideRecord(raw);
+    if (beside && isStopWord(beside)) {
+      plainTextStops.push({
+        commentId: comment?.id ?? null,
+        author: typeof comment?.author === "string" ? comment.author : null,
+        createdAt: typeof comment?.created_at === "string" ? comment.created_at : null,
+      });
+    }
+
+    // Strict readRecordComment grammar (matching tools/pow/lib.mjs L02):
+    // optional single GitHub image attachment (evidence_submitted only), optional tool header line,
+    // then EXACTLY one ```json block or one bare JSON object with no extra prose.
+    let text = jsonTrim(raw.replace(/\r\n?/g, "\n"));
+    let image = null;
+    for (const [pattern, cut] of [
+      [IMAGE_AT_START_RE, (m) => text.slice(m[0].length)],
+      [IMAGE_AT_END_RE, (m) => text.slice(0, text.length - m[0].length)],
+    ]) {
+      const m = image === null ? text.match(pattern) : null;
+      if (!m) continue;
+      image = parseAttachmentMarkup(m[0]);
+      if (!image) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} has an invalid image attachment`,
+        };
+      }
+      text = jsonTrim(cut(m));
+    }
+    const lines = text.split("\n");
+    if (HEADER_LINE_RE.test(lines[0])) {
+      text = jsonTrim(lines.slice(1).join("\n"));
+    }
+
+    let jsonText = null;
+    if (text.startsWith("```")) {
+      const block = text.split("\n");
+      if (
+        block.length < 3 ||
+        !/^```json[ \t]*$/.test(block[0]) ||
+        !/^```[ \t]*$/.test(block.at(-1)) ||
+        block.slice(1, -1).some((line) => /^[ \t]*```/.test(line))
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} must contain exactly one \`\`\`json block and no extra prose`,
+        };
+      }
+      jsonText = block.slice(1, -1).join("\n");
+    } else if (text.startsWith("{") && text.endsWith("}")) {
+      if (text.includes("<")) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} contains a bare JSON record with "<"`,
+        };
+      }
+      jsonText = text;
+    } else {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} contains extra non-whitespace text outside the single JSON record block`,
+      };
+    }
+
+    if (hasFractionalOrExponentNumber(jsonText)) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_RECORD_NUMBER",
+        error: "Bundle record contains fractional or exponent number",
+      };
+    }
+    let rec;
+    try {
+      rec = parseJsonWithStrictChecks(jsonText);
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        code: err?.code === "PROTOTYPE_POLLUTION_REJECTED" ? "PROTOTYPE_POLLUTION_REJECTED" : "INVALID_JSON",
+        error: `Unable to parse record in bundle comment ${comment?.id ?? "unknown"}`,
+      };
+    }
+    const boundaryErr = inspectObjectTree({ records: [rec] }, { allowRecordPayment: true });
+    if (boundaryErr) {
+      return { ok: false, ...boundaryErr };
+    }
+    if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec.pow !== PROTOCOL) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} JSON lacks "pow": "${PROTOCOL}"`,
+      };
+    }
+    if (image && rec.type !== "evidence_submitted") {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} attaches an image to ${rec.type} (only evidence_submitted may carry an image)`,
+      };
+    }
+    if (rec.type !== "independent_verification") {
+      if (records.length >= MAX_RECORDS) {
+        return {
+          ok: false,
+          status: 422,
+          code: "TOO_MANY_RECORDS",
+          error: `Bundle contains more than ${MAX_RECORDS} meku.pow/1 records`,
+        };
+      }
+      records.push(rec);
+    }
+  }
+
+  // Filter plain-text STOP comments to roster human (or any participant/unassigned human when no offer exists yet).
+  const offer = records.find((r) => r.type === "task_offered");
+  const opening = records.find((r) => r.type === "pilot_opened");
+  const humanLogin = typeof offer?.human === "string" ? offer.human : null;
+  const operatorLogin = typeof opening?.roster?.operator === "string" ? opening.roster.operator : null;
+  const developerLogin = typeof opening?.roster?.developer === "string" ? opening.roster.developer : null;
+  const relevantPlainTextStops = plainTextStops.filter((s) => {
+    if (!s.author) return true;
+    if (humanLogin) return sameLogin(s.author, humanLogin);
+    if (operatorLogin && sameLogin(s.author, operatorLogin)) return true;
+    if (developerLogin && sameLogin(s.author, developerLogin)) return true;
+    return !opening;
+  });
+
+  return { ok: true, records, plainTextStops: relevantPlainTextStops };
+}
+
+// ---------------------------------------------------------------------------
+// Independent Verifier (POST /api/verify)
+
+async function handleVerify(request) {
+  const parsedBody = await readBoundedJson(request, { allowRecordPayment: true });
+  if (!parsedBody.ok) return parsedBody.response;
+  const input = parsedBody.data;
+  if (input.records !== undefined && hasFractionalOrExponentNumber(parsedBody.rawText)) {
+    return errorResponse(
+      422,
+      "INVALID_RECORD_NUMBER",
+      "Records may not contain fractional or exponent numbers (RFC 8785 integer subset)",
+    );
+  }
+
+  if (input.allowSynthetic !== undefined && typeof input.allowSynthetic !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "allowSynthetic must be a boolean");
+  }
+  if (input.expectedDigest !== undefined && typeof input.expectedDigest !== "string") {
+    return errorResponse(400, "INVALID_PAYLOAD", "expectedDigest must be a string");
+  }
+  if (input.pilotId !== undefined && typeof input.pilotId !== "string") {
+    return errorResponse(400, "INVALID_PAYLOAD", "pilotId must be a string");
+  }
+  if (input.idempotencyKey !== undefined) {
+    if (typeof input.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_RE.test(input.idempotencyKey)) {
+      return errorResponse(
+        400,
+        "INVALID_IDEMPOTENCY_KEY",
+        "idempotencyKey must be 1-80 letters, digits, dots, underscores, colons, or dashes",
+      );
+    }
+  }
+
+  let records = null;
+  let plainTextStops = [];
+  if (input.records !== undefined) {
+    if (!Array.isArray(input.records) || input.records.length === 0) {
+      return errorResponse(400, "INVALID_PAYLOAD", "records must be a non-empty array");
+    }
+    if (input.records.length > MAX_RECORDS) {
+      return errorResponse(400, "TOO_MANY_RECORDS", `records exceeds maximum of ${MAX_RECORDS}`);
+    }
+    records = input.records;
+  } else if (input.bundle !== undefined) {
+    const extracted = extractRecordsFromBundle(input.bundle);
+    if (!extracted.ok) {
+      return errorResponse(extracted.status, extracted.code, extracted.error);
+    }
+    if (extracted.records.length === 0) {
+      return errorResponse(422, "EMPTY_LEDGER", "No meku.pow/1 records found in bundle");
+    }
+    records = extracted.records;
+    plainTextStops = extracted.plainTextStops;
+  } else {
+    return errorResponse(400, "INVALID_PAYLOAD", "Request must include a non-empty records array");
+  }
+
+  const allowSynthetic = input.allowSynthetic === true;
+  const expectedDigest = input.expectedDigest ?? null;
+  const containsStop = records.some((r) => r && typeof r === "object" && r.type === "stop") || plainTextStops.length > 0;
+
+  // Bounded per-isolate idempotency replay check (STOP always preempts replay).
+  let idempScopeKey = null;
+  let payloadDigest = null;
+  let stopPreemptedReplay = false;
+  if (input.idempotencyKey) {
+    idempScopeKey = `verify:${input.idempotencyKey}`;
+    try {
+      payloadDigest = await sha256Hex(
+        canonicalize({
+          pilotId: input.pilotId ?? null,
+          records,
+          allowSynthetic,
+          expectedDigest,
+        }),
+      );
+    } catch {
+      return errorResponse(422, "CANONICALIZATION_FAILED", "Records cannot be RFC 8785 JCS canonicalized");
+    }
+    const check = checkIdempotency(idempScopeKey, payloadDigest, { isStop: containsStop });
+    if (check.action === "replay") {
+      return jsonResponse({ ...check.entry.body, replayed: true }, check.entry.status);
+    }
+    if (check.action === "conflict") {
+      return errorResponse(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "idempotencyKey was already used with a different payload digest",
+        { idempotencyKey: input.idempotencyKey },
+      );
+    }
+    stopPreemptedReplay = check.stopPreemptedReplay;
+  }
+
+  const checks = [];
+  const failures = [];
+  const addPass = (id, detail) => checks.push({ id, status: "PASS", detail });
+  const addFail = (id, code, detail) => {
+    checks.push({ id, status: "FAIL", detail });
+    failures.push({ id, code, detail });
+  };
+
+  // 1. Canonicalization & basic record shape + envelope check
+  let canHashAll = true;
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
+      addFail("L02", "INVALID_RECORD", `records[${i}] must be a plain JSON object`);
+      canHashAll = false;
+      continue;
+    }
+    try {
+      canonicalize(rec);
+    } catch (err) {
+      addFail("L02", "CANONICALIZATION_FAILED", `records[${i}] cannot be JCS canonicalized: ${err.message}`);
+      canHashAll = false;
+      continue;
+    }
+    const unsafe = hasUnsafeTextDeep(rec);
+    if (unsafe) {
+      addFail("L02", "UNSAFE_RECORD_TEXT", `records[${i}] ${unsafe}`);
+    }
+    if (rec.pow !== PROTOCOL) {
+      addFail("L02", "INVALID_PROTOCOL", `records[${i}].pow must be "${PROTOCOL}"`);
+    }
+    if (typeof rec.type !== "string" || !Object.hasOwn(RECORD_ROLES, rec.type)) {
+      addFail("L02", "INVALID_RECORD_TYPE", `records[${i}].type "${String(rec.type)}" is not a valid meku.pow/1 record type`);
+    } else if (typeof rec.role !== "string" || !RECORD_ROLES[rec.type].includes(rec.role)) {
+      addFail("R02", "INVALID_ROLE", `records[${i}].role "${String(rec.role)}" is not allowed for ${rec.type}`);
+    }
+  }
+  if (!failures.some((f) => f.id === "L02")) {
+    addPass("L02", `${records.length} record(s) passed RFC 8785 JCS and safe-text checks`);
+  }
+  if (!failures.some((f) => f.id === "R02")) {
+    addPass("R02", "Every record carries a valid protocol role for its type");
+  }
+
+  // 2. L03: pilot_id consistency & POW-SYNTHETIC-* isolation
+  const firstPilotId = typeof records[0]?.pilot_id === "string" ? records[0].pilot_id : null;
+  const resolvedPilotId = input.pilotId ?? firstPilotId;
+  const synthetic = isSyntheticPilot(resolvedPilotId);
+  if (!resolvedPilotId || !PILOT_ID_RE.test(resolvedPilotId)) {
+    addFail("L03", "INVALID_PILOT_ID", "pilot_id must match POW-NNN or POW-SYNTHETIC-*");
+  } else {
+    for (let i = 0; i < records.length; i += 1) {
+      if (records[i]?.pilot_id !== resolvedPilotId) {
+        addFail(
+          "L03",
+          "PILOT_ID_MISMATCH",
+          `records[${i}].pilot_id (${String(records[i]?.pilot_id)}) does not match ${resolvedPilotId}`,
+        );
+      }
+    }
+    if (synthetic && !allowSynthetic) {
+      addFail(
+        "L03",
+        "SYNTHETIC_NOT_ALLOWED_AS_REAL_PILOT",
+        `${resolvedPilotId} is synthetic test data, not a real pilot (pass allowSynthetic: true only for tests)`,
+      );
+    }
+  }
+  if (!failures.some((f) => f.id === "L03")) {
+    addPass("L03", synthetic ? `${resolvedPilotId} (explicit synthetic test mode)` : resolvedPilotId);
+  }
+
+  // 3. L04: contiguous seq numbers & allowedNext state-machine transitions
+  let closed = false;
+  let stopped = false;
+  let postCloseStop = false;
+  let prev = null;
+  const seenNonStop = new Set();
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!Number.isSafeInteger(rec?.seq) || rec.seq !== i) {
+      addFail("L04", "INVALID_SEQUENCE", `records[${i}].seq is ${String(rec?.seq)}, expected ${i}`);
+    }
+    const allowed = allowedNext(prev, { closed, stopped });
+    if (!allowed.includes(rec?.type)) {
+      addFail(
+        "L04",
+        "INVALID_TRANSITION",
+        `seq ${i} (${String(rec?.type)}) is not allowed after ${prev ? prev.type : "start"} (expected ${allowed.length ? allowed.join(" or ") : "nothing"})`,
+      );
+    }
+    if (rec?.type !== "stop") {
+      if (seenNonStop.has(rec?.type)) {
+        addFail("L04", "DUPLICATE_RECORD_TYPE", `duplicate record type ${rec.type} at seq ${i}`);
+      } else if (typeof rec?.type === "string") {
+        seenNonStop.add(rec.type);
+      }
+    } else if (closed) {
+      postCloseStop = true;
+      if (rec.role !== "human") {
+        addFail("L04", "INVALID_POST_CLOSE_STOP", "Post-close consent withdrawal stop must have role \"human\"");
+      }
+    }
+    if (rec?.type === "pilot_closed") closed = true;
+    if (rec?.type === "stop") stopped = true;
+    prev = rec;
+  }
+  if (!failures.some((f) => f.id === "L04")) {
+    addPass(
+      "L04",
+      postCloseStop
+        ? `${records.length} records in valid order including post-close human consent withdrawal STOP`
+        : `${records.length} records in contiguous seq order following allowedNext`,
+    );
+  }
+
+  // 4. C02: strictly nonfinancial payment === "none"
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || typeof rec !== "object") continue;
+    if (Object.hasOwn(rec, "payment") && rec.payment !== "none") {
+      addFail(
+        "C02",
+        "NON_ZERO_PAYMENT_REJECTED",
+        `records[${i}] (${rec.type}) has payment=${JSON.stringify(rec.payment)}; only "none" is allowed`,
+      );
+    } else if (PAYMENT_REQUIRED_TYPES.has(rec.type) && rec.payment !== "none") {
+      addFail("C02", "NON_ZERO_PAYMENT_REJECTED", `records[${i}] (${rec.type}) must explicitly declare payment: "none"`);
+    }
+  }
+  const reqSubmitted = records.find((r) => r?.type === "request_submitted");
+  if (reqSubmitted) {
+    const args = reqSubmitted.arguments;
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      addFail("C02", "MISSING_REQUIRED_FIELD", "request_submitted is missing required arguments object");
+    } else {
+      if (args.budget_text !== BUDGET_TEXT) {
+        addFail("C02", "NON_ZERO_PAYMENT_REJECTED", `request_submitted.arguments.budget_text must be "${BUDGET_TEXT}"`);
+      }
+      if (args.travel_required !== false) {
+        addFail("C02", "INVALID_REQUEST_BOUNDARY", "request_submitted.arguments.travel_required must be false");
+      }
+      if (args.equipment_required !== false) {
+        addFail("C02", "INVALID_REQUEST_BOUNDARY", "request_submitted.arguments.equipment_required must be false");
+      }
+    }
+  }
+  if (!failures.some((f) => f.id === "C02")) {
+    addPass("C02", 'All payment fields are "none" and nonfinancial boundary is intact');
+  }
+
+  // 5. Q01 / Q03 / Q05 / Q07: fail closed on missing or mismatched commitments & hashes
+  const devReady = records.find((r) => r?.type === "developer_ready");
+  if (devReady) {
+    if (!Array.isArray(devReady.tools_listed) || !devReady.tools_listed.includes("meku_request_human")) {
+      addFail("Q01", "MISSING_REQUIRED_FIELD", "developer_ready.tools_listed must include meku_request_human");
+    } else {
+      addPass("Q01", "developer_ready lists meku_request_human");
+    }
+  }
+
+  if (reqSubmitted) {
+    if (!reqSubmitted.arguments || typeof reqSubmitted.arguments !== "object" || Array.isArray(reqSubmitted.arguments)) {
+      addFail("Q03", "MISSING_REQUIRED_FIELD", "request_submitted is missing required arguments");
+    } else if (!isSha256(reqSubmitted.arguments_sha256)) {
+      addFail("Q03", "MISSING_REQUIRED_FIELD", "request_submitted is missing valid arguments_sha256");
+    } else {
+      try {
+        const calcArgsSha = await sha256Hex(canonicalize(reqSubmitted.arguments));
+        if (calcArgsSha !== reqSubmitted.arguments_sha256) {
+          addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments_sha256 does not match JCS(arguments)");
+        } else {
+          addPass("Q03", "arguments_sha256 verified");
+        }
+      } catch {
+        addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments cannot be canonicalized");
+      }
+    }
+  }
+
+  const reqReviewed = records.find((r) => r?.type === "request_reviewed");
+  const reqObserved = records.find((r) => r?.type === "request_status_observed");
+  const taskOffered = records.find((r) => r?.type === "task_offered");
+  const resReturned = records.find((r) => r?.type === "result_returned");
+
+  if (reqSubmitted || reqReviewed || reqObserved || taskOffered || resReturned) {
+    let q05Failed = false;
+    const failQ05 = (code, detail) => {
+      q05Failed = true;
+      addFail("Q05", code, detail);
+    };
+    if (reqSubmitted) {
+      if (!isValidCode(reqSubmitted.code)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_submitted is missing valid 8-character Crockford code");
+      }
+      if (!isSha256(reqSubmitted.request_id_sha256)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_submitted is missing valid request_id_sha256");
+      }
+    }
+    if (reqObserved) {
+      if (!isSha256(reqObserved.request_id_sha256)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_status_observed is missing valid request_id_sha256");
+      } else if (reqSubmitted && isSha256(reqSubmitted.request_id_sha256) && reqSubmitted.request_id_sha256 !== reqObserved.request_id_sha256) {
+        failQ05("COMMITMENT_MISMATCH", "request_id_sha256 differs between request_submitted and request_status_observed");
+      }
+    }
+    for (const [label, rec] of [
+      ["request_reviewed", reqReviewed],
+      ["task_offered", taskOffered],
+      ["result_returned", resReturned],
+    ]) {
+      if (!rec) continue;
+      if (!isValidCode(rec.code)) {
+        failQ05("MISSING_REQUIRED_FIELD", `${label} is missing valid code`);
+      } else if (reqSubmitted && isValidCode(reqSubmitted.code) && rec.code !== reqSubmitted.code) {
+        failQ05("COMMITMENT_MISMATCH", `${label}.code (${rec.code}) does not match request_submitted.code (${reqSubmitted.code})`);
+      }
+    }
+    if (!q05Failed) {
+      addPass("Q05", "request_id_sha256 commitment and request code match across all present records");
+    }
+  }
+
+  if (reqObserved) {
+    if (!reqObserved.stored_request || typeof reqObserved.stored_request !== "object" || Array.isArray(reqObserved.stored_request)) {
+      addFail("Q07", "MISSING_REQUIRED_FIELD", "request_status_observed is missing required stored_request");
+    } else if (!isSha256(reqObserved.stored_request_sha256)) {
+      addFail("Q07", "MISSING_REQUIRED_FIELD", "request_status_observed is missing valid stored_request_sha256");
+    } else {
+      try {
+        const calcStoredSha = await sha256Hex(canonicalize(reqObserved.stored_request));
+        if (calcStoredSha !== reqObserved.stored_request_sha256) {
+          addFail("Q07", "COMMITMENT_MISMATCH", "stored_request_sha256 does not match JCS(stored_request)");
+        } else if (reqObserved.stored_request.status !== "approved") {
+          addFail("Q07", "COMMITMENT_MISMATCH", `stored_request.status must be "approved", got "${String(reqObserved.stored_request.status)}"`);
+        } else if (reqObserved.stored_request.budget_text !== BUDGET_TEXT) {
+          addFail("Q07", "NON_ZERO_PAYMENT_REJECTED", `stored_request.budget_text must be "${BUDGET_TEXT}"`);
+        } else {
+          addPass("Q07", "stored_request_sha256 and approved nonfinancial stored_request verified");
+        }
+      } catch {
+        addFail("Q07", "COMMITMENT_MISMATCH", "stored_request cannot be canonicalized");
+      }
+    }
+  }
+
+  // 6. H02 / H03 / H05: human_consent before object_revealed, strict commit-reveal, and plain-text STOP detection
+  const consentIndex = records.findIndex((r) => r?.type === "human_consent");
+  const revealIndex = records.findIndex((r) => r?.type === "object_revealed");
+  const consentRec = consentIndex >= 0 ? records[consentIndex] : null;
+  const revealRec = revealIndex >= 0 ? records[revealIndex] : null;
+
+  if (consentRec) {
+    const consentsOk =
+      consentRec.adult_18_plus === true &&
+      consentRec.unpaid_understood === true &&
+      consentRec.consents?.voluntary_participation === true &&
+      consentRec.consents?.may_reject_or_stop === true &&
+      consentRec.consents?.responsible_for_safety === true &&
+      consentRec.consents?.safety_checklist === true;
+    if (!consentsOk) {
+      addFail("H02", "CONSENT_REQUIRED", "human_consent is missing required true consent/unpaid affirmations");
+    } else {
+      addPass("H02", "human_consent affirms voluntary, unpaid, revocable participation");
+    }
+  }
+  if (revealRec) {
+    if (consentIndex === -1 || revealIndex <= consentIndex) {
+      addFail("H03", "CONSENT_REQUIRED", "object_revealed cannot occur without prior human_consent");
+    } else if (!reqSubmitted || !isSha256(reqSubmitted.object_commitment)) {
+      addFail("H03", "MISSING_REQUIRED_FIELD", "request_submitted is missing valid object_commitment required for object_revealed");
+    } else if (!OBJECTS.includes(revealRec.object)) {
+      addFail("H03", "COMMITMENT_MISMATCH", `object "${String(revealRec.object)}" is not in protocol OBJECTS`);
+    } else if (
+      !isObjectSalt(revealRec.salt) ||
+      !Number.isSafeInteger(revealRec.consent_comment_id) ||
+      revealRec.consent_comment_id < 1
+    ) {
+      addFail("H03", "COMMITMENT_MISMATCH", "object_revealed is missing valid salt or consent_comment_id");
+    } else if (typeof revealRec.suffix !== "string" || !SUFFIX_RE.test(revealRec.suffix)) {
+      addFail("H03", "MISSING_REQUIRED_FIELD", "object_revealed is missing valid 2-character Crockford suffix");
+    } else {
+      const derivedObj = await objectFor(revealRec.salt, revealRec.consent_comment_id);
+      const derivedSuffix = await suffixFor(revealRec.salt, revealRec.consent_comment_id);
+      const derivedCommit = await objectCommitment(revealRec.salt);
+      if (derivedCommit !== reqSubmitted.object_commitment) {
+        addFail("H03", "COMMITMENT_MISMATCH", "object_revealed salt does not match request_submitted.object_commitment");
+      } else if (derivedObj !== revealRec.object) {
+        addFail("H03", "COMMITMENT_MISMATCH", `objectFor(salt, consent_comment_id) yields ${derivedObj}, not ${revealRec.object}`);
+      } else if (derivedSuffix !== revealRec.suffix) {
+        addFail("H03", "COMMITMENT_MISMATCH", `suffixFor(salt, consent_comment_id) yields ${derivedSuffix}, not ${revealRec.suffix}`);
+      } else {
+        addPass(
+          "H03",
+          `object ${revealRec.object} and suffix ${derivedSuffix} verified from committed salt and consent_comment_id ${revealRec.consent_comment_id}`,
+        );
+      }
+    }
+  }
+
+  if (plainTextStops.length > 0) {
+    if (!stopped) {
+      addFail(
+        "H05",
+        "UNRECORDED_HUMAN_STOP",
+        `Bundle contains ${plainTextStops.length} plain-text STOP comment(s) without a counted stop record`,
+      );
+    } else {
+      addPass("H05", `Plain-text STOP comment (${plainTextStops.length}) is covered by a recorded stop record`);
+    }
+  }
+
+  const evidenceRec = records.find((r) => r?.type === "evidence_submitted");
+  if (evidenceRec) {
+    const st = evidenceRec.statements;
+    const statementsOk =
+      st &&
+      typeof st === "object" &&
+      st.code_physically_written === true &&
+      st.object_placed_after_reveal === true &&
+      st.no_people_or_personal_data === true &&
+      st.metadata_removed === true &&
+      evidenceRec.evidence === "attached-in-this-comment";
+    if (!statementsOk) {
+      addFail("E01", "MISSING_REQUIRED_FIELD", "evidence_submitted is missing required safety/metadata statements");
+    } else {
+      addPass("E01", "evidence_submitted affirms physical writing, reveal order, privacy, and metadata removal");
+    }
+  }
+
+  for (const stopRec of records.filter((r) => r?.type === "stop")) {
+    if (typeof stopRec.reason !== "string" || stopRec.reason.length < 1 || stopRec.reason.length > 300) {
+      addFail("L02", "MISSING_REQUIRED_FIELD", `stop record at seq ${stopRec.seq} is missing a valid reason`);
+    }
+  }
+
+  // 7. Rolling JCS SHA-256 ledgerDigest + D02 / D03 / D04 decision & operator check parity
+  let computedDigest = null;
+  const recordHashes = [];
+  if (canHashAll && resolvedPilotId) {
+    let rolling = await sha256Hex(`${PROTOCOL}|${resolvedPilotId}`);
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i];
+      const rh = await recordHash(rec);
+      rolling = await sha256Hex(`${rolling}|${rh}`);
+      recordHashes.push({
+        seq: rec.seq,
+        type: rec.type,
+        role: rec.role,
+        recordHash: rh,
+        rollingDigest: rolling,
+      });
+    }
+    computedDigest = rolling;
+  }
+
+  const MEKU_CHECK_KEYS = ["code_visible", "object_visible", "no_personal_data_visible"];
+  const DECISION_CHECK_KEYS = ["code_visible", "code_matches", "object_visible", "object_matches", "no_personal_data_visible"];
+
+  if (resReturned) {
+    const m = resReturned.meku_check;
+    if (!m || typeof m !== "object" || Array.isArray(m) || MEKU_CHECK_KEYS.some((k) => typeof m[k] !== "boolean")) {
+      addFail("D04", "MISSING_REQUIRED_FIELD", "result_returned.meku_check must declare boolean code_visible, object_visible, and no_personal_data_visible");
+    }
+  }
+
+  const decisionRec = records.find((r) => r?.type === "requester_decision");
+  if (decisionRec) {
+    const decisionIndex = records.indexOf(decisionRec);
+    // D02: require valid ledger_digest matching rolling digest through seq (decisionIndex - 1) and valid evidence_sha256
+    if (!isSha256(decisionRec.ledger_digest)) {
+      addFail("D02", "MISSING_REQUIRED_FIELD", "requester_decision is missing valid ledger_digest");
+    } else if (canHashAll && resolvedPilotId) {
+      const expectedPrefixDigest = await ledgerDigest(resolvedPilotId, records.slice(0, decisionIndex));
+      if (decisionRec.ledger_digest !== expectedPrefixDigest) {
+        addFail(
+          "D02",
+          "DIGEST_MISMATCH",
+          `requester_decision.ledger_digest (${decisionRec.ledger_digest}) does not match computed digest through seq ${decisionIndex - 1} (${expectedPrefixDigest})`,
+        );
+      } else if (!isSha256(decisionRec.evidence_sha256)) {
+        addFail("D02", "MISSING_REQUIRED_FIELD", "requester_decision is missing valid evidence_sha256");
+      } else {
+        addPass("D02", `requester_decision commits to exact ledger digest through seq ${decisionIndex - 1}`);
+      }
+    }
+
+    // D03: require valid decision and all 5 boolean checks (all true when ACCEPTED)
+    const c = decisionRec.checks;
+    if (decisionRec.decision !== "ACCEPTED" && decisionRec.decision !== "REJECTED") {
+      addFail("D03", "INVALID_DECISION", `requester_decision.decision must be ACCEPTED or REJECTED, got "${String(decisionRec.decision)}"`);
+    } else if (!c || typeof c !== "object" || Array.isArray(c) || DECISION_CHECK_KEYS.some((k) => typeof c[k] !== "boolean")) {
+      addFail("D03", "MISSING_REQUIRED_FIELD", "requester_decision.checks is missing required boolean verification fields");
+    } else if (decisionRec.decision === "ACCEPTED") {
+      const falseChecks = DECISION_CHECK_KEYS.filter((k) => c[k] !== true);
+      if (falseChecks.length > 0) {
+        addFail("D03", "INVALID_DECISION", `ACCEPTED decision has false checks: ${falseChecks.join(", ")}`);
+      } else {
+        addPass("D03", "ACCEPTED decision has all 5 developer checks true");
+      }
+    } else {
+      addPass("D03", "REJECTED decision carries all required check fields");
+    }
+
+    // D04: require result_returned.meku_check agreement when ACCEPTED (matching tools/pow/verify.mjs D04)
+    const m = resReturned?.meku_check;
+    if (!resReturned || !m || typeof m !== "object" || Array.isArray(m) || MEKU_CHECK_KEYS.some((k) => typeof m[k] !== "boolean")) {
+      if (!failures.some((f) => f.id === "D04")) {
+        addFail("D04", "MISSING_REQUIRED_FIELD", "result_returned.meku_check is required before requester_decision");
+      }
+    } else {
+      const negatives = MEKU_CHECK_KEYS.filter((k) => m[k] !== true);
+      if (decisionRec.decision === "ACCEPTED" && negatives.length > 0) {
+        addFail("D04", "INVALID_DECISION", `MEKU operator meku_check reported false for ${negatives.join(", ")}, contradicting ACCEPTED decision`);
+      } else {
+        addPass("D04", decisionRec.decision === "ACCEPTED" ? "MEKU operator meku_check agrees with ACCEPTED decision" : "MEKU operator meku_check recorded");
+      }
+    }
+  }
+
+  // 8. C01: pilot_closed outcome consistency (fail closed when expectedOutcome is null or mismatched)
+  const closeIndex = records.findIndex((r) => r?.type === "pilot_closed");
+  const stopIndex = records.findIndex((r) => r?.type === "stop");
+  const reviewRec = reqReviewed;
+  if (closeIndex >= 0) {
+    const closeRec = records[closeIndex];
+    const stopBeforeClose = stopIndex >= 0 && stopIndex < closeIndex;
+    const expectedOutcome = stopBeforeClose
+      ? "stopped"
+      : decisionRec
+        ? "completed"
+        : reviewRec?.decision === "rejected"
+          ? "rejected_by_review"
+          : null;
+    if (closeRec.key_revoked !== true) {
+      addFail("C01", "INVALID_CLOSURE", "pilot_closed.key_revoked must be true");
+    } else if (!expectedOutcome || closeRec.outcome !== expectedOutcome) {
+      addFail("C01", "INVALID_CLOSURE", `pilot_closed.outcome is "${String(closeRec.outcome)}", expected "${String(expectedOutcome)}"`);
+    } else {
+      addPass("C01", `pilot_closed outcome "${closeRec.outcome}" matches ledger state; key_revoked true`);
+    }
+  }
+
+  // 9. expectedDigest check
+  if (expectedDigest !== null) {
+    if (!computedDigest || !isSha256(expectedDigest) || expectedDigest !== computedDigest) {
+      addFail(
+        "DIGEST",
+        "DIGEST_MISMATCH",
+        `expectedDigest (${expectedDigest}) does not match computed rolling ledgerDigest (${computedDigest ?? "unavailable"})`,
+      );
+    } else {
+      addPass("DIGEST", `Rolling JCS SHA-256 digest matches expectedDigest (${computedDigest})`);
+    }
+  } else if (computedDigest) {
+    addPass("DIGEST", `Computed rolling JCS SHA-256 digest (${computedDigest})`);
+  }
+
+  // Fail closed on any violation
+  if (failures.length > 0) {
+    // Prioritize explicit security/protocol codes cleanly.
+    const priorityOrder = [
+      "SYNTHETIC_NOT_ALLOWED_AS_REAL_PILOT",
+      "UNRECORDED_HUMAN_STOP",
+      "DIGEST_MISMATCH",
+      "NON_ZERO_PAYMENT_REJECTED",
+      "CONSENT_REQUIRED",
+      "INVALID_SEQUENCE",
+      "INVALID_TRANSITION",
+      "COMMITMENT_MISMATCH",
+      "INVALID_DECISION",
+      "INVALID_CLOSURE",
+      "MISSING_REQUIRED_FIELD",
+    ];
+    let primary = failures[0];
+    for (const code of priorityOrder) {
+      const hit = failures.find((f) => f.code === code);
+      if (hit) {
+        primary = hit;
+        break;
+      }
+    }
+    return errorResponse(422, primary.code, primary.detail, {
+      pilotId: resolvedPilotId,
+      synthetic,
+      ledgerDigest: computedDigest,
+      expectedDigest,
+      recordCount: records.length,
+      checks,
+    });
+  }
+
+  // Compute verdict (never claim real execution for synthetic!)
+  let verdict;
+  if (stopped && closed) {
+    verdict = "STOPPED";
+  } else if (closed && reviewRec?.decision === "rejected") {
+    verdict = synthetic ? "VERIFIED_SYNTHETIC_REJECTED_BY_REVIEW" : "REJECTED_BY_REVIEW";
+  } else if (closed && decisionRec?.decision === "REJECTED") {
+    verdict = synthetic ? "VERIFIED_SYNTHETIC_COMPLETED_REJECTED" : "COMPLETED_REJECTED";
+  } else if (closed && decisionRec?.decision === "ACCEPTED") {
+    verdict = synthetic ? "VERIFIED_SYNTHETIC" : "VERIFIED_PILOT";
+  } else {
+    verdict = synthetic ? "INCOMPLETE_SYNTHETIC" : "INCOMPLETE";
+  }
+
+  const responseBody = {
+    ok: true,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    mode: MODE,
+    pilotId: resolvedPilotId,
+    synthetic,
+    verdict,
+    stopped,
+    postCloseStop,
+    ledgerDigest: computedDigest,
+    recordCount: records.length,
+    nextExpected: allowedNext(records.at(-1) ?? null, { closed, stopped }),
+    recordHashes,
+    checks,
+    replayed: false,
+    stopPreemptedReplay,
+    grantsAuthority: false,
+    unpaidOnly: true,
+    livePayments: false,
+    zeroPocket: true,
+    notice: synthetic
+      ? "SYNTHETIC TEST DATA - NOT EVIDENCE OF ANY REAL WORK CYCLE"
+      : "INDEPENDENT VERIFICATION ONLY - GRANTS NO AUTHORITY OR PAYMENT",
+  };
+
+  if (idempScopeKey && payloadDigest) {
+    saveIdempotency(idempScopeKey, payloadDigest, 200, responseBody, { stopped });
+  }
+
+  return jsonResponse(responseBody, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Interactive UI (GET /) — zero external CDN links, strict CSP nonce
+
+function generateNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function renderHtml(nonce) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MEKU SI · POW-001 Nonfinancial Pilot &amp; Independent Verifier</title>
+  <style nonce="${nonce}">
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-alt: #f0f3f7;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #d5dce6;
+      --accent: #0f4c81;
+      --accent-hover: #0a365d;
+      --ok-bg: #e7f6ec;
+      --ok-ink: #14532d;
+      --ok-border: #86efac;
+      --warn-bg: #fff7ed;
+      --warn-ink: #7c2d12;
+      --warn-border: #fdba74;
+      --stop-bg: #fef2f2;
+      --stop-ink: #7f1d1d;
+      --stop-border: #fca5a5;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    .boundary-bar {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 0.6rem 1rem;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      letter-spacing: 0.05em;
+      text-align: center;
+      border-bottom: 3px solid #f59e0b;
+    }
+    main {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 1.5rem 1rem 3rem;
+    }
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h1 {
+      margin: 0 0 0.4rem;
+      font-size: clamp(1.25rem, 2.5vw, 1.7rem);
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 0 0 0.9rem;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.22rem 0.6rem;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--ink);
+    }
+    .pill-warn {
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+      border-color: var(--warn-border);
+    }
+    .pill-ok {
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      border-color: var(--ok-border);
+    }
+    .pill-stop {
+      background: var(--stop-bg);
+      color: var(--stop-ink);
+      border-color: var(--stop-border);
+    }
+    .actions-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem 1.2rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 1.02rem;
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+      flex: 1;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+      border-radius: 7px;
+      padding: 0.55rem 0.9rem;
+      font-family: var(--sans);
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:focus-visible {
+      outline: 3px solid #f59e0b;
+      outline-offset: 2px;
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { background: var(--surface-alt); }
+    .btn-stop {
+      background: #991b1b;
+      border-color: #991b1b;
+    }
+    .btn-stop:hover { background: #7f1d1d; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 1.05rem;
+    }
+    .digest-box {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 0.75rem 0.9rem;
+      overflow-wrap: anywhere;
+      margin-bottom: 0.85rem;
+    }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.45rem 0.55rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      overflow-wrap: anywhere;
+    }
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+    label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+    input[type="text"], textarea {
+      width: 100%;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 0.5rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+    }
+    textarea {
+      min-height: 150px;
+      resize: vertical;
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.86rem;
+      margin: 0.5rem 0 0.75rem;
+    }
+    .hidden { display: none; }
+    footer {
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 1.5rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="boundary-bar" role="banner">
+    UNPAID ONLY &middot; NO WALLETS &middot; NO POCKET &middot; ISOLATED PILOT VERIFIER
+  </div>
+  <main>
+    <header>
+      <h1>MEKU SI &middot; POW-001 Nonfinancial Pilot &amp; Independent Verifier</h1>
+      <p class="subtitle">
+        Independent RFC 8785 JCS + rolling SHA-256 verifier and synthetic cycle simulator for
+        <code>meku.pow/1</code>. Strictly unpaid, zero wallets, zero POCKET imports, and grants no authority.
+      </p>
+      <div class="pill-row">
+        <span class="pill">protocol: meku.pow/1</span>
+        <span class="pill">verifier: meku.pow-verify/3</span>
+        <span class="pill pill-warn">UNPAID ONLY</span>
+        <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
+        <span class="pill">grantsAuthority: false</span>
+      </div>
+    </header>
+
+    <section class="actions-grid" aria-label="Interactive Pilot Verification Controls">
+      <article class="card">
+        <h2>1. 12-Stage Synthetic POW-001 Cycle</h2>
+        <p>
+          Generates a deterministic <code>POW-SYNTHETIC-*</code> 12-stage ledger via
+          <code>POST /api/simulate-cycle</code> and independently verifies it via
+          <code>POST /api/verify</code> using RFC 8785 JCS rolling SHA-256.
+        </p>
+        <div class="btn-row">
+          <button id="btn-cycle" type="button">Run 12-stage synthetic POW-001 cycle</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>2. Human STOP Preemption</h2>
+        <p>
+          Exercises STOP supremacy mid-cycle (recording <code>stop</code> + <code>pilot_closed</code>
+          with outcome <code>stopped</code>) or post-close consent withdrawal after seq 11.
+        </p>
+        <div class="btn-row">
+          <button id="btn-stop" class="btn-stop" type="button">Run Human STOP preemption</button>
+          <button id="btn-post-stop" class="btn-secondary" type="button">Post-close withdrawal STOP</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>3. Fail-Closed Negative Controls</h2>
+        <p>
+          Calls live API routes to prove synthetic-without-flag (<code>422</code>), missing consent
+          (<code>403</code>), tampered digest (<code>422</code>), and forbidden wallet/POCKET fields
+          (<code>400</code>) fail closed.
+        </p>
+        <div class="btn-row">
+          <button id="btn-negatives" class="btn-secondary" type="button">Run Negative Controls</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel" aria-live="polite" aria-label="Execution Output">
+      <div class="panel-head">
+        <h2 id="result-title">Output Console</h2>
+        <span id="result-badge" class="pill">READY</span>
+      </div>
+      <div id="digest-box" class="digest-box">
+        Click any action above to run live requests against /api/simulate-cycle and /api/verify.
+      </div>
+      <div id="table-container" class="table-wrap"></div>
+    </section>
+
+    <section class="panel" aria-label="Custom Ledger Verifier">
+      <div class="panel-head">
+        <h2>Independent Ledger Verifier (<code>POST /api/verify</code>)</h2>
+        <span class="pill">Max 16 KiB JSON</span>
+      </div>
+      <div class="field-grid">
+        <div>
+          <label for="verify-pilot-id">Pilot ID (optional, inferred from seq 0)</label>
+          <input id="verify-pilot-id" type="text" placeholder="POW-SYNTHETIC-PILOT-1" />
+        </div>
+        <div>
+          <label for="verify-expected-digest">Expected Rolling SHA-256 Digest (optional)</label>
+          <input id="verify-expected-digest" type="text" placeholder="64 lowercase hex chars" />
+        </div>
+      </div>
+      <label for="verify-records">Ledger Records JSON Array</label>
+      <textarea id="verify-records" placeholder='Paste a JSON array of meku.pow/1 records (or run step 1 to populate).'></textarea>
+      <div class="checkbox-row">
+        <input id="verify-allow-synthetic" type="checkbox" />
+        <label for="verify-allow-synthetic">Allow synthetic test ledger (<code>allowSynthetic: true</code>)</label>
+      </div>
+      <div class="btn-row">
+        <button id="btn-verify-custom" type="button">Verify Ledger via POST /api/verify</button>
+      </div>
+    </section>
+
+    <footer>
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify
+    </footer>
+  </main>
+
+  <script nonce="${nonce}">
+    (function () {
+      const btnCycle = document.getElementById("btn-cycle");
+      const btnStop = document.getElementById("btn-stop");
+      const btnPostStop = document.getElementById("btn-post-stop");
+      const btnNegatives = document.getElementById("btn-negatives");
+      const btnVerifyCustom = document.getElementById("btn-verify-custom");
+      const resultTitle = document.getElementById("result-title");
+      const resultBadge = document.getElementById("result-badge");
+      const digestBox = document.getElementById("digest-box");
+      const tableContainer = document.getElementById("table-container");
+      const inputPilotId = document.getElementById("verify-pilot-id");
+      const inputExpectedDigest = document.getElementById("verify-expected-digest");
+      const inputRecords = document.getElementById("verify-records");
+      const inputAllowSynthetic = document.getElementById("verify-allow-synthetic");
+
+      function setBusy(busy) {
+        [btnCycle, btnStop, btnPostStop, btnNegatives, btnVerifyCustom].forEach((b) => {
+          b.disabled = busy;
+        });
+      }
+
+      function setBadge(text, variant) {
+        resultBadge.textContent = text;
+        resultBadge.className = "pill" + (variant ? " pill-" + variant : "");
+      }
+
+      function clearTable() {
+        while (tableContainer.firstChild) tableContainer.removeChild(tableContainer.firstChild);
+      }
+
+      function renderTable(headers, rows) {
+        clearTable();
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const trHead = document.createElement("tr");
+        for (const h of headers) {
+          const th = document.createElement("th");
+          th.textContent = h;
+          trHead.appendChild(th);
+        }
+        thead.appendChild(trHead);
+        table.appendChild(thead);
+        const tbody = document.createElement("tbody");
+        for (const r of rows) {
+          const tr = document.createElement("tr");
+          for (const cell of r) {
+            const td = document.createElement("td");
+            if (typeof cell === "object" && cell !== null) {
+              td.textContent = cell.text;
+              if (cell.cls) td.className = cell.cls;
+            } else {
+              td.textContent = String(cell);
+            }
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        tableContainer.appendChild(table);
+      }
+
+      async function postJson(path, body) {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        return { status: res.status, data };
+      }
+
+      function populateVerifierBox(pilotId, digest, records) {
+        inputPilotId.value = pilotId || "";
+        inputExpectedDigest.value = digest || "";
+        inputRecords.value = JSON.stringify(records, null, 2);
+        inputAllowSynthetic.checked = Boolean(pilotId && pilotId.startsWith("POW-SYNTHETIC-"));
+      }
+
+      async function runSyntheticCycle() {
+        setBusy(true);
+        try {
+          resultTitle.textContent = "12-Stage Synthetic POW-001 Cycle + Independent Verification";
+          const sim = await postJson("/api/simulate-cycle", {
+            pilotId: "POW-SYNTHETIC-PILOT-1",
+            seed: "pow-001-interactive-demo",
+            humanConsent: true,
+            allowSynthetic: true,
+          });
+          if (sim.status !== 200) {
+            setBadge("HTTP " + sim.status, "stop");
+            digestBox.textContent = sim.data.error || "Simulation failed";
+            clearTable();
+            return;
+          }
+          const ver = await postJson("/api/verify", {
+            pilotId: sim.data.pilotId,
+            records: sim.data.records,
+            allowSynthetic: true,
+            expectedDigest: sim.data.ledgerDigest,
+          });
+          populateVerifierBox(sim.data.pilotId, sim.data.ledgerDigest, sim.data.records);
+          const verdict = ver.data.verdict || "ERROR";
+          setBadge(verdict + " · HTTP " + ver.status, ver.status === 200 ? "ok" : "stop");
+          const reveal = sim.data.objectReveal
+            ? " | Reveal: " + sim.data.objectReveal.object + " +" + sim.data.objectReveal.suffix
+            : "";
+          digestBox.textContent =
+            "Pilot: " + sim.data.pilotId +
+            " | Code: " + sim.data.code +
+            reveal +
+            " | Rolling JCS SHA-256: " + ver.data.ledgerDigest +
+            " | grantsAuthority: " + String(ver.data.grantsAuthority) +
+            " | SYNTHETIC TEST DATA";
+          const rows = (sim.data.stageReceipts || []).map((r) => [
+            { text: String(r.seq), cls: "mono" },
+            { text: r.type, cls: "mono" },
+            r.role,
+            { text: r.recordHash.slice(0, 16) + "...", cls: "mono" },
+            { text: r.rollingDigest.slice(0, 24) + "...", cls: "mono" },
+          ]);
+          renderTable(["Seq", "Stage", "Role", "Record Hash (JCS SHA-256)", "Rolling Ledger Digest"], rows);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function runStopScenario(postClose) {
+        setBusy(true);
+        try {
+          resultTitle.textContent = postClose
+            ? "Post-Close Human Consent Withdrawal STOP"
+            : "Mid-Cycle Human STOP Preemption";
+          const payload = postClose
+            ? {
+                pilotId: "POW-SYNTHETIC-STOP-POST",
+                seed: "pow-001-post-close-stop",
+                humanConsent: true,
+                postCloseStop: true,
+                allowSynthetic: true,
+              }
+            : {
+                pilotId: "POW-SYNTHETIC-STOP-MID",
+                seed: "pow-001-mid-stop",
+                humanConsent: true,
+                stopAfterStage: "human_consent",
+                allowSynthetic: true,
+              };
+          const sim = await postJson("/api/simulate-cycle", payload);
+          if (sim.status !== 200) {
+            setBadge("HTTP " + sim.status, "stop");
+            digestBox.textContent = sim.data.error || "STOP simulation failed";
+            clearTable();
+            return;
+          }
+          const ver = await postJson("/api/verify", {
+            pilotId: sim.data.pilotId,
+            records: sim.data.records,
+            allowSynthetic: true,
+            expectedDigest: sim.data.ledgerDigest,
+          });
+          populateVerifierBox(sim.data.pilotId, sim.data.ledgerDigest, sim.data.records);
+          setBadge((ver.data.verdict || "STOPPED") + " · HTTP " + ver.status, "warn");
+          digestBox.textContent =
+            "Pilot: " + sim.data.pilotId +
+            " | Verdict: " + ver.data.verdict +
+            " | stopped: " + String(ver.data.stopped) +
+            " | postCloseStop: " + String(ver.data.postCloseStop) +
+            " | Rolling JCS SHA-256: " + ver.data.ledgerDigest +
+            " | grantsAuthority: false";
+          const rows = (sim.data.stageReceipts || []).map((r) => [
+            { text: String(r.seq), cls: "mono" },
+            { text: r.type, cls: "mono" },
+            r.role,
+            { text: r.recordHash.slice(0, 16) + "...", cls: "mono" },
+            { text: r.rollingDigest.slice(0, 24) + "...", cls: "mono" },
+          ]);
+          renderTable(["Seq", "Stage", "Role", "Record Hash (JCS SHA-256)", "Rolling Ledger Digest"], rows);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function runNegativeControls() {
+        setBusy(true);
+        try {
+          resultTitle.textContent = "Fail-Closed Negative Control Suite";
+          const c1 = await postJson("/api/simulate-cycle", {
+            pilotId: "POW-SYNTHETIC-NEG-1",
+            humanConsent: true,
+            allowSynthetic: false,
+          });
+          const c2 = await postJson("/api/simulate-cycle", {
+            pilotId: "POW-SYNTHETIC-NEG-2",
+            humanConsent: false,
+            allowSynthetic: true,
+          });
+          const tamperedSim = await postJson("/api/simulate-cycle", {
+            pilotId: "POW-SYNTHETIC-NEG-3",
+            seed: "tamper-test",
+            humanConsent: true,
+            allowSynthetic: true,
+            tamperDigest: true,
+          });
+          const c3 = await postJson("/api/verify", {
+            pilotId: tamperedSim.data.pilotId,
+            records: tamperedSim.data.records,
+            allowSynthetic: true,
+            expectedDigest: tamperedSim.data.ledgerDigest,
+          });
+          const c4 = await postJson("/api/simulate-cycle", {
+            pilotId: "POW-SYNTHETIC-NEG-4",
+            humanConsent: true,
+            allowSynthetic: true,
+            walletAddress: "ForbiddenWalletBoundaryTest",
+          });
+
+          const results = [
+            ["Synthetic without allowSynthetic flag", 422, c1.status, c1.data.code, c1.status === 422],
+            ["Missing human consent (humanConsent: false)", 403, c2.status, c2.data.code, c2.status === 403],
+            ["Tampered rolling SHA-256 digest", 422, c3.status, c3.data.code, c3.status === 422],
+            ["Forbidden wallet / POCKET boundary field", 400, c4.status, c4.data.code, c4.status === 400],
+          ];
+          const allOk = results.every((r) => r[4]);
+          setBadge(allOk ? "4/4 FAIL-CLOSED PASS" : "CONTROL FAILURE", allOk ? "ok" : "stop");
+          digestBox.textContent = allOk
+            ? "All 4 negative controls failed closed with exact expected HTTP status and machine-readable boundary codes."
+            : "One or more negative controls did not match expected rejection status.";
+          renderTable(
+            ["Negative Control", "Expected HTTP", "Actual HTTP", "Error Code", "Result"],
+            results.map((r) => [
+              r[0],
+              { text: String(r[1]), cls: "mono" },
+              { text: String(r[2]), cls: "mono" },
+              { text: String(r[3] || ""), cls: "mono" },
+              r[4] ? "PASS (REJECTED)" : "FAIL",
+            ]),
+          );
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function runCustomVerify() {
+        setBusy(true);
+        try {
+          resultTitle.textContent = "Custom Ledger Verification Result";
+          let records;
+          try {
+            records = JSON.parse(inputRecords.value);
+          } catch {
+            setBadge("INVALID JSON", "stop");
+            digestBox.textContent = "Records textarea must contain a valid JSON array.";
+            clearTable();
+            return;
+          }
+          const body = {
+            records,
+            allowSynthetic: inputAllowSynthetic.checked,
+          };
+          if (inputPilotId.value.trim()) body.pilotId = inputPilotId.value.trim();
+          if (inputExpectedDigest.value.trim()) body.expectedDigest = inputExpectedDigest.value.trim();
+          const res = await postJson("/api/verify", body);
+          setBadge(
+            (res.data.verdict || res.data.code || "ERROR") + " · HTTP " + res.status,
+            res.status === 200 ? "ok" : "stop",
+          );
+          digestBox.textContent = res.status === 200
+            ? "Verdict: " + res.data.verdict +
+              " | Records: " + res.data.recordCount +
+              " | Rolling JCS SHA-256: " + res.data.ledgerDigest +
+              " | grantsAuthority: " + String(res.data.grantsAuthority)
+            : "Rejected (" + res.data.code + "): " + res.data.error;
+          const rows = (res.data.checks || []).map((c) => [
+            { text: c.id, cls: "mono" },
+            { text: c.status, cls: "mono" },
+            c.detail,
+          ]);
+          renderTable(["Check", "Status", "Detail"], rows);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      btnCycle.addEventListener("click", runSyntheticCycle);
+      btnStop.addEventListener("click", () => runStopScenario(false));
+      btnPostStop.addEventListener("click", () => runStopScenario(true));
+      btnNegatives.addEventListener("click", runNegativeControls);
+      btnVerifyCustom.addEventListener("click", runCustomVerify);
+    })();
+  </script>
+</body>
+</html>
+`;
+}
+
+// ---------------------------------------------------------------------------
+// Router & Worker Entrypoint
+
+const ROUTE_METHODS = Object.freeze({
+  "/": Object.freeze(["GET", "HEAD"]),
+  "/healthz": Object.freeze(["GET", "HEAD"]),
+  "/contract": Object.freeze(["GET", "HEAD"]),
+  "/api/simulate-cycle": Object.freeze(["POST"]),
+  "/api/verify": Object.freeze(["POST"]),
+});
+
+async function routeRequest(request) {
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return errorResponse(400, "INVALID_URL", "Malformed request URL");
+  }
+
+  const pathname = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (!Object.hasOwn(ROUTE_METHODS, pathname)) {
+    return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
+  }
+
+  const allowed = ROUTE_METHODS[pathname];
+  if (!allowed.includes(method)) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "METHOD_NOT_ALLOWED",
+        error: `Method ${method} not allowed on ${pathname}`,
+        allowedMethods: allowed,
+        protocol: PROTOCOL,
+        grantsAuthority: false,
+        unpaidOnly: true,
+        zeroPocket: true,
+      },
+      405,
+      { Allow: allowed.join(", ") },
+    );
+  }
+
+  const isHead = method === "HEAD";
+
+  if (pathname === "/") {
+    const nonce = generateNonce();
+    const html = renderHtml(nonce);
+    const headers = baseSecurityHeaders({
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy":
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        `connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+    });
+    return new Response(isHead ? null : html, { status: 200, headers });
+  }
+
+  if (pathname === "/healthz") {
+    return jsonResponse(
+      {
+        ok: true,
+        service: SERVICE_NAME,
+        protocol: PROTOCOL,
+        verifierVersion: VERIFIER_VERSION,
+        sourceRepo: SOURCE_REPO,
+        mode: MODE,
+        unpaidOnly: true,
+        livePayments: false,
+        zeroPocket: true,
+        grantsAuthority: false,
+      },
+      200,
+      {},
+      isHead,
+    );
+  }
+
+  if (pathname === "/contract") {
+    return jsonResponse(
+      {
+        protocol: PROTOCOL,
+        verifierVersion: VERIFIER_VERSION,
+        service: SERVICE_NAME,
+        sourceRepo: SOURCE_REPO,
+        mode: MODE,
+        recordOrder: [...RECORD_ORDER],
+        objects: [...OBJECTS],
+        codeAlphabet: CODE_ALPHABET,
+        codeLength: CODE_LENGTH,
+        maxBodyBytes: MAX_BODY_BYTES,
+        rules: {
+          unpaidOnly: true,
+          livePayments: false,
+          zeroPocket: true,
+          grantsAuthority: false,
+          stopSupremacy: true,
+          postCloseConsentWithdrawalStop: true,
+          syntheticRequiresExplicitFlag: true,
+          consentRequiredBeforeReveal: true,
+          rfc8785JcsRollingSha256: true,
+        },
+        endpoints: {
+          "/": ["GET", "HEAD"],
+          "/healthz": ["GET", "HEAD"],
+          "/contract": ["GET", "HEAD"],
+          "/api/simulate-cycle": ["POST"],
+          "/api/verify": ["POST"],
+        },
+      },
+      200,
+      {},
+      isHead,
+    );
+  }
+
+  if (pathname === "/api/simulate-cycle") {
+    return handleSimulateCycle(request);
+  }
+
+  if (pathname === "/api/verify") {
+    return handleVerify(request);
+  }
+
+  return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
+}
+
+export default {
+  async fetch(request) {
+    try {
+      return await routeRequest(request);
+    } catch (err) {
+      let pathname = "unknown";
+      let method = "UNKNOWN";
+      try {
+        method = typeof request?.method === "string" ? request.method.toUpperCase() : "UNKNOWN";
+        pathname = typeof request?.url === "string" ? new URL(request.url).pathname : "unknown";
+      } catch {
+        // Keep safe defaults if request metadata itself throws.
+      }
+      // Structured JSON error metadata only (never logs request bodies, headers, or secrets).
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "unhandled_worker_error",
+          service: SERVICE_NAME,
+          method,
+          pathname,
+          errorName: err instanceof Error ? err.name : typeof err,
+        }),
+      );
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INTERNAL_ERROR",
+          error: "INTERNAL_ERROR",
+          protocol: PROTOCOL,
+          verifierVersion: VERIFIER_VERSION,
+          mode: MODE,
+          unpaidOnly: true,
+          livePayments: false,
+          zeroPocket: true,
+          grantsAuthority: false,
+        },
+        500,
+      );
+    }
+  },
+};

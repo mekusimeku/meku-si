@@ -1,0 +1,18 @@
+# MEKU SI · POW-001 Isolated Zero-POCKET Pilot & Independent Verifier
+# Strictly nonfinancial: zero bindings (no KV, D1, R2, Queues, Durable Objects),
+# zero secrets, zero wallets, zero POCKET, zero Node compatibility flags.
+name = "meku-pow-001-pilot"
+main = "worker.js"
+compatibility_date = "2026-11-29"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05

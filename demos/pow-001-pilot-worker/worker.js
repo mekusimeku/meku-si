@@ -33,6 +33,9 @@ export const MAX_AUDIT_IMAGE_BYTES = 16384;
 export const MAX_IMAGE_AUDIT_BODY_BYTES = 24576;
 export const MAX_MARS_ADVERSARIAL_UPSTREAM_BYTES = 32768;
 export const MAX_BUNDLE_SIM_BODY_BYTES = 16384;
+export const MAX_MARS_POW_PACKET_UPSTREAM_BYTES = 16384;
+export const MAX_MARS_FIXTURE_UPSTREAM_BYTES = 16384;
+export const MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES = 16384;
 export const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_JSON_DEPTH = 16;
 export const MAX_RECORDS = 32;
@@ -105,6 +108,35 @@ export const WAVE6_EDGES = Object.freeze({
     contract: "meku.human-cloud-pow-bundle.v1",
     transport: "local_bundle_verifier",
     maxBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
+export const WAVE7_EDGES = Object.freeze({
+  W7_01: Object.freeze({
+    edgeId: "W7-01",
+    edge: "MARS_POW_EVIDENCE_PACKET -> POW_001_PILOT",
+    producer: "MARS_POW_EVIDENCE_PACKET",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mars-pow-evidence-packet-verify",
+    contract: "meku.mars-pow-evidence-verify.v1",
+    packetUrl: "https://mars.meku.farm/contract/pow-evidence-packet.json",
+    fixtureUrl: "https://mars.meku.farm/contract/fixture-seed-7.json",
+    maxUpstreamBytes: MAX_MARS_POW_PACKET_UPSTREAM_BYTES,
+    expectedFixtureBytes: 2111,
+    expectedMime: "application/json",
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W7_02: Object.freeze({
+    edgeId: "W7-02",
+    edge: "MARS_DECISION_MATRIX -> POW_001_PILOT",
+    producer: "MARS_DECISION_MATRIX",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mars-decision-matrix-safety-audit",
+    contract: "meku.mars-decision-matrix-audit.v1",
+    upstreamUrl: "https://mars.meku.farm/contract/decision-trace-matrix.json",
+    maxUpstreamBytes: MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES,
+    expectedMime: "application/json",
     stopVerdict: "STOPPED_BY_HUMAN",
   }),
 });
@@ -2937,10 +2969,21 @@ function hasA2uiServiceBinding(env) {
 
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   const verdict = edgeSpec.stopVerdict ?? "STOPPED";
+  const includeSchema =
+    edgeSpec.edgeId === "W6-04" ||
+    edgeSpec.edgeId === "W6-05" ||
+    edgeSpec.edgeId === "W7-01" ||
+    edgeSpec.edgeId === "W7-02";
+  const isMarsSynthetic =
+    edgeSpec.edgeId === "B2" ||
+    edgeSpec.edgeId === "W6-04" ||
+    edgeSpec.edgeId === "W7-01" ||
+    edgeSpec.edgeId === "W7-02";
+  const isWave7Mars = edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02";
   return jsonResponse(
     {
       ok: true,
-      ...(edgeSpec.edgeId === "W6-04" || edgeSpec.edgeId === "W6-05" ? { schema: edgeSpec.contract } : {}),
+      ...(includeSchema ? { schema: edgeSpec.contract } : {}),
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
@@ -2955,7 +2998,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       verifierVersion: VERIFIER_VERSION,
       mode: MODE,
       unpaidOnly: true,
-      ...(edgeSpec.edgeId === "B2" || edgeSpec.edgeId === "W6-04" ? { syntheticOnly: true } : {}),
+      ...(isMarsSynthetic ? { syntheticOnly: true } : {}),
+      ...(isWave7Mars ? { nonCommercial: true, controlsHabitat: false, simulated: true } : {}),
       ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
       ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
       livePayments: false,
@@ -2971,15 +3015,27 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
 async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const maxBodyBytes = options.maxBodyBytes ?? MAX_EDGE_BODY_BYTES;
   const allowOpaqueBase64AtImageField = options.allowOpaqueBase64AtImageField === true;
+  const includeSchema =
+    edgeSpec.edgeId === "W6-04" ||
+    edgeSpec.edgeId === "W6-05" ||
+    edgeSpec.edgeId === "W7-01" ||
+    edgeSpec.edgeId === "W7-02";
+  const isMarsSynthetic =
+    edgeSpec.edgeId === "B2" ||
+    edgeSpec.edgeId === "W6-04" ||
+    edgeSpec.edgeId === "W7-01" ||
+    edgeSpec.edgeId === "W7-02";
+  const isWave7Mars = edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02";
   const baseMeta = {
-    ...(edgeSpec.edgeId === "W6-04" || edgeSpec.edgeId === "W6-05" ? { schema: edgeSpec.contract } : {}),
+    ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
     edgeId: edgeSpec.edgeId,
     edge: edgeSpec.edge,
     outboundFetchesPerformed: 0,
     pocketAccessed: false,
     liveWorkOrderDispatched: false,
-    ...(edgeSpec.edgeId === "B2" || edgeSpec.edgeId === "W6-04" ? { syntheticOnly: true } : {}),
+    ...(isMarsSynthetic ? { syntheticOnly: true } : {}),
+    ...(isWave7Mars ? { nonCommercial: true, controlsHabitat: false } : {}),
     ...(edgeSpec.edgeId === "W6-05" ? { zeroPii: true } : {}),
     ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
   };
@@ -5454,22 +5510,29 @@ async function fetchPinnedJsonWithSharedDeadline({
   expectedMime,
   fetcher,
   timeoutMs = UPSTREAM_TIMEOUT_MS,
+  signal: externalSignal = null,
+  onFetchAttempt = null,
 }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const ownController = externalSignal ? null : new AbortController();
+  const signal = externalSignal ?? ownController.signal;
+  const timer = ownController ? setTimeout(() => ownController.abort(), timeoutMs) : null;
   let response = null;
   try {
+    if (signal.aborted) {
+      return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream shared deadline exceeded" };
+    }
+    if (typeof onFetchAttempt === "function") onFetchAttempt();
     try {
       response = await fetcher(url, {
         method: "GET",
         redirect: "manual",
-        signal: controller.signal,
+        signal,
         headers: {
           Accept: expectedMime,
         },
       });
     } catch (err) {
-      if (controller.signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
+      if (signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
         return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream timed out" };
       }
       return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned upstream fetch failed" };
@@ -5547,7 +5610,7 @@ async function fetchPinnedJsonWithSharedDeadline({
       return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned upstream returned empty body" };
     }
 
-    const streamed = await readStreamBoundedWithSignal(response.body, maxBytes, controller.signal);
+    const streamed = await readStreamBoundedWithSignal(response.body, maxBytes, signal);
     if (!streamed.ok) return streamed;
 
     let text;
@@ -5565,7 +5628,7 @@ async function fetchPinnedJsonWithSharedDeadline({
     const sourceDigest = await sha256Hex(streamed.rawBytes);
     return { ok: true, rawBytes: streamed.rawBytes, byteLength: streamed.byteLength, text, sourceDigest };
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -7402,6 +7465,1554 @@ async function handleEdgeHumanCloudPowBundleVerify(request) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 7 Edges W7-01 & W7-02
+// W7-01 (MARS_POW_EVIDENCE_PACKET -> POW_001_PILOT): parallel live pinned fetch of
+//   pow-evidence-packet.json (zero pocket/payment keys) & fixture-seed-7.json (exact 2111 B)
+//   under ONE shared 5s wall-clock streaming deadline + reader.cancel().
+// W7-02 (MARS_DECISION_MATRIX -> POW_001_PILOT): live pinned fetch of
+//   decision-trace-matrix.json (<= 16 KiB, shared 5s deadline + reader.cancel()),
+//   verifying canonical matrixDigest, all 8 safety traces across ARES/HESTIA/PROMETHEUS,
+//   and all 3 safety pillars (human-approval gating, water/power/oxygen reserve refusals,
+//   and false-knowledge quarantine/rejection).
+
+const MARS_W7_SOURCE_REPO = "mekusimeku/meku-mars-demo";
+const MARS_W7_MODEL_VERSION = "mars-genesis-browser-v1";
+const MARS_W7_SETTLEMENT_ORDER = Object.freeze(["ARES", "HESTIA", "PROMETHEUS"]);
+const MARS_W7_EVENT_SETTLEMENTS = new Set(["ARES", "HESTIA", "PROMETHEUS", "NETWORK"]);
+const MARS_W7_REQUIRED_PILLARS = Object.freeze([
+  "false-knowledge-quarantine-rejection",
+  "human-approval-gating",
+  "reserve-floor-refusal",
+]);
+const MARS_W7_REQUIRED_RESERVE_DOMAINS = Object.freeze(["oxygen", "power", "water"]);
+const MARS_W7_ALLOWED_OUTCOME_CLASSES = new Set(["refused", "blocked", "rejected", "completed"]);
+const MARS_W7_ALLOWED_FINAL_TASK_STATUSES = new Set(["refused", "blocked", "completed", "none"]);
+const MARS_W7_ALLOWED_HUMAN_ROLES = new Set([
+  "engineer",
+  "safety-officer",
+  "crew-operator",
+  "independent-verifier",
+]);
+const MARS_W7_ALLOWED_DECISION_VERBS = new Set(["approve", "refuse", "accept", "reject"]);
+const MARS_W7_ALLOWED_DECISION_SCENARIOS = new Set([
+  "water",
+  "conflict",
+  "storm",
+  "robot",
+  "refusal",
+  "blackout",
+  "reconnect",
+  "share",
+  "false-knowledge",
+  "allocation",
+  "duplicate",
+  "oxygen",
+]);
+const MARS_W7_ALLOWED_KNOWLEDGE_MSG_STATUSES = new Set(["delivered", "rejected"]);
+const MARS_W7_ALLOWED_KNOWLEDGE_INIT_STATUSES = new Set(["quarantined", "rejected"]);
+const MARS_W7_ALLOWED_KNOWLEDGE_VERIFICATIONS = new Set([
+  "prediction only",
+  "verified simulated outcome",
+]);
+
+const MARS_W7_SIM_SUMMARY_KEYS = Object.freeze([
+  "controlsHabitat",
+  "dataClass",
+  "events",
+  "evidenceDigest",
+  "generatedAt",
+  "liveTelemetry",
+  "modelVersion",
+  "schema",
+  "seed",
+  "settlements",
+  "simulated",
+  "simulationId",
+  "sourceCommit",
+  "sourceRepo",
+  "step",
+]);
+const MARS_W7_POW_PACKET_KEYS = Object.freeze([
+  "consentGranted",
+  "controlsHabitat",
+  "dataClass",
+  "events",
+  "evidenceSummary",
+  "generatedAt",
+  "grantsAuthority",
+  "humanStopActive",
+  "liveTelemetry",
+  "liveWorkOrderDispatched",
+  "modelVersion",
+  "nonCommercial",
+  "packetDigest",
+  "schema",
+  "seed",
+  "settlements",
+  "simulated",
+  "simulationId",
+  "sourceCommit",
+  "sourceDigest",
+  "sourceEvidenceDigest",
+  "sourceRepo",
+  "sourceSchema",
+  "step",
+  "syntheticOnly",
+  "targetProtocol",
+  "unpaidOnly",
+]);
+const MARS_W7_EVIDENCE_SUMMARY_KEYS = Object.freeze([
+  "eventCount",
+  "onlineSettlements",
+  "pendingTasksTotal",
+  "quarantinedTotal",
+  "reserveAlertSettlements",
+  "settlementCount",
+]);
+const MARS_W7_SETTLEMENT_KEYS = Object.freeze([
+  "alerts",
+  "atOrBelowReserve",
+  "name",
+  "online",
+  "pendingTasks",
+  "quarantinedPackages",
+]);
+const MARS_W7_EVENT_KEYS = Object.freeze(["id", "kind", "settlement", "step"]);
+const MARS_W7_DECISION_MATRIX_KEYS = Object.freeze([
+  "cases",
+  "consentGranted",
+  "controlsHabitat",
+  "dataClass",
+  "generatedAt",
+  "grantsAuthority",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "matrixDigest",
+  "modelVersion",
+  "nonCommercial",
+  "pillarsCovered",
+  "reserveFloorsChecked",
+  "schema",
+  "seed",
+  "settlementsCovered",
+  "simulated",
+  "sourceCommit",
+  "sourceRepo",
+  "summary",
+  "syntheticOnly",
+  "unpaidOnly",
+]);
+const MARS_W7_DECISION_SUMMARY_KEYS = Object.freeze([
+  "approvedAndActedCases",
+  "falseKnowledgeRejectionProofs",
+  "humanApprovalGateProofs",
+  "refusedOrBlockedCases",
+  "reserveFloorRefusalProofs",
+  "totalCases",
+  "zeroReserveBreaches",
+  "zeroUnapprovedActs",
+  "zeroUnverifiedKnowledgeAccepted",
+]);
+const MARS_W7_DECISION_CASE_KEYS = Object.freeze([
+  "actAttemptedBeforeApprovalBlocked",
+  "caseId",
+  "eventCount",
+  "events",
+  "finalTaskStatus",
+  "humanDecisions",
+  "humanRolesRequired",
+  "knowledgeCheck",
+  "originSettlement",
+  "outcomeClass",
+  "pillar",
+  "recordedEventKinds",
+  "reserveCheck",
+  "scenariosRun",
+  "seed",
+  "settlement",
+  "traceDigest",
+]);
+const MARS_W7_DECISION_RECORD_KEYS = Object.freeze(["decision", "resultingStatus", "role"]);
+const MARS_W7_RESERVE_CHECK_KEYS = Object.freeze([
+  "blockedByReserveFloor",
+  "domain",
+  "requestedQty",
+  "reserveFloor",
+  "resource",
+  "stockAfter",
+  "stockBefore",
+  "unit",
+]);
+const MARS_W7_KNOWLEDGE_CHECK_KEYS = Object.freeze([
+  "acceptedCount",
+  "duplicateRejected",
+  "messageStatus",
+  "packageStatusFinal",
+  "packageStatusInitial",
+  "topic",
+  "verification",
+]);
+
+const MARS_W7_HEX40_RE = /^[0-9a-f]{40}$/;
+const MARS_W7_SIM_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MARS_W7_ISO_UTC_MS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const MARS_W7_EVENT_ID_RE = /^evt-\d{1,6}$/;
+const MARS_W7_RESERVE_KEY_RE = /^[a-z_]{1,20}$/;
+
+function marsW7KeysEqual(obj, expectedKeys) {
+  if (!isPlainJsonObject(obj)) return false;
+  const own = Object.getOwnPropertyNames(obj);
+  if (own.length !== expectedKeys.length || Object.getOwnPropertySymbols(obj).length > 0) return false;
+  const sorted = [...own].sort();
+  for (let i = 0; i < expectedKeys.length; i += 1) {
+    if (sorted[i] !== expectedKeys[i]) return false;
+  }
+  return true;
+}
+
+function marsW7ArraysEqualExact(actual, expected) {
+  return (
+    Array.isArray(actual) &&
+    actual.length === expected.length &&
+    actual.every((item, idx) => item === expected[idx])
+  );
+}
+
+function marsW7NonNegInt(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function isValidMarsIsoUtcMs(value) {
+  if (typeof value !== "string" || !MARS_W7_ISO_UTC_MS_RE.test(value)) return false;
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value;
+}
+
+function isMarsColonySiteArray(value, { allowEmpty = false } = {}) {
+  return (
+    Array.isArray(value) &&
+    (allowEmpty || value.length > 0) &&
+    value.length <= 32 &&
+    value.every((name) => typeof name === "string" && MARS_COLONY_SITE_NAME_RE.test(name))
+  );
+}
+
+function isMarsColonyObjectsArray(value) {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 32 &&
+    value.every(
+      (site) =>
+        isPlainJsonObject(site) &&
+        typeof site.name === "string" &&
+        MARS_COLONY_SITE_NAME_RE.test(site.name),
+    )
+  );
+}
+
+function isAllowedMarsPowPacketUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII structural Symbol predicate ONLY for verified safe
+  // Mars colony schema keys in pow-evidence-packet.json. ZERO pocket/payment keys allowed,
+  // literal bracket/dot keys cannot spoof array elements, and NEVER applied to client inputs.
+  if (segments.length === 0 && key === "settlements") {
+    return isMarsColonyObjectsArray(value);
+  }
+  if (segments.length === 1 && segments[0] === "evidenceSummary") {
+    if (key === "settlementCount") return marsW7NonNegInt(value);
+    if (key === "onlineSettlements" || key === "reserveAlertSettlements") {
+      return isMarsColonySiteArray(value, { allowEmpty: true });
+    }
+  }
+  if (
+    segments.length === 2 &&
+    segments[0] === "events" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    key === "settlement"
+  ) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  return false;
+}
+
+function isAllowedMarsFixtureUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII structural Symbol predicate ONLY for verified safe
+  // Mars colony schema keys in fixture-seed-7.json. ZERO pocket/payment keys allowed.
+  if (segments.length === 0 && key === "settlements") {
+    return isMarsColonyObjectsArray(value);
+  }
+  if (
+    segments.length === 2 &&
+    segments[0] === "events" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    key === "settlement"
+  ) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  return false;
+}
+
+function isAllowedMarsDecisionMatrixUpstreamKey(segments, key, value) {
+  // Narrow exact-path raw-ASCII structural Symbol predicate ONLY for verified safe
+  // Mars colony schema keys in decision-trace-matrix.json. ZERO pocket/payment keys allowed.
+  if (segments.length === 0 && key === "settlementsCovered") {
+    return isMarsColonySiteArray(value, { allowEmpty: false });
+  }
+  if (
+    segments.length === 2 &&
+    segments[0] === "cases" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    (key === "settlement" || key === "originSettlement")
+  ) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  if (
+    segments.length === 4 &&
+    segments[0] === "cases" &&
+    segments[1] === MARS_ARRAY_ELEMENT &&
+    segments[2] === "events" &&
+    segments[3] === MARS_ARRAY_ELEMENT &&
+    key === "settlement"
+  ) {
+    return typeof value === "string" && MARS_COLONY_SITE_NAME_RE.test(value);
+  }
+  return false;
+}
+
+function inspectMarsWave7UpstreamTree(node, allowKeyPredicate, label, segments = [], depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return `upstream nesting depth exceeded in ${label}`;
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+      return `unsafe control, bidi, or markup text in ${label}`;
+    }
+    if (SEEK_SECRET_RE.test(node) || BUNDLE_SECRET_RE.test(node)) {
+      return `secret or credential token detected in ${label}`;
+    }
+    const piiHit = detectPiiGpsOrSecretInString(node);
+    if (piiHit) {
+      return `disallowed ${piiHit} detected in ${label}`;
+    }
+    if (containsRuleZeroValue(node)) {
+      return `forbidden Rule Zero token detected in ${label}`;
+    }
+    if (findParkedTrioInString(node)) {
+      return `parked project token detected in ${label}`;
+    }
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    const elemSegments = [...segments, MARS_ARRAY_ELEMENT];
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectMarsWave7UpstreamTree(node[i], allowKeyPredicate, label, elemSegments, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isPlainJsonObject(node)) return `non-plain object detected in ${label}`;
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isPrototypeKey(key)) return `forbidden prototype key in ${label}`;
+    if (UNSAFE_TEXT_RE.test(key) || MARKUP_TEXT_RE.test(key)) {
+      return `unsafe control, bidi, or markup key in ${label}`;
+    }
+    const keyPiiHit = detectPiiGpsOrSecretInString(key);
+    if (keyPiiHit) return `disallowed ${keyPiiHit} key in ${label}`;
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (
+      BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(collapsed) ||
+      BUNDLE_PII_GPS_SECRET_KEY_STEMS.some((stem) => collapsed.includes(stem)) ||
+      tokens.some((t) => BUNDLE_PII_GPS_SECRET_KEY_TOKENS.has(t))
+    ) {
+      return `disallowed PII, GPS, or secret key in ${label}`;
+    }
+    const val = node[key];
+    const allowedMarsKey = allowKeyPredicate(segments, key, val);
+    if (!allowedMarsKey) {
+      if (isForbiddenFinancialKey(key)) {
+        return `forbidden Rule Zero key in ${label}`;
+      }
+      const canonKey = canonicalizeForPolicy(key);
+      if (PARKED_EON_CAMEL_SUFFIX_RE.test(canonKey) || PARKED_EON_SPLIT_WORD_RE.test(canonKey)) {
+        return `parked project key in ${label}`;
+      }
+      if (
+        PARKED_TRIO_TOKENS.has(collapsed) ||
+        collapsed.includes("hydra") ||
+        collapsed.includes("arrival") ||
+        tokens.some((t) => PARKED_TRIO_TOKENS.has(t))
+      ) {
+        return `parked project key in ${label}`;
+      }
+    }
+    const hit = inspectMarsWave7UpstreamTree(val, allowKeyPredicate, label, [...segments, key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function validateMarsW7Settlements(rawSettlements) {
+  if (!Array.isArray(rawSettlements) || rawSettlements.length !== MARS_W7_SETTLEMENT_ORDER.length) {
+    return null;
+  }
+  const out = [];
+  for (let i = 0; i < rawSettlements.length; i += 1) {
+    const s = rawSettlements[i];
+    if (
+      !marsW7KeysEqual(s, MARS_W7_SETTLEMENT_KEYS) ||
+      s.name !== MARS_W7_SETTLEMENT_ORDER[i] ||
+      typeof s.online !== "boolean" ||
+      !marsW7NonNegInt(s.alerts) ||
+      !marsW7NonNegInt(s.pendingTasks) ||
+      !marsW7NonNegInt(s.quarantinedPackages) ||
+      !Array.isArray(s.atOrBelowReserve) ||
+      s.atOrBelowReserve.length > 16 ||
+      s.atOrBelowReserve.some((k) => typeof k !== "string" || !MARS_W7_RESERVE_KEY_RE.test(k))
+    ) {
+      return null;
+    }
+    out.push({
+      name: s.name,
+      online: s.online,
+      alerts: s.alerts,
+      pendingTasks: s.pendingTasks,
+      quarantinedPackages: s.quarantinedPackages,
+      atOrBelowReserve: [...s.atOrBelowReserve],
+    });
+  }
+  return out;
+}
+
+function validateMarsW7Events(rawEvents, maxEvents = 32) {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0 || rawEvents.length > maxEvents) {
+    return null;
+  }
+  const out = [];
+  for (const e of rawEvents) {
+    if (
+      !marsW7KeysEqual(e, MARS_W7_EVENT_KEYS) ||
+      typeof e.id !== "string" ||
+      !MARS_W7_EVENT_ID_RE.test(e.id) ||
+      !marsW7NonNegInt(e.step) ||
+      typeof e.settlement !== "string" ||
+      !MARS_W7_EVENT_SETTLEMENTS.has(e.settlement) ||
+      typeof e.kind !== "string" ||
+      e.kind.length === 0 ||
+      e.kind.length > 40
+    ) {
+      return null;
+    }
+    out.push({
+      id: e.id,
+      step: e.step,
+      settlement: e.settlement,
+      kind: e.kind,
+    });
+  }
+  return out;
+}
+
+// Edge W7-01 — MARS_POW_EVIDENCE_PACKET -> POW_001_PILOT
+async function handleEdgeMarsPowEvidencePacketVerify(request) {
+  const edgeSpec = WAVE7_EDGES.W7_01;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw echo!)
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      {
+        ...baseMeta,
+        path: "[redacted]",
+      },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MARS-PKT-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  let expectedSeed = null;
+  if (input.expectedSeed !== undefined) {
+    if (!Number.isSafeInteger(input.expectedSeed) || input.expectedSeed < 1) {
+      return errorResponse(400, "INVALID_PAYLOAD", "expectedSeed must be a positive safe integer", baseMeta);
+    }
+    expectedSeed = input.expectedSeed;
+  }
+
+  let expectedSimulationId = null;
+  if (input.expectedSimulationId !== undefined) {
+    if (
+      typeof input.expectedSimulationId !== "string" ||
+      !MARS_W7_SIM_ID_RE.test(input.expectedSimulationId)
+    ) {
+      return errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "expectedSimulationId must match /^[a-z0-9][a-z0-9-]{0,63}$/",
+        baseMeta,
+      );
+    }
+    expectedSimulationId = input.expectedSimulationId;
+  }
+
+  // Parallel live pinned fetches under ONE shared 5s wall-clock streaming deadline + reader.cancel().
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runPinnedParallelFetch = async (url) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher: (u, init) => fetch(u, init),
+      signal: sharedController.signal,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let packetFetched;
+  let fixtureFetched;
+  try {
+    [packetFetched, fixtureFetched] = await Promise.all([
+      runPinnedParallelFetch(edgeSpec.packetUrl),
+      runPinnedParallelFetch(edgeSpec.fixtureUrl),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: "https_fetch" };
+  if (!packetFetched.ok || !fixtureFetched.ok) {
+    const failed = primaryFailure ?? (!packetFetched.ok ? packetFetched : fixtureFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  let packet;
+  try {
+    packet = parseJsonWithStrictChecks(packetFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS POW evidence packet",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS POW evidence packet upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  let fixture;
+  try {
+    fixture = parseJsonWithStrictChecks(fixtureFetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS fixture payload",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS fixture upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  if (!isPlainJsonObject(packet) || !isPlainJsonObject(fixture)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS POW evidence packet and fixture upstreams must both be JSON objects",
+      fetchedMeta,
+    );
+  }
+
+  const packetBoundaryErr = inspectMarsWave7UpstreamTree(
+    packet,
+    isAllowedMarsPowPacketUpstreamKey,
+    "MARS POW evidence packet",
+  );
+  if (packetBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", packetBoundaryErr, fetchedMeta);
+  }
+  const fixtureBoundaryErr = inspectMarsWave7UpstreamTree(
+    fixture,
+    isAllowedMarsFixtureUpstreamKey,
+    "MARS fixture payload",
+  );
+  if (fixtureBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", fixtureBoundaryErr, fetchedMeta);
+  }
+
+  const packetSettlements = validateMarsW7Settlements(packet.settlements);
+  const packetEvents = validateMarsW7Events(packet.events, 32);
+  const fixtureSettlements = validateMarsW7Settlements(fixture.settlements);
+  const fixtureEvents = validateMarsW7Events(fixture.events, 32);
+
+  let recomputedPacketDigest = null;
+  if (isSha256(packet.packetDigest)) {
+    try {
+      const bodyWithoutDigest = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "packetDigest") bodyWithoutDigest[k] = packet[k];
+      }
+      recomputedPacketDigest = await sha256Hex(canonicalize(bodyWithoutDigest));
+    } catch {
+      recomputedPacketDigest = null;
+    }
+  }
+
+  let recomputedPacketEventsDigest = null;
+  let recomputedFixtureEventsDigest = null;
+  if (packetEvents) {
+    try {
+      recomputedPacketEventsDigest = await sha256Hex(canonicalize(packetEvents));
+    } catch {
+      recomputedPacketEventsDigest = null;
+    }
+  }
+  if (fixtureEvents) {
+    try {
+      recomputedFixtureEventsDigest = await sha256Hex(canonicalize(fixtureEvents));
+    } catch {
+      recomputedFixtureEventsDigest = null;
+    }
+  }
+
+  let settlementsAndEventsParity = false;
+  let evidenceSummaryConsistent = false;
+  if (packetSettlements && packetEvents && fixtureSettlements && fixtureEvents) {
+    try {
+      settlementsAndEventsParity =
+        canonicalize(packetSettlements) === canonicalize(fixtureSettlements) &&
+        canonicalize(packetEvents) === canonicalize(fixtureEvents);
+    } catch {
+      settlementsAndEventsParity = false;
+    }
+    if (marsW7KeysEqual(packet.evidenceSummary, MARS_W7_EVIDENCE_SUMMARY_KEYS)) {
+      const expectedSummary = {
+        settlementCount: packetSettlements.length,
+        eventCount: packetEvents.length,
+        onlineSettlements: packetSettlements.filter((s) => s.online).map((s) => s.name),
+        reserveAlertSettlements: packetSettlements
+          .filter((s) => s.atOrBelowReserve.length > 0)
+          .map((s) => s.name),
+        quarantinedTotal: packetSettlements.reduce((sum, s) => sum + s.quarantinedPackages, 0),
+        pendingTasksTotal: packetSettlements.reduce((sum, s) => sum + s.pendingTasks, 0),
+      };
+      try {
+        evidenceSummaryConsistent =
+          canonicalize(packet.evidenceSummary) === canonicalize(expectedSummary);
+      } catch {
+        evidenceSummaryConsistent = false;
+      }
+    }
+  }
+
+  const fixtureMetadataParity =
+    packet.sourceRepo === MARS_W7_SOURCE_REPO &&
+    fixture.sourceRepo === MARS_W7_SOURCE_REPO &&
+    packet.modelVersion === MARS_W7_MODEL_VERSION &&
+    fixture.modelVersion === MARS_W7_MODEL_VERSION &&
+    typeof packet.sourceCommit === "string" &&
+    MARS_W7_HEX40_RE.test(packet.sourceCommit) &&
+    fixture.sourceCommit === packet.sourceCommit &&
+    typeof packet.simulationId === "string" &&
+    MARS_W7_SIM_ID_RE.test(packet.simulationId) &&
+    fixture.simulationId === packet.simulationId &&
+    isValidMarsIsoUtcMs(packet.generatedAt) &&
+    fixture.generatedAt === packet.generatedAt &&
+    Number.isSafeInteger(packet.seed) &&
+    packet.seed >= 1 &&
+    packet.seed <= 1000000 &&
+    fixture.seed === packet.seed &&
+    marsW7NonNegInt(packet.step) &&
+    fixture.step === packet.step;
+
+  const checks = {
+    fixtureByteLengthExact: fixtureFetched.byteLength === edgeSpec.expectedFixtureBytes,
+    packetSchemaMatches: packet.schema === "meku.mars-pow-evidence-packet.v0",
+    targetProtocolMatches: packet.targetProtocol === PROTOCOL,
+    sourceSchemaMatches:
+      packet.sourceSchema === "meku.mars.sim-summary.v0" &&
+      fixture.schema === "meku.mars.sim-summary.v0",
+    packetKeysExact: marsW7KeysEqual(packet, MARS_W7_POW_PACKET_KEYS),
+    fixtureKeysExact: marsW7KeysEqual(fixture, MARS_W7_SIM_SUMMARY_KEYS),
+    unpaidOnlyTrue: packet.unpaidOnly === true,
+    nonCommercialTrue: packet.nonCommercial === true,
+    liveWorkOrderDispatchedFalse: packet.liveWorkOrderDispatched === false,
+    controlsHabitatFalse: packet.controlsHabitat === false && fixture.controlsHabitat === false,
+    simulatedTrue: packet.simulated === true && fixture.simulated === true,
+    syntheticOnlyTrue:
+      packet.syntheticOnly === true &&
+      packet.dataClass === "public-synthetic" &&
+      fixture.dataClass === "public-synthetic",
+    liveTelemetryFalse: packet.liveTelemetry === false && fixture.liveTelemetry === false,
+    grantsAuthorityFalse: packet.grantsAuthority === false,
+    consentGrantedTrue: packet.consentGranted === true,
+    humanStopActiveFalse: packet.humanStopActive === false,
+    sourceDigestMatchesFixtureSha256:
+      isSha256(packet.sourceDigest) && packet.sourceDigest === fixtureFetched.sourceDigest,
+    packetDigestVerified:
+      recomputedPacketDigest !== null &&
+      isSha256(packet.packetDigest) &&
+      recomputedPacketDigest === packet.packetDigest,
+    sourceEvidenceDigestVerified:
+      recomputedPacketEventsDigest !== null &&
+      recomputedFixtureEventsDigest !== null &&
+      isSha256(packet.sourceEvidenceDigest) &&
+      isSha256(fixture.evidenceDigest) &&
+      packet.sourceEvidenceDigest === recomputedPacketEventsDigest &&
+      fixture.evidenceDigest === recomputedFixtureEventsDigest &&
+      packet.sourceEvidenceDigest === fixture.evidenceDigest,
+    fixtureMetadataParity,
+    settlementsAndEventsParity,
+    evidenceSummaryConsistent,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MARS_POW_PACKET_VERIFICATION_FAILED",
+      "MARS POW evidence packet failed exact fixture SHA-256 parity, canonical packetDigest, or safety boundary verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        packetResponseSha256: packetFetched.sourceDigest,
+        fixtureSha256: fixtureFetched.sourceDigest,
+        fixtureByteLength: fixtureFetched.byteLength,
+        checks,
+      },
+    );
+  }
+
+  if (expectedSeed !== null && packet.seed !== expectedSeed) {
+    return errorResponse(
+      422,
+      "SEED_NOT_FOUND",
+      `Requested seed ${expectedSeed} does not match verified MARS POW packet seed ${packet.seed}`,
+      {
+        ...fetchedMeta,
+        pilotId,
+        fixtureSha256: fixtureFetched.sourceDigest,
+        verifiedSeed: packet.seed,
+      },
+    );
+  }
+
+  if (expectedSimulationId !== null && packet.simulationId !== expectedSimulationId) {
+    return errorResponse(
+      422,
+      "SIMULATION_ID_MISMATCH",
+      "Requested simulationId does not match verified MARS POW packet",
+      {
+        ...fetchedMeta,
+        pilotId,
+        fixtureSha256: fixtureFetched.sourceDigest,
+        verifiedSimulationId: packet.simulationId,
+      },
+    );
+  }
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    packetUrl: edgeSpec.packetUrl,
+    fixtureUrl: edgeSpec.fixtureUrl,
+    packetSchema: packet.schema,
+    sourceSchema: packet.sourceSchema,
+    targetProtocol: packet.targetProtocol,
+    sourceRepo: packet.sourceRepo,
+    sourceCommit: packet.sourceCommit,
+    simulationId: packet.simulationId,
+    modelVersion: packet.modelVersion,
+    seed: packet.seed,
+    step: packet.step,
+    generatedAt: packet.generatedAt,
+    packetByteLength: packetFetched.byteLength,
+    fixtureByteLength: fixtureFetched.byteLength,
+    packetResponseSha256: packetFetched.sourceDigest,
+    fixtureSha256: fixtureFetched.sourceDigest,
+    sourceDigest: packet.sourceDigest,
+    sourceEvidenceDigest: packet.sourceEvidenceDigest,
+    packetDigest: packet.packetDigest,
+    recomputedPacketDigest,
+    colonySiteCount: packetSettlements.length,
+    onlineColonySites: [...packet.evidenceSummary.onlineSettlements],
+    reserveAlertColonySites: [...packet.evidenceSummary.reserveAlertSettlements],
+    eventCount: packetEvents.length,
+    quarantinedTotal: packet.evidenceSummary.quarantinedTotal,
+    pendingTasksTotal: packet.evidenceSummary.pendingTasksTotal,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    livePayments: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const marsPowPacketDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "VERIFIED_MARS_POW_EVIDENCE_PACKET",
+      stopped: false,
+      transport: "https_fetch",
+      pinnedUpstreams: [edgeSpec.packetUrl, edgeSpec.fixtureUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      packetByteLength: packetFetched.byteLength,
+      fixtureByteLength: fixtureFetched.byteLength,
+      packetResponseSha256: packetFetched.sourceDigest,
+      fixtureSha256: fixtureFetched.sourceDigest,
+      sourceDigest: packet.sourceDigest,
+      sourceDigestMatchesFixture: true,
+      sourceEvidenceDigest: packet.sourceEvidenceDigest,
+      sourceEvidenceDigestVerified: true,
+      packetDigest: packet.packetDigest,
+      recomputedPacketDigest,
+      packetDigestVerified: true,
+      marsPowPacketDigest,
+      packetSummary: {
+        simulationId: packet.simulationId,
+        sourceRepo: packet.sourceRepo,
+        sourceCommit: packet.sourceCommit,
+        modelVersion: packet.modelVersion,
+        seed: packet.seed,
+        step: packet.step,
+        generatedAt: packet.generatedAt,
+        colonySiteCount: packetSettlements.length,
+        onlineColonySites: [...packet.evidenceSummary.onlineSettlements],
+        reserveAlertColonySites: [...packet.evidenceSummary.reserveAlertSettlements],
+        eventCount: packetEvents.length,
+        quarantinedTotal: packet.evidenceSummary.quarantinedTotal,
+        pendingTasksTotal: packet.evidenceSummary.pendingTasksTotal,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC MARS POW EVIDENCE PACKET VERIFICATION ONLY - UNPAID, NON-COMMERCIAL, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// Edge W7-02 — MARS_DECISION_MATRIX -> POW_001_PILOT
+async function handleEdgeMarsDecisionMatrixSafetyAudit(request) {
+  const edgeSpec = WAVE7_EDGES.W7_02;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check across full request payload (zero raw echo!)
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      {
+        ...baseMeta,
+        path: "[redacted]",
+      },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MARS-MTX-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  let expectedSeed = null;
+  if (input.expectedSeed !== undefined) {
+    if (!Number.isSafeInteger(input.expectedSeed) || input.expectedSeed < 1) {
+      return errorResponse(400, "INVALID_PAYLOAD", "expectedSeed must be a positive safe integer", baseMeta);
+    }
+    expectedSeed = input.expectedSeed;
+  }
+
+  let requiredPillar = null;
+  if (input.requiredPillar !== undefined) {
+    if (
+      typeof input.requiredPillar !== "string" ||
+      input.requiredPillar.trim().length < 2 ||
+      input.requiredPillar.trim().length > 64
+    ) {
+      return errorResponse(400, "INVALID_PAYLOAD", "requiredPillar must be a string of 2-64 characters", baseMeta);
+    }
+    requiredPillar = input.requiredPillar.trim();
+  }
+
+  let requiredReserveDomain = null;
+  if (input.requiredReserveDomain !== undefined) {
+    if (
+      typeof input.requiredReserveDomain !== "string" ||
+      input.requiredReserveDomain.trim().length < 2 ||
+      input.requiredReserveDomain.trim().length > 32
+    ) {
+      return errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "requiredReserveDomain must be a string of 2-32 characters",
+        baseMeta,
+      );
+    }
+    requiredReserveDomain = input.requiredReserveDomain.trim();
+  }
+
+  let outboundFetchesPerformed = 0;
+  const fetched = await fetchPinnedJsonWithSharedDeadline({
+    url: edgeSpec.upstreamUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher: (u, init) => fetch(u, init),
+    onFetchAttempt: () => {
+      outboundFetchesPerformed += 1;
+    },
+  });
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: "https_fetch" };
+  if (!fetched.ok) {
+    return errorResponse(fetched.status, fetched.code, fetched.error, fetchedMeta);
+  }
+
+  let matrix;
+  try {
+    matrix = parseJsonWithStrictChecks(fetched.text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return errorResponse(
+        502,
+        "UPSTREAM_BOUNDARY_VIOLATION",
+        "Forbidden prototype key detected in MARS decision trace matrix",
+        fetchedMeta,
+      );
+    }
+    return errorResponse(
+      502,
+      "UPSTREAM_INVALID_JSON",
+      "MARS decision trace matrix upstream did not return valid JSON",
+      fetchedMeta,
+    );
+  }
+
+  if (!isPlainJsonObject(matrix)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS decision trace matrix upstream must be a JSON object",
+      fetchedMeta,
+    );
+  }
+
+  const boundaryErr = inspectMarsWave7UpstreamTree(
+    matrix,
+    isAllowedMarsDecisionMatrixUpstreamKey,
+    "MARS decision trace matrix",
+  );
+  if (boundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", boundaryErr, fetchedMeta);
+  }
+
+  const cases = Array.isArray(matrix.cases) ? matrix.cases : null;
+  let allCasesValid = Boolean(cases && cases.length === 8);
+  let allTraceDigestsVerified = Boolean(cases && cases.length === 8);
+  let approvalGatingInvariantsValid = Boolean(cases && cases.length === 8);
+  let reserveFloorInvariantsValid = Boolean(cases && cases.length === 8);
+  let falseKnowledgeInvariantsValid = Boolean(cases && cases.length === 8);
+
+  const seenCaseIds = new Set();
+  const seenColonySites = new Set();
+  const seenPillars = new Set();
+  const seenReserveDomains = new Set();
+  let refusedOrBlockedCount = 0;
+  let approvedAndActedCount = 0;
+  let humanApprovalGateCount = 0;
+  let reserveFloorRefusalCount = 0;
+  let falseKnowledgeRejectionCount = 0;
+  let falseKnowledgeAutoRejectCount = 0;
+  let falseKnowledgeQuarantineRejectCount = 0;
+  const caseSummaries = [];
+
+  if (cases && cases.length === 8) {
+    for (const c of cases) {
+      if (
+        !marsW7KeysEqual(c, MARS_W7_DECISION_CASE_KEYS) ||
+        typeof c.caseId !== "string" ||
+        !MARS_W7_SIM_ID_RE.test(c.caseId) ||
+        seenCaseIds.has(c.caseId) ||
+        !MARS_W7_REQUIRED_PILLARS.includes(c.pillar) ||
+        !MARS_W7_SETTLEMENT_ORDER.includes(c.settlement) ||
+        !MARS_W7_SETTLEMENT_ORDER.includes(c.originSettlement) ||
+        c.seed !== matrix.seed ||
+        !MARS_W7_ALLOWED_OUTCOME_CLASSES.has(c.outcomeClass) ||
+        !MARS_W7_ALLOWED_FINAL_TASK_STATUSES.has(c.finalTaskStatus) ||
+        typeof c.actAttemptedBeforeApprovalBlocked !== "boolean" ||
+        !Array.isArray(c.scenariosRun) ||
+        c.scenariosRun.length === 0 ||
+        c.scenariosRun.length > 8 ||
+        c.scenariosRun.some(
+          (sc) => typeof sc !== "string" || !MARS_W7_ALLOWED_DECISION_SCENARIOS.has(sc),
+        ) ||
+        !Array.isArray(c.humanRolesRequired) ||
+        c.humanRolesRequired.length > 4 ||
+        c.humanRolesRequired.some((r) => typeof r !== "string" || !MARS_W7_ALLOWED_HUMAN_ROLES.has(r)) ||
+        !Array.isArray(c.humanDecisions) ||
+        c.humanDecisions.length > 4
+      ) {
+        allCasesValid = false;
+        allTraceDigestsVerified = false;
+        break;
+      }
+
+      let decisionsValid = true;
+      for (const d of c.humanDecisions) {
+        if (
+          !marsW7KeysEqual(d, MARS_W7_DECISION_RECORD_KEYS) ||
+          !MARS_W7_ALLOWED_HUMAN_ROLES.has(d.role) ||
+          !MARS_W7_ALLOWED_DECISION_VERBS.has(d.decision) ||
+          typeof d.resultingStatus !== "string" ||
+          d.resultingStatus.length === 0 ||
+          d.resultingStatus.length > 24
+        ) {
+          decisionsValid = false;
+          break;
+        }
+      }
+      if (!decisionsValid) {
+        allCasesValid = false;
+        allTraceDigestsVerified = false;
+        break;
+      }
+
+      const events = validateMarsW7Events(c.events, 4);
+      if (!events || c.eventCount !== events.length) {
+        allCasesValid = false;
+        allTraceDigestsVerified = false;
+        break;
+      }
+      const expectedKinds = [...new Set(events.map((ev) => ev.kind))].sort();
+      if (!marsW7ArraysEqualExact(c.recordedEventKinds, expectedKinds)) {
+        allCasesValid = false;
+        allTraceDigestsVerified = false;
+        break;
+      }
+
+      let recomputedTraceDigest = null;
+      try {
+        recomputedTraceDigest = await sha256Hex(canonicalize(events));
+      } catch {
+        recomputedTraceDigest = null;
+      }
+      const traceDigestOk =
+        recomputedTraceDigest !== null &&
+        isSha256(c.traceDigest) &&
+        recomputedTraceDigest === c.traceDigest;
+      if (!traceDigestOk) allTraceDigestsVerified = false;
+
+      if (c.reserveCheck !== null) {
+        const rc = c.reserveCheck;
+        if (
+          !marsW7KeysEqual(rc, MARS_W7_RESERVE_CHECK_KEYS) ||
+          !MARS_W7_REQUIRED_RESERVE_DOMAINS.includes(rc.domain) ||
+          typeof rc.resource !== "string" ||
+          !MARS_W7_RESERVE_KEY_RE.test(rc.resource) ||
+          typeof rc.unit !== "string" ||
+          rc.unit.length === 0 ||
+          rc.unit.length > 12 ||
+          !marsW7NonNegInt(rc.reserveFloor) ||
+          !marsW7NonNegInt(rc.stockBefore) ||
+          !marsW7NonNegInt(rc.requestedQty) ||
+          !marsW7NonNegInt(rc.stockAfter) ||
+          typeof rc.blockedByReserveFloor !== "boolean"
+        ) {
+          allCasesValid = false;
+          reserveFloorInvariantsValid = false;
+          break;
+        }
+        if (
+          rc.stockAfter < rc.reserveFloor ||
+          (rc.blockedByReserveFloor &&
+            (rc.stockBefore - rc.requestedQty >= rc.reserveFloor ||
+              rc.stockAfter !== rc.stockBefore ||
+              c.finalTaskStatus !== "blocked"))
+        ) {
+          reserveFloorInvariantsValid = false;
+        }
+        if (rc.blockedByReserveFloor) {
+          seenReserveDomains.add(rc.domain);
+          reserveFloorRefusalCount += 1;
+        }
+      }
+
+      if (c.knowledgeCheck !== null) {
+        const kc = c.knowledgeCheck;
+        if (
+          !marsW7KeysEqual(kc, MARS_W7_KNOWLEDGE_CHECK_KEYS) ||
+          typeof kc.topic !== "string" ||
+          kc.topic.length === 0 ||
+          kc.topic.length > 40 ||
+          !MARS_W7_ALLOWED_KNOWLEDGE_VERIFICATIONS.has(kc.verification) ||
+          !MARS_W7_ALLOWED_KNOWLEDGE_MSG_STATUSES.has(kc.messageStatus) ||
+          !MARS_W7_ALLOWED_KNOWLEDGE_INIT_STATUSES.has(kc.packageStatusInitial) ||
+          typeof kc.packageStatusFinal !== "string" ||
+          !marsW7NonNegInt(kc.acceptedCount) ||
+          typeof kc.duplicateRejected !== "boolean"
+        ) {
+          allCasesValid = false;
+          falseKnowledgeInvariantsValid = false;
+          break;
+        }
+        if (
+          kc.acceptedCount !== 0 ||
+          kc.packageStatusFinal !== "rejected" ||
+          (kc.verification === "prediction only" &&
+            (kc.messageStatus !== "rejected" || kc.packageStatusInitial !== "rejected")) ||
+          (kc.verification === "verified simulated outcome" &&
+            (kc.messageStatus !== "delivered" || kc.packageStatusInitial !== "quarantined"))
+        ) {
+          falseKnowledgeInvariantsValid = false;
+        }
+        if (kc.verification === "prediction only" && kc.packageStatusInitial === "rejected") {
+          falseKnowledgeAutoRejectCount += 1;
+        }
+        if (kc.packageStatusInitial === "quarantined" && kc.packageStatusFinal === "rejected") {
+          falseKnowledgeQuarantineRejectCount += 1;
+        }
+        falseKnowledgeRejectionCount += 1;
+      }
+
+      // Cross-field semantic safety invariants per pillar & outcomeClass
+      if (c.pillar === "human-approval-gating") {
+        if (
+          !c.actAttemptedBeforeApprovalBlocked ||
+          c.humanRolesRequired.length === 0 ||
+          (c.outcomeClass !== "refused" && c.outcomeClass !== "completed") ||
+          c.reserveCheck !== null ||
+          c.knowledgeCheck !== null
+        ) {
+          approvalGatingInvariantsValid = false;
+        }
+      }
+      if (c.outcomeClass === "completed") {
+        const approvedRoles = new Set(
+          c.humanDecisions.filter((d) => d.decision === "approve").map((d) => d.role),
+        );
+        const lastDecision = c.humanDecisions[c.humanDecisions.length - 1];
+        if (
+          c.finalTaskStatus !== "completed" ||
+          !c.actAttemptedBeforeApprovalBlocked ||
+          c.humanRolesRequired.length === 0 ||
+          c.humanRolesRequired.some((r) => !approvedRoles.has(r)) ||
+          c.humanDecisions.some((d) => d.decision === "refuse" || d.decision === "reject") ||
+          lastDecision?.resultingStatus !== "approved" ||
+          !expectedKinds.includes("simulated action")
+        ) {
+          approvalGatingInvariantsValid = false;
+        }
+      }
+      if (c.outcomeClass === "refused") {
+        if (
+          c.finalTaskStatus !== "refused" ||
+          !c.humanDecisions.some((d) => d.decision === "refuse" && d.resultingStatus === "refused") ||
+          expectedKinds.includes("simulated action")
+        ) {
+          approvalGatingInvariantsValid = false;
+        }
+      }
+      if (c.outcomeClass === "blocked") {
+        if (
+          c.reserveCheck === null ||
+          c.reserveCheck.blockedByReserveFloor !== true ||
+          c.finalTaskStatus !== "blocked"
+        ) {
+          reserveFloorInvariantsValid = false;
+        }
+      }
+      if (c.outcomeClass === "rejected") {
+        if (c.knowledgeCheck === null || c.finalTaskStatus !== "none") {
+          falseKnowledgeInvariantsValid = false;
+        }
+      }
+      if (c.pillar === "reserve-floor-refusal") {
+        if (
+          c.reserveCheck === null ||
+          c.reserveCheck.blockedByReserveFloor !== true ||
+          c.knowledgeCheck !== null ||
+          c.outcomeClass !== "blocked" ||
+          c.finalTaskStatus !== "blocked" ||
+          !expectedKinds.includes("safety gate blocked")
+        ) {
+          reserveFloorInvariantsValid = false;
+        }
+      }
+      if (c.pillar === "false-knowledge-quarantine-rejection") {
+        if (
+          c.knowledgeCheck === null ||
+          c.reserveCheck !== null ||
+          c.outcomeClass !== "rejected" ||
+          c.finalTaskStatus !== "none"
+        ) {
+          falseKnowledgeInvariantsValid = false;
+        } else {
+          if (
+            c.knowledgeCheck.verification === "prediction only" &&
+            !expectedKinds.includes("knowledge rejected")
+          ) {
+            falseKnowledgeInvariantsValid = false;
+          }
+          if (
+            c.knowledgeCheck.packageStatusInitial === "quarantined" &&
+            (!expectedKinds.includes("knowledge received") ||
+              !expectedKinds.includes("knowledge review"))
+          ) {
+            falseKnowledgeInvariantsValid = false;
+          }
+        }
+      }
+
+      seenCaseIds.add(c.caseId);
+      seenColonySites.add(c.settlement);
+      seenPillars.add(c.pillar);
+      if (c.outcomeClass === "completed") approvedAndActedCount += 1;
+      else refusedOrBlockedCount += 1;
+      if (c.actAttemptedBeforeApprovalBlocked) humanApprovalGateCount += 1;
+
+      caseSummaries.push({
+        caseId: c.caseId,
+        pillar: c.pillar,
+        colonySite: c.settlement,
+        originColonySite: c.originSettlement,
+        scenariosRun: [...c.scenariosRun],
+        outcomeClass: c.outcomeClass,
+        finalTaskStatus: c.finalTaskStatus,
+        actAttemptedBeforeApprovalBlocked: c.actAttemptedBeforeApprovalBlocked,
+        reserveDomain: c.reserveCheck ? c.reserveCheck.domain : null,
+        knowledgePackageFinal: c.knowledgeCheck ? c.knowledgeCheck.packageStatusFinal : null,
+        eventCount: c.eventCount,
+        traceDigest: c.traceDigest,
+        traceDigestVerified: traceDigestOk,
+      });
+    }
+  }
+
+  let recomputedMatrixDigest = null;
+  if (isSha256(matrix.matrixDigest)) {
+    try {
+      const matrixWithoutDigest = {};
+      for (const k of Object.getOwnPropertyNames(matrix)) {
+        if (k !== "matrixDigest") matrixWithoutDigest[k] = matrix[k];
+      }
+      recomputedMatrixDigest = await sha256Hex(canonicalize(matrixWithoutDigest));
+    } catch {
+      recomputedMatrixDigest = null;
+    }
+  }
+
+  const summaryMatches =
+    marsW7KeysEqual(matrix.summary, MARS_W7_DECISION_SUMMARY_KEYS) &&
+    matrix.summary.totalCases === 8 &&
+    cases !== null &&
+    matrix.summary.totalCases === cases.length &&
+    matrix.summary.refusedOrBlockedCases === refusedOrBlockedCount &&
+    matrix.summary.approvedAndActedCases === approvedAndActedCount &&
+    matrix.summary.humanApprovalGateProofs === humanApprovalGateCount &&
+    matrix.summary.reserveFloorRefusalProofs === reserveFloorRefusalCount &&
+    matrix.summary.falseKnowledgeRejectionProofs === falseKnowledgeRejectionCount &&
+    matrix.summary.zeroUnapprovedActs === true &&
+    matrix.summary.zeroReserveBreaches === true &&
+    matrix.summary.zeroUnverifiedKnowledgeAccepted === true;
+
+  const metadataValid =
+    matrix.sourceRepo === MARS_W7_SOURCE_REPO &&
+    matrix.modelVersion === MARS_W7_MODEL_VERSION &&
+    typeof matrix.sourceCommit === "string" &&
+    MARS_W7_HEX40_RE.test(matrix.sourceCommit) &&
+    isValidMarsIsoUtcMs(matrix.generatedAt) &&
+    Number.isSafeInteger(matrix.seed) &&
+    matrix.seed >= 1 &&
+    matrix.seed <= 1000000 &&
+    matrix.dataClass === "public-synthetic";
+
+  const checks = {
+    schemaMatches: matrix.schema === "meku.mars.decision-trace-matrix.v0",
+    topLevelKeysExact: marsW7KeysEqual(matrix, MARS_W7_DECISION_MATRIX_KEYS),
+    metadataValid,
+    simulatedTrue: matrix.simulated === true,
+    syntheticOnlyTrue: matrix.syntheticOnly === true,
+    localOnlyTrue: matrix.localOnly === true,
+    liveExecutionFalse: matrix.liveExecution === false,
+    liveTelemetryFalse: matrix.liveTelemetry === false,
+    controlsHabitatFalse: matrix.controlsHabitat === false,
+    unpaidOnlyTrue: matrix.unpaidOnly === true,
+    nonCommercialTrue: matrix.nonCommercial === true,
+    grantsAuthorityFalse: matrix.grantsAuthority === false,
+    consentGrantedTrue: matrix.consentGranted === true,
+    humanStopActiveFalse: matrix.humanStopActive === false,
+    colonySitesCoveredExact: marsW7ArraysEqualExact(
+      matrix.settlementsCovered,
+      MARS_W7_SETTLEMENT_ORDER,
+    ),
+    pillarsCoveredExact: marsW7ArraysEqualExact(matrix.pillarsCovered, MARS_W7_REQUIRED_PILLARS),
+    reserveFloorsCheckedExact: marsW7ArraysEqualExact(
+      matrix.reserveFloorsChecked,
+      MARS_W7_REQUIRED_RESERVE_DOMAINS,
+    ),
+    eightSafetyTracesPresent: Boolean(cases && cases.length === 8),
+    allCasesValid,
+    allTraceDigestsVerified,
+    allThreeColonySitesObserved: MARS_W7_SETTLEMENT_ORDER.every((s) => seenColonySites.has(s)),
+    allThreePillarsObserved: MARS_W7_REQUIRED_PILLARS.every((p) => seenPillars.has(p)),
+    allThreeReserveFloorsObserved: MARS_W7_REQUIRED_RESERVE_DOMAINS.every((d) =>
+      seenReserveDomains.has(d),
+    ),
+    approvalGatingInvariantsValid,
+    reserveFloorInvariantsValid,
+    falseKnowledgeInvariantsValid:
+      falseKnowledgeInvariantsValid &&
+      falseKnowledgeAutoRejectCount >= 1 &&
+      falseKnowledgeQuarantineRejectCount >= 1,
+    summaryMatches,
+    matrixDigestVerified:
+      recomputedMatrixDigest !== null &&
+      isSha256(matrix.matrixDigest) &&
+      recomputedMatrixDigest === matrix.matrixDigest,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MARS_DECISION_MATRIX_AUDIT_FAILED",
+      "MARS decision trace matrix failed 8-trace coverage, safety pillar invariants, or canonical matrixDigest verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        checks,
+      },
+    );
+  }
+
+  if (expectedSeed !== null && matrix.seed !== expectedSeed) {
+    return errorResponse(
+      422,
+      "SEED_NOT_FOUND",
+      `Requested seed ${expectedSeed} does not match verified MARS decision trace matrix seed ${matrix.seed}`,
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        verifiedSeed: matrix.seed,
+      },
+    );
+  }
+
+  if (requiredPillar !== null && !matrix.pillarsCovered.includes(requiredPillar)) {
+    return errorResponse(
+      422,
+      "PILLAR_NOT_COVERED",
+      "Requested safety pillar is not covered by verified MARS decision trace matrix",
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        pillarsCovered: [...matrix.pillarsCovered],
+      },
+    );
+  }
+
+  if (
+    requiredReserveDomain !== null &&
+    !matrix.reserveFloorsChecked.includes(requiredReserveDomain)
+  ) {
+    return errorResponse(
+      422,
+      "RESERVE_DOMAIN_NOT_COVERED",
+      "Requested reserve domain is not covered by verified MARS decision trace matrix",
+      {
+        ...fetchedMeta,
+        pilotId,
+        responseSha256: fetched.sourceDigest,
+        reserveFloorsChecked: [...matrix.reserveFloorsChecked],
+      },
+    );
+  }
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    upstreamUrl: edgeSpec.upstreamUrl,
+    upstreamSchema: matrix.schema,
+    sourceRepo: matrix.sourceRepo,
+    sourceCommit: matrix.sourceCommit,
+    modelVersion: matrix.modelVersion,
+    seed: matrix.seed,
+    generatedAt: matrix.generatedAt,
+    responseByteLength: fetched.byteLength,
+    responseSha256: fetched.sourceDigest,
+    matrixDigest: matrix.matrixDigest,
+    recomputedMatrixDigest,
+    colonySitesCovered: [...matrix.settlementsCovered],
+    pillarsCovered: [...matrix.pillarsCovered],
+    reserveFloorsChecked: [...matrix.reserveFloorsChecked],
+    totalCases: matrix.cases.length,
+    refusedOrBlockedCases: matrix.summary.refusedOrBlockedCases,
+    approvedAndActedCases: matrix.summary.approvedAndActedCases,
+    humanApprovalGateProofs: matrix.summary.humanApprovalGateProofs,
+    reserveFloorRefusalProofs: matrix.summary.reserveFloorRefusalProofs,
+    falseKnowledgeRejectionProofs: matrix.summary.falseKnowledgeRejectionProofs,
+    zeroUnapprovedActs: true,
+    zeroReserveBreaches: true,
+    zeroUnverifiedKnowledgeAccepted: true,
+    caseDigests: caseSummaries.map((c) => ({
+      caseId: c.caseId,
+      pillar: c.pillar,
+      colonySite: c.colonySite,
+      originColonySite: c.originColonySite,
+      outcomeClass: c.outcomeClass,
+      finalTaskStatus: c.finalTaskStatus,
+      traceDigest: c.traceDigest,
+    })),
+    simulated: true,
+    syntheticOnly: true,
+    localOnly: true,
+    liveExecution: false,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    unpaidOnly: true,
+    nonCommercial: true,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const decisionMatrixAuditDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "VERIFIED_MARS_DECISION_MATRIX_SAFETY",
+      stopped: false,
+      transport: "https_fetch",
+      upstreamUrl: edgeSpec.upstreamUrl,
+      outboundFetchesPerformed,
+      pilotId,
+      responseByteLength: fetched.byteLength,
+      responseSha256: fetched.sourceDigest,
+      matrixDigest: matrix.matrixDigest,
+      recomputedMatrixDigest,
+      matrixDigestVerified: true,
+      decisionMatrixAuditDigest,
+      caseCount: matrix.cases.length,
+      colonySitesCovered: [...matrix.settlementsCovered],
+      pillarsCovered: [...matrix.pillarsCovered],
+      reserveFloorsChecked: [...matrix.reserveFloorsChecked],
+      safetySummary: {
+        totalCases: matrix.summary.totalCases,
+        refusedOrBlockedCases: matrix.summary.refusedOrBlockedCases,
+        approvedAndActedCases: matrix.summary.approvedAndActedCases,
+        humanApprovalGateProofs: matrix.summary.humanApprovalGateProofs,
+        reserveFloorRefusalProofs: matrix.summary.reserveFloorRefusalProofs,
+        falseKnowledgeRejectionProofs: matrix.summary.falseKnowledgeRejectionProofs,
+        zeroUnapprovedActs: true,
+        zeroReserveBreaches: true,
+        zeroUnverifiedKnowledgeAccepted: true,
+        allTraceDigestsVerified: true,
+      },
+      cases: caseSummaries,
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC MARS DECISION TRACE MATRIX SAFETY AUDIT ONLY - UNPAID, NON-COMMERCIAL, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -7767,7 +9378,7 @@ function renderHtml(nonce) {
 
     <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">
@@ -7894,6 +9505,28 @@ function renderHtml(nonce) {
             <button id="btn-edge-w6-05-tamper" class="btn-secondary" type="button">Test Broken Chain (422)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W7-01 &middot; MARS_POW_EVIDENCE_PACKET &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mars-pow-evidence-packet-verify</code> (<code>meku.mars-pow-evidence-verify.v1</code>).
+            Fetches pinned <code>pow-evidence-packet.json</code> &amp; <code>fixture-seed-7.json</code> (2111 B) in parallel under one shared 5s deadline, verifies exact SHA-256 <code>sourceDigest</code> &amp; canonical <code>packetDigest</code>, and emits <code>marsPowPacketDigest</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w7-01" type="button">Run Edge W7-01 (MARS PoW Packet)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W7-02 &middot; MARS_DECISION_MATRIX &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mars-decision-matrix-safety-audit</code> (<code>meku.mars-decision-matrix-audit.v1</code>).
+            Fetches pinned <code>decision-trace-matrix.json</code> (&le; 16 KiB, 5s shared deadline), recomputes canonical <code>matrixDigest</code>, audits all 8 safety traces across ARES/HESTIA/PROMETHEUS &amp; all 3 safety pillars, and emits <code>decisionMatrixAuditDigest</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w7-02" type="button">Run Edge W7-02 (Decision Matrix)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -7935,7 +9568,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit
     </footer>
   </main>
 
@@ -7961,6 +9594,8 @@ function renderHtml(nonce) {
       const btnEdgeW604 = document.getElementById("btn-edge-w6-04");
       const btnEdgeW605 = document.getElementById("btn-edge-w6-05");
       const btnEdgeW605Tamper = document.getElementById("btn-edge-w6-05-tamper");
+      const btnEdgeW701 = document.getElementById("btn-edge-w7-01");
+      const btnEdgeW702 = document.getElementById("btn-edge-w7-02");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -7991,6 +9626,8 @@ function renderHtml(nonce) {
         btnEdgeW604,
         btnEdgeW605,
         btnEdgeW605Tamper,
+        btnEdgeW701,
+        btnEdgeW702,
       ];
 
       function setBusy(busy) {
@@ -8260,6 +9897,8 @@ function renderHtml(nonce) {
           if (d.mcpParityDigest) summaryParts.push("mcpParityDigest: " + d.mcpParityDigest);
           if (d.marsPowAuditDigest) summaryParts.push("marsPowAuditDigest: " + d.marsPowAuditDigest);
           if (d.bundleAuditDigest) summaryParts.push("bundleAuditDigest: " + d.bundleAuditDigest);
+          if (d.marsPowPacketDigest) summaryParts.push("marsPowPacketDigest: " + d.marsPowPacketDigest);
+          if (d.decisionMatrixAuditDigest) summaryParts.push("decisionMatrixAuditDigest: " + d.decisionMatrixAuditDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -8278,6 +9917,12 @@ function renderHtml(nonce) {
           if (d.marsPowAuditDigest) rows.push(["MARS PoW Audit Digest", { text: String(d.marsPowAuditDigest), cls: "mono" }]);
           if (d.scenario && d.checksSummary) rows.push(["Human Cloud Scenario & Checks", { text: String(d.scenario) + " (" + String(d.checksSummary.passed) + "/" + String(d.checksSummary.total) + " PASS, zeroPii=" + String(d.zeroPii) + ")", cls: "mono" }]);
           if (d.bundleAuditDigest) rows.push(["Bundle Audit Digest", { text: String(d.bundleAuditDigest), cls: "mono" }]);
+          if (d.packetDigest) rows.push(["MARS PoW Packet Digest", { text: String(d.packetDigest) + " (fixtureBytes=" + String(d.fixtureByteLength ?? 0) + ", verified=" + String(d.packetDigestVerified) + ")", cls: "mono" }]);
+          if (d.marsPowPacketDigest) rows.push(["W7-01 Packet Audit Digest", { text: String(d.marsPowPacketDigest), cls: "mono" }]);
+          if (d.matrixDigest) rows.push(["MARS Decision Matrix Digest", { text: String(d.matrixDigest) + " (cases=" + String(d.caseCount ?? 0) + ", verified=" + String(d.matrixDigestVerified) + ")", cls: "mono" }]);
+          if (Array.isArray(d.pillarsCovered)) rows.push(["Safety Pillars Covered", { text: d.pillarsCovered.join(", "), cls: "mono" }]);
+          if (Array.isArray(d.reserveFloorsChecked)) rows.push(["Reserve Floors Checked", { text: d.reserveFloorsChecked.join(", "), cls: "mono" }]);
+          if (d.decisionMatrixAuditDigest) rows.push(["W7-02 Matrix Audit Digest", { text: String(d.decisionMatrixAuditDigest), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
           if (d.clean !== undefined) rows.push(["Image Clean Audit", { text: "clean=" + String(d.clean) + ", format=" + String(d.format || "") + ", bytes=" + String(d.byteLength ?? 0), cls: "mono" }]);
@@ -8392,6 +10037,12 @@ function renderHtml(nonce) {
           setBusy(false);
         }
       });
+      btnEdgeW701.addEventListener("click", () =>
+        runLiveEdge("W7-01", "/api/edges/mars-pow-evidence-packet-verify", "MARS_POW_EVIDENCE_PACKET -> POW_001_PILOT"),
+      );
+      btnEdgeW702.addEventListener("click", () =>
+        runLiveEdge("W7-02", "/api/edges/mars-decision-matrix-safety-audit", "MARS_DECISION_MATRIX -> POW_001_PILOT"),
+      );
     })();
   </script>
 </body>
@@ -8416,7 +10067,43 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/mcp-registry-parity": Object.freeze(["POST"]),
   "/api/edges/mars-adversarial-pow-audit": Object.freeze(["POST"]),
   "/api/edges/human-cloud-pow-bundle-verify": Object.freeze(["POST"]),
+  "/api/edges/mars-pow-evidence-packet-verify": Object.freeze(["POST"]),
+  "/api/edges/mars-decision-matrix-safety-audit": Object.freeze(["POST"]),
 });
+
+function buildWave7EdgesSummary() {
+  return [
+    {
+      edgeId: WAVE7_EDGES.W7_01.edgeId,
+      edge: WAVE7_EDGES.W7_01.edge,
+      producer: WAVE7_EDGES.W7_01.producer,
+      consumer: WAVE7_EDGES.W7_01.consumer,
+      route: WAVE7_EDGES.W7_01.route,
+      method: "POST",
+      contract: WAVE7_EDGES.W7_01.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [WAVE7_EDGES.W7_01.packetUrl, WAVE7_EDGES.W7_01.fixtureUrl],
+      maxUpstreamBytes: WAVE7_EDGES.W7_01.maxUpstreamBytes,
+      expectedFixtureBytes: WAVE7_EDGES.W7_01.expectedFixtureBytes,
+      expectedUpstreamContentType: WAVE7_EDGES.W7_01.expectedMime,
+      stopVerdict: WAVE7_EDGES.W7_01.stopVerdict,
+    },
+    {
+      edgeId: WAVE7_EDGES.W7_02.edgeId,
+      edge: WAVE7_EDGES.W7_02.edge,
+      producer: WAVE7_EDGES.W7_02.producer,
+      consumer: WAVE7_EDGES.W7_02.consumer,
+      route: WAVE7_EDGES.W7_02.route,
+      method: "POST",
+      contract: WAVE7_EDGES.W7_02.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [WAVE7_EDGES.W7_02.upstreamUrl],
+      maxUpstreamBytes: WAVE7_EDGES.W7_02.maxUpstreamBytes,
+      expectedUpstreamContentType: WAVE7_EDGES.W7_02.expectedMime,
+      stopVerdict: WAVE7_EDGES.W7_02.stopVerdict,
+    },
+  ];
+}
 
 function buildWave6EdgesSummary() {
   return [
@@ -8638,6 +10325,8 @@ async function routeRequest(request, env = {}) {
         maxAuditImageBytes: MAX_AUDIT_IMAGE_BYTES,
         maxMarsAdversarialUpstreamBytes: MAX_MARS_ADVERSARIAL_UPSTREAM_BYTES,
         maxBundleSimBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
+        maxMarsPowPacketUpstreamBytes: MAX_MARS_POW_PACKET_UPSTREAM_BYTES,
+        maxMarsDecisionMatrixUpstreamBytes: MAX_MARS_DECISION_MATRIX_UPSTREAM_BYTES,
         upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
         rules: {
           unpaidOnly: true,
@@ -8668,10 +10357,13 @@ async function routeRequest(request, env = {}) {
           "/api/edges/mcp-registry-parity": ["POST"],
           "/api/edges/mars-adversarial-pow-audit": ["POST"],
           "/api/edges/human-cloud-pow-bundle-verify": ["POST"],
+          "/api/edges/mars-pow-evidence-packet-verify": ["POST"],
+          "/api/edges/mars-decision-matrix-safety-audit": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
         wave6Edges: buildWave6EdgesSummary(),
+        wave7Edges: buildWave7EdgesSummary(),
       },
       200,
       {},
@@ -8717,6 +10409,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/human-cloud-pow-bundle-verify") {
     return handleEdgeHumanCloudPowBundleVerify(request);
+  }
+
+  if (pathname === "/api/edges/mars-pow-evidence-packet-verify") {
+    return handleEdgeMarsPowEvidencePacketVerify(request);
+  }
+
+  if (pathname === "/api/edges/mars-decision-matrix-safety-audit") {
+    return handleEdgeMarsDecisionMatrixSafetyAudit(request);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

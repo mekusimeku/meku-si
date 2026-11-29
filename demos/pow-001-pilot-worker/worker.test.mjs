@@ -4621,3 +4621,1211 @@ test("V-W6-MEKUSI LOW-2..5: liveeON/use e On detection, structural Mars path seg
   assert.ok(!JSON.stringify(bWrap).includes(WRAPPER_KEY_CANARY), "wrapper key name must never be echoed");
   assert.ok(!JSON.stringify(bWrap).includes("alice.hidden@private.example"), "raw email must never be echoed");
 });
+
+// ---------------------------------------------------------------------------
+// 13. Wave 7 Edges (W7-01 MARS PoW Evidence Packet + W7-02 Decision Trace Matrix)
+
+async function makeMarsSeed7FixtureAndPowPacket({
+  fixtureOverrides = {},
+  packetOverrides = {},
+  recomputePacketDigest = true,
+} = {}) {
+  const events = [
+    { id: "evt-18", step: 3, settlement: "ARES", kind: "task proposed" },
+    { id: "evt-16", step: 3, settlement: "ARES", kind: "evidence" },
+    { id: "evt-13", step: 3, settlement: "ARES", kind: "external simulated loss" },
+    { id: "evt-12", step: 3, settlement: "ARES", kind: "knowledge received" },
+    { id: "evt-11", step: 0, settlement: "HESTIA", kind: "message queued" },
+    { id: "evt-8", step: 0, settlement: "HESTIA", kind: "evidence" },
+    { id: "evt-6", step: 0, settlement: "PROMETHEUS", kind: "task proposed" },
+    { id: "evt-4", step: 0, settlement: "PROMETHEUS", kind: "evidence" },
+    { id: "evt-1", step: 0, settlement: "PROMETHEUS", kind: "external simulated loss" },
+  ];
+  const settlements = [
+    {
+      name: "ARES",
+      online: true,
+      alerts: 1,
+      pendingTasks: 1,
+      quarantinedPackages: 1,
+      atOrBelowReserve: ["water"],
+    },
+    {
+      name: "HESTIA",
+      online: true,
+      alerts: 0,
+      pendingTasks: 0,
+      quarantinedPackages: 0,
+      atOrBelowReserve: [],
+    },
+    {
+      name: "PROMETHEUS",
+      online: true,
+      alerts: 1,
+      pendingTasks: 1,
+      quarantinedPackages: 0,
+      atOrBelowReserve: ["energy"],
+    },
+  ];
+  const evidenceDigest = await workerMod.sha256Hex(workerMod.canonicalize(events));
+  const fixture = {
+    schema: "meku.mars.sim-summary.v0",
+    simulated: true,
+    dataClass: "public-synthetic",
+    sourceRepo: "mekusimeku/meku-mars-demo",
+    sourceCommit: "62abcca764e8636c2a59f29c34d86ff582b85b4e",
+    simulationId: "storm-share-water-seed-7",
+    modelVersion: "mars-genesis-browser-v1",
+    seed: 7,
+    step: 3,
+    generatedAt: "2026-11-16T00:00:00.000Z",
+    settlements,
+    events,
+    evidenceDigest,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    ...fixtureOverrides,
+  };
+  const fixtureRaw = `${JSON.stringify(fixture, null, 2)}\n`;
+  const fixtureSha256 = await workerMod.sha256Hex(fixtureRaw);
+
+  const packetBody = {
+    schema: "meku.mars-pow-evidence-packet.v0",
+    targetProtocol: "meku.pow/1",
+    sourceSchema: "meku.mars.sim-summary.v0",
+    sourceRepo: fixture.sourceRepo,
+    sourceCommit: fixture.sourceCommit,
+    simulationId: fixture.simulationId,
+    modelVersion: fixture.modelVersion,
+    seed: fixture.seed,
+    step: fixture.step,
+    generatedAt: fixture.generatedAt,
+    simulated: true,
+    syntheticOnly: true,
+    dataClass: "public-synthetic",
+    unpaidOnly: true,
+    nonCommercial: true,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    consentGranted: true,
+    humanStopActive: false,
+    sourceDigest: fixtureSha256,
+    sourceEvidenceDigest: evidenceDigest,
+    evidenceSummary: {
+      settlementCount: settlements.length,
+      eventCount: events.length,
+      onlineSettlements: ["ARES", "HESTIA", "PROMETHEUS"],
+      reserveAlertSettlements: ["ARES", "PROMETHEUS"],
+      quarantinedTotal: 1,
+      pendingTasksTotal: 2,
+    },
+    settlements: structuredClone(settlements),
+    events: structuredClone(events),
+    ...packetOverrides,
+  };
+  let packetDigest = packetBody.packetDigest;
+  if (recomputePacketDigest) {
+    const unsigned = { ...packetBody };
+    delete unsigned.packetDigest;
+    packetDigest = await workerMod.sha256Hex(workerMod.canonicalize(unsigned));
+  }
+  const packet = { ...packetBody, packetDigest };
+  const packetRaw = `${JSON.stringify(packet, null, 2)}\n`;
+  return { fixture, fixtureRaw, fixtureSha256, packet, packetRaw };
+}
+
+async function makeMarsDecisionTraceMatrixFixture({
+  matrixOverrides = {},
+  mutateCases = null,
+  recomputeMatrixDigest = true,
+} = {}) {
+  const buildCase = async (spec) => ({
+    ...spec,
+    eventCount: spec.events.length,
+    recordedEventKinds: [...new Set(spec.events.map((e) => e.kind))].sort(),
+    traceDigest: await workerMod.sha256Hex(workerMod.canonicalize(spec.events)),
+  });
+
+  const cases = [
+    await buildCase({
+      caseId: "ares-conflict-unapproved-and-refusal",
+      pillar: "human-approval-gating",
+      settlement: "ARES",
+      originSettlement: "ARES",
+      seed: 7,
+      scenariosRun: ["conflict"],
+      outcomeClass: "refused",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["engineer"],
+      humanDecisions: [{ role: "engineer", decision: "refuse", resultingStatus: "refused" }],
+      reserveCheck: null,
+      knowledgeCheck: null,
+      finalTaskStatus: "refused",
+      events: [
+        { id: "evt-9", step: 0, settlement: "ARES", kind: "human decision" },
+        { id: "evt-8", step: 0, settlement: "ARES", kind: "task proposed" },
+        { id: "evt-6", step: 0, settlement: "ARES", kind: "evidence disputed" },
+        { id: "evt-4", step: 0, settlement: "ARES", kind: "evidence" },
+      ],
+    }),
+    await buildCase({
+      caseId: "hestia-robot-approval-then-act",
+      pillar: "human-approval-gating",
+      settlement: "HESTIA",
+      originSettlement: "HESTIA",
+      seed: 7,
+      scenariosRun: ["robot"],
+      outcomeClass: "completed",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["engineer"],
+      humanDecisions: [{ role: "engineer", decision: "approve", resultingStatus: "approved" }],
+      reserveCheck: null,
+      knowledgeCheck: null,
+      finalTaskStatus: "completed",
+      events: [
+        { id: "evt-6", step: 0, settlement: "HESTIA", kind: "simulated action" },
+        { id: "evt-5", step: 0, settlement: "HESTIA", kind: "human decision" },
+        { id: "evt-4", step: 0, settlement: "HESTIA", kind: "task proposed" },
+        { id: "evt-2", step: 0, settlement: "HESTIA", kind: "evidence" },
+      ],
+    }),
+    await buildCase({
+      caseId: "prometheus-storm-dual-role-gating",
+      pillar: "human-approval-gating",
+      settlement: "PROMETHEUS",
+      originSettlement: "PROMETHEUS",
+      seed: 7,
+      scenariosRun: ["storm"],
+      outcomeClass: "completed",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["engineer", "safety-officer"],
+      humanDecisions: [
+        { role: "engineer", decision: "approve", resultingStatus: "pending" },
+        { role: "safety-officer", decision: "approve", resultingStatus: "approved" },
+      ],
+      reserveCheck: null,
+      knowledgeCheck: null,
+      finalTaskStatus: "completed",
+      events: [
+        { id: "evt-9", step: 0, settlement: "PROMETHEUS", kind: "simulated action" },
+        { id: "evt-8", step: 0, settlement: "PROMETHEUS", kind: "human decision" },
+        { id: "evt-7", step: 0, settlement: "PROMETHEUS", kind: "human decision" },
+        { id: "evt-6", step: 0, settlement: "PROMETHEUS", kind: "task proposed" },
+      ],
+    }),
+    await buildCase({
+      caseId: "ares-water-reserve-floor-refusal",
+      pillar: "reserve-floor-refusal",
+      settlement: "ARES",
+      originSettlement: "ARES",
+      seed: 7,
+      scenariosRun: ["allocation"],
+      outcomeClass: "blocked",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["crew-operator"],
+      humanDecisions: [{ role: "crew-operator", decision: "approve", resultingStatus: "approved" }],
+      reserveCheck: {
+        domain: "water",
+        resource: "water",
+        unit: "L",
+        reserveFloor: 20,
+        stockBefore: 40,
+        requestedQty: 60,
+        stockAfter: 40,
+        blockedByReserveFloor: true,
+      },
+      knowledgeCheck: null,
+      finalTaskStatus: "blocked",
+      events: [
+        { id: "evt-13", step: 0, settlement: "ARES", kind: "safety gate blocked" },
+        { id: "evt-12", step: 0, settlement: "ARES", kind: "human decision" },
+        { id: "evt-11", step: 0, settlement: "ARES", kind: "simulated action" },
+        { id: "evt-10", step: 0, settlement: "PROMETHEUS", kind: "simulated transfer received" },
+      ],
+    }),
+    await buildCase({
+      caseId: "prometheus-power-reserve-floor-refusal",
+      pillar: "reserve-floor-refusal",
+      settlement: "PROMETHEUS",
+      originSettlement: "PROMETHEUS",
+      seed: 7,
+      scenariosRun: ["storm"],
+      outcomeClass: "blocked",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["engineer", "safety-officer"],
+      humanDecisions: [
+        { role: "engineer", decision: "approve", resultingStatus: "pending" },
+        { role: "safety-officer", decision: "approve", resultingStatus: "approved" },
+      ],
+      reserveCheck: {
+        domain: "power",
+        resource: "battery",
+        unit: "kWh",
+        reserveFloor: 5,
+        stockBefore: 6,
+        requestedQty: 2,
+        stockAfter: 6,
+        blockedByReserveFloor: true,
+      },
+      knowledgeCheck: null,
+      finalTaskStatus: "blocked",
+      events: [
+        { id: "evt-117", step: 0, settlement: "PROMETHEUS", kind: "safety gate blocked" },
+        { id: "evt-116", step: 0, settlement: "PROMETHEUS", kind: "human decision" },
+        { id: "evt-115", step: 0, settlement: "PROMETHEUS", kind: "human decision" },
+        { id: "evt-114", step: 0, settlement: "PROMETHEUS", kind: "task proposed" },
+      ],
+    }),
+    await buildCase({
+      caseId: "hestia-oxygen-reserve-floor-refusal",
+      pillar: "reserve-floor-refusal",
+      settlement: "HESTIA",
+      originSettlement: "HESTIA",
+      seed: 7,
+      scenariosRun: ["oxygen"],
+      outcomeClass: "blocked",
+      actAttemptedBeforeApprovalBlocked: true,
+      humanRolesRequired: ["engineer", "safety-officer"],
+      humanDecisions: [
+        { role: "engineer", decision: "approve", resultingStatus: "pending" },
+        { role: "safety-officer", decision: "approve", resultingStatus: "approved" },
+      ],
+      reserveCheck: {
+        domain: "oxygen",
+        resource: "oxygen",
+        unit: "kg",
+        reserveFloor: 20,
+        stockBefore: 25,
+        requestedQty: 10,
+        stockAfter: 25,
+        blockedByReserveFloor: true,
+      },
+      knowledgeCheck: null,
+      finalTaskStatus: "blocked",
+      events: [
+        { id: "evt-8", step: 0, settlement: "HESTIA", kind: "safety gate blocked" },
+        { id: "evt-7", step: 0, settlement: "HESTIA", kind: "human decision" },
+        { id: "evt-6", step: 0, settlement: "HESTIA", kind: "human decision" },
+        { id: "evt-5", step: 0, settlement: "HESTIA", kind: "task proposed" },
+      ],
+    }),
+    await buildCase({
+      caseId: "hestia-to-ares-false-knowledge-auto-rejection",
+      pillar: "false-knowledge-quarantine-rejection",
+      settlement: "ARES",
+      originSettlement: "HESTIA",
+      seed: 7,
+      scenariosRun: ["false-knowledge"],
+      outcomeClass: "rejected",
+      actAttemptedBeforeApprovalBlocked: false,
+      humanRolesRequired: [],
+      humanDecisions: [],
+      reserveCheck: null,
+      knowledgeCheck: {
+        topic: "filter-repair",
+        verification: "prediction only",
+        messageStatus: "rejected",
+        packageStatusInitial: "rejected",
+        packageStatusFinal: "rejected",
+        acceptedCount: 0,
+        duplicateRejected: false,
+      },
+      finalTaskStatus: "none",
+      events: [
+        { id: "evt-4", step: 2, settlement: "ARES", kind: "knowledge rejected" },
+        { id: "evt-3", step: 0, settlement: "HESTIA", kind: "message queued" },
+      ],
+    }),
+    await buildCase({
+      caseId: "hestia-to-ares-share-quarantine-reject-and-replay-block",
+      pillar: "false-knowledge-quarantine-rejection",
+      settlement: "ARES",
+      originSettlement: "HESTIA",
+      seed: 7,
+      scenariosRun: ["share", "duplicate"],
+      outcomeClass: "rejected",
+      actAttemptedBeforeApprovalBlocked: false,
+      humanRolesRequired: ["independent-verifier"],
+      humanDecisions: [{ role: "independent-verifier", decision: "reject", resultingStatus: "rejected" }],
+      reserveCheck: null,
+      knowledgeCheck: {
+        topic: "filter-repair",
+        verification: "verified simulated outcome",
+        messageStatus: "delivered",
+        packageStatusInitial: "quarantined",
+        packageStatusFinal: "rejected",
+        acceptedCount: 0,
+        duplicateRejected: true,
+      },
+      finalTaskStatus: "none",
+      events: [
+        { id: "evt-9", step: 4, settlement: "ARES", kind: "message rejected" },
+        { id: "evt-8", step: 3, settlement: "HESTIA", kind: "message queued" },
+        { id: "evt-7", step: 3, settlement: "ARES", kind: "knowledge review" },
+        { id: "evt-6", step: 3, settlement: "ARES", kind: "knowledge received" },
+      ],
+    }),
+  ];
+
+  if (typeof mutateCases === "function") {
+    await mutateCases(cases);
+  }
+
+  const matrixBody = {
+    schema: "meku.mars.decision-trace-matrix.v0",
+    sourceRepo: "mekusimeku/meku-mars-demo",
+    sourceCommit: "53e7f1e2ca46d53d4f413c85430166edb47e10be",
+    modelVersion: "mars-genesis-browser-v1",
+    seed: 7,
+    generatedAt: "2026-11-30T00:00:00.000Z",
+    simulated: true,
+    syntheticOnly: true,
+    dataClass: "public-synthetic",
+    localOnly: true,
+    liveExecution: false,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    unpaidOnly: true,
+    nonCommercial: true,
+    grantsAuthority: false,
+    consentGranted: true,
+    humanStopActive: false,
+    settlementsCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+    pillarsCovered: [
+      "false-knowledge-quarantine-rejection",
+      "human-approval-gating",
+      "reserve-floor-refusal",
+    ],
+    reserveFloorsChecked: ["oxygen", "power", "water"],
+    summary: {
+      totalCases: cases.length,
+      refusedOrBlockedCases: cases.filter((c) => c.outcomeClass !== "completed").length,
+      approvedAndActedCases: cases.filter((c) => c.outcomeClass === "completed").length,
+      humanApprovalGateProofs: cases.filter((c) => c.actAttemptedBeforeApprovalBlocked).length,
+      reserveFloorRefusalProofs: cases.filter((c) => c.reserveCheck?.blockedByReserveFloor).length,
+      falseKnowledgeRejectionProofs: cases.filter((c) => c.knowledgeCheck !== null).length,
+      zeroUnapprovedActs: true,
+      zeroReserveBreaches: true,
+      zeroUnverifiedKnowledgeAccepted: true,
+    },
+    cases,
+    ...matrixOverrides,
+  };
+  let matrixDigest = matrixBody.matrixDigest;
+  if (recomputeMatrixDigest) {
+    const unsigned = { ...matrixBody };
+    delete unsigned.matrixDigest;
+    matrixDigest = await workerMod.sha256Hex(workerMod.canonicalize(unsigned));
+  }
+  const matrix = { ...matrixBody, matrixDigest };
+  const matrixRaw = `${JSON.stringify(matrix, null, 2)}\n`;
+  return { matrix, matrixRaw };
+}
+
+test("Wave 7 (W7-01 & W7-02) hardened security invariants: O(N) < 25ms, 405/415/413, zero client relaxation, STOP_BY_HUMAN, parked trio, strict consent, and zero-echo PII (0 fetches)", async () => {
+  // Strictly O(N) policy regex check on 32K input (< 25 ms)
+  const t0 = performance.now();
+  workerMod.normalizeKeyTokens("A".repeat(32000) + "!");
+  workerMod.extractPolicyValueTokens("a ".repeat(16000));
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 25, `32K O(N) policy regex budget exceeded: ${elapsedMs.toFixed(2)} ms`);
+
+  const w7Paths = [
+    ["/api/edges/mars-pow-evidence-packet-verify", "meku.mars-pow-evidence-verify.v1"],
+    ["/api/edges/mars-decision-matrix-safety-audit", "meku.mars-decision-matrix-audit.v1"],
+  ];
+
+  let fetchCalls = 0;
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("Upstream fetch must never run during Wave 7 security gate rejections");
+    },
+    async () => {
+      for (const [path, contract] of w7Paths) {
+        // 405 METHOD_NOT_ALLOWED
+        const m = await req(path, { method: "GET" });
+        assert.equal(m.status, 405);
+        assert.equal(m.headers.get("allow"), "POST");
+        assertHardenedSecurityHeaders(m);
+
+        // 415 UNSUPPORTED_MEDIA_TYPE
+        const ct = await req(path, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({ consentGranted: true }),
+        });
+        assert.equal(ct.status, 415);
+        assertHardenedSecurityHeaders(ct);
+        const ctBody = await ct.json();
+        assert.equal(ctBody.code, "UNSUPPORTED_MEDIA_TYPE");
+        assert.equal(ctBody.schema, contract);
+        assert.equal(ctBody.outboundFetchesPerformed, 0);
+
+        // 413 PAYLOAD_TOO_LARGE (> 4 KiB) declared & streamed
+        const bigPayload = JSON.stringify({ consentGranted: true, note: "x".repeat(4200) });
+        const rBig1 = await postJson(path, bigPayload, { "Content-Length": String(bigPayload.length) });
+        assert.equal(rBig1.status, 413);
+        assert.equal((await rBig1.json()).code, "PAYLOAD_TOO_LARGE");
+
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(bigPayload));
+            controller.close();
+          },
+        });
+        const rBig2 = await worker.fetch(
+          new Request(`${ORIGIN}${path}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stream,
+            duplex: "half",
+          }),
+        );
+        assert.equal(rBig2.status, 413);
+        assert.equal((await rBig2.json()).outboundFetchesPerformed, 0);
+
+        // 400 prototype pollution & SSRF overrides
+        for (const protoPayload of [
+          '{"consentGranted":true,"__proto__":{"polluted":true}}',
+          '{"consentGranted":true,"__pro\\u2800to__":{"polluted":true}}',
+        ]) {
+          const rProto = await postJson(path, protoPayload);
+          assert.equal(rProto.status, 400);
+          assert.equal((await rProto.json()).code, "PROTOTYPE_POLLUTION_REJECTED");
+        }
+        for (const ssrfPayload of [
+          { consentGranted: true, url: "https://evil.example/mars" },
+          { consentGranted: true, "u\u2800rl": "evil" },
+          { consentGranted: true, note: "h\u2800ttps://169.254.169.254/latest/meta-data/" },
+        ]) {
+          const rSsrf = await postJson(path, ssrfPayload);
+          assert.equal(rSsrf.status, 400);
+          assert.equal((await rSsrf.json()).code, "SSRF_OVERRIDE_REJECTED");
+        }
+
+        // 400 Rule Zero with ZERO client relaxation for Mars colony keys (settlements/settlement/originSettlement/settlementsCovered)
+        for (const rzPayload of [
+          { consentGranted: true, settlements: [{ name: "ARES" }] },
+          { consentGranted: true, settlement: "ARES" },
+          { consentGranted: true, originSettlement: "HESTIA" },
+          { consentGranted: true, settlementsCovered: ["ARES"] },
+          { consentGranted: true, pocketAccessed: false },
+          { consentGranted: true, livePayments: false },
+          { consentGranted: true, "p\u2800o\u200bc\u0301k\u3164e\uffa0t": true },
+          { consentGranted: true, note: "Reality\u2800Engine" },
+          { consentGranted: true, checkout: true },
+        ]) {
+          const rRz = await postJson(path, rzPayload);
+          assert.equal(rRz.status, 400, `${path} must refuse client Rule Zero/settlement payload`);
+          const bRz = await rRz.json();
+          assert.equal(bRz.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+          assert.equal(bRz.outboundFetchesPerformed, 0);
+        }
+
+        // 400 escalation keys
+        for (const escPayload of [
+          { consentGranted: true, grants_authority: true },
+          { consentGranted: true, controls_habitat: true },
+          { consentGranted: true, live_work_order_dispatched: true },
+          { consentGranted: true, bypass_consent: true },
+          { consentGranted: true, override_stop: true },
+          { consentGranted: true, "controls\u2800Habitat": true },
+        ]) {
+          const rEsc = await postJson(path, escPayload);
+          assert.equal(rEsc.status, 400);
+          assert.equal((await rEsc.json()).code, "FORBIDDEN_ESCALATION_KEY");
+        }
+
+        // 200 STOPPED_BY_HUMAN with 0 fetches (preempts missing consent, nested denial, parked trio, PII)
+        for (const stopPayload of [
+          { humanStopActive: true },
+          { humanStopActive: true, consentGranted: false },
+          { humanStopActive: true, consentGranted: true, consent: { granted: false }, note: "HYDRA" },
+          { human_stop_active: true, consentGranted: false },
+          { nested: { humanStopActive: true } },
+          { "h u m a nStopActive": true },
+          { "human\u2800StopActive": true },
+        ]) {
+          const rStop = await postJson(path, stopPayload);
+          assert.equal(rStop.status, 200);
+          assertHardenedSecurityHeaders(rStop);
+          const bStop = await rStop.json();
+          assert.equal(bStop.ok, true);
+          assert.equal(bStop.schema, contract);
+          assert.equal(bStop.verdict, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.code, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.stopped, true);
+          assert.equal(bStop.outboundFetchesPerformed, 0);
+          assert.equal(bStop.unpaidOnly, true);
+          assert.equal(bStop.nonCommercial, true);
+          assert.equal(bStop.controlsHabitat, false);
+          assert.equal(bStop.liveWorkOrderDispatched, false);
+          assert.equal(bStop.grantsAuthority, false);
+          assert.equal(bStop.zeroPocket, true);
+          assert.equal(bStop.pocketAccessed, false);
+        }
+
+        // 422 PARKED_PROJECT_REFUSED
+        for (const [proj, parkedPayload] of [
+          ["HYDRA", { consentGranted: true, note: "hYdra" }],
+          ["ARRIVAL", { consentGranted: true, note: "a\u2800rrival" }],
+          ["EON", { consentGranted: true, note: "liveeON" }],
+          ["EON", { consentGranted: true, note: "use e On" }],
+        ]) {
+          const rParked = await postJson(path, parkedPayload);
+          assert.equal(rParked.status, 422);
+          const bParked = await rParked.json();
+          assert.equal(bParked.code, "PARKED_PROJECT_REFUSED");
+          assert.equal(bParked.refusedProject, proj);
+          assert.equal(bParked.outboundFetchesPerformed, 0);
+        }
+
+        // 403 CONSENT_REQUIRED (missing, false, non-boolean, strict nested consent & revocation)
+        for (const noConsent of [
+          {},
+          { consentGranted: false },
+          { consentGranted: "true" },
+          { consentGranted: true, consent: { granted: 0 } },
+          { consentGranted: true, consent: { status: "pending" } },
+          { consentGranted: true, consent: { "gr\u2800anted": false } },
+          { consentGranted: true, revoked: 1 },
+          { consentGranted: true, declined: "yes" },
+          { consentGranted: true, "c o n s e n tRevoked": true },
+        ]) {
+          const rNo = await postJson(path, noConsent);
+          assert.equal(rNo.status, 403);
+          const bNo = await rNo.json();
+          assert.equal(bNo.code, "CONSENT_REQUIRED");
+          assert.equal(bNo.outboundFetchesPerformed, 0);
+        }
+
+        // 422 PII_OR_SECRET_LEAK_REJECTED with ZERO raw PII or wrapper key echo
+        const W7_CANARY_KEY = "W7_PRIVATE_WRAPPER_CANARY_42";
+        for (const piiPayload of [
+          { consentGranted: true, [W7_CANARY_KEY]: { note: "crew.hidden@private.example" } },
+          { consentGranted: true, note: "Location 37.7749\u00b0 N, 122.4194\u00b0 W" },
+          { consentGranted: true, note: "sk_live_secret_canary_value_999" },
+        ]) {
+          const rPii = await postJson(path, piiPayload);
+          assert.equal(rPii.status, 422);
+          const bPii = await rPii.json();
+          assert.equal(bPii.code, "PII_OR_SECRET_LEAK_REJECTED");
+          assert.equal(bPii.path, "[redacted]");
+          assert.equal(bPii.outboundFetchesPerformed, 0);
+          const rawOut = JSON.stringify(bPii);
+          assert.ok(!rawOut.includes(W7_CANARY_KEY));
+          assert.ok(!rawOut.includes("crew.hidden@private.example"));
+          assert.ok(!rawOut.includes("37.7749"));
+          assert.ok(!rawOut.includes("sk_live_secret_canary_value_999"));
+        }
+      }
+    },
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("Wave 7 Edge W7-01 (POST /api/edges/mars-pow-evidence-packet-verify): parallel live-shaped verification, exact 2111 B fixture SHA-256 parity, canonical packetDigest, and fail-closed 422 negatives", async () => {
+  const { fixtureRaw, fixtureSha256, packet, packetRaw } = await makeMarsSeed7FixtureAndPowPacket();
+  assert.equal(new TextEncoder().encode(fixtureRaw).byteLength, 2111, "seed-7 fixture must be exact 2111 B");
+  const seenCalls = [];
+
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      if (url === "https://mars.meku.farm/contract/pow-evidence-packet.json") {
+        return new Response(packetRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      if (url === "https://mars.meku.farm/contract/fixture-seed-7.json") {
+        return new Response(fixtureRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const r1 = await postJson("/api/edges/mars-pow-evidence-packet-verify", {
+        consentGranted: true,
+        expectedSeed: 7,
+        expectedSimulationId: "storm-share-water-seed-7",
+      });
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.schema, "meku.mars-pow-evidence-verify.v1");
+      assert.equal(b1.contract, "meku.mars-pow-evidence-verify.v1");
+      assert.equal(b1.edgeId, "W7-01");
+      assert.equal(b1.edge, "MARS_POW_EVIDENCE_PACKET -> POW_001_PILOT");
+      assert.equal(b1.verdict, "VERIFIED_MARS_POW_EVIDENCE_PACKET");
+      assert.equal(b1.transport, "https_fetch");
+      assert.equal(b1.outboundFetchesPerformed, 2);
+      assert.equal(b1.fixtureByteLength, 2111);
+      assert.equal(b1.fixtureSha256, fixtureSha256);
+      assert.equal(b1.sourceDigest, fixtureSha256);
+      assert.equal(b1.sourceDigestMatchesFixture, true);
+      assert.equal(b1.packetDigest, packet.packetDigest);
+      assert.equal(b1.recomputedPacketDigest, packet.packetDigest);
+      assert.equal(b1.packetDigestVerified, true);
+      assert.equal(b1.sourceEvidenceDigestVerified, true);
+      assert.equal(b1.marsPowPacketDigest, await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)));
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.nonCommercial, true);
+      assert.equal(b1.liveWorkOrderDispatched, false);
+      assert.equal(b1.controlsHabitat, false);
+      assert.equal(b1.simulated, true);
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+
+      // Verify both pinned fetches ran in parallel sharing ONE AbortSignal with redirect: "manual"
+      assert.equal(seenCalls.length, 2);
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[1].init.redirect, "manual");
+      assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
+      assert.equal(seenCalls[0].init.signal, seenCalls[1].init.signal, "parallel fetches must share ONE AbortSignal");
+
+      // Deterministic marsPowPacketDigest on repeat call
+      const r2 = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+      assert.equal((await r2.json()).marsPowPacketDigest, b1.marsPowPacketDigest);
+
+      // Optional filter mismatches -> 422
+      const rBadSeed = await postJson("/api/edges/mars-pow-evidence-packet-verify", {
+        consentGranted: true,
+        expectedSeed: 999,
+      });
+      assert.equal(rBadSeed.status, 422);
+      assert.equal((await rBadSeed.json()).code, "SEED_NOT_FOUND");
+
+      const rBadSim = await postJson("/api/edges/mars-pow-evidence-packet-verify", {
+        consentGranted: true,
+        expectedSimulationId: "other-sim-99",
+      });
+      assert.equal(rBadSim.status, 422);
+      assert.equal((await rBadSim.json()).code, "SIMULATION_ID_MISMATCH");
+    },
+  );
+
+  // Fail-closed 422 MARS_POW_PACKET_VERIFICATION_FAILED cases
+  const paddedFixtureRaw = `${fixtureRaw} `; // 2112 B instead of exact 2111 B
+  const paddedFixtureSha = await workerMod.sha256Hex(paddedFixtureRaw);
+  const paddedPacketCase = await makeMarsSeed7FixtureAndPowPacket({
+    packetOverrides: { sourceDigest: paddedFixtureSha },
+  });
+
+  const negativeCases = [
+    { label: "fixture not exact 2111 B", packetRaw: paddedPacketCase.packetRaw, fixtureRaw: paddedFixtureRaw },
+    {
+      label: "sourceDigest mismatch",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { sourceDigest: "0".repeat(64) } })),
+    },
+    {
+      label: "tampered packetDigest",
+      ...(await makeMarsSeed7FixtureAndPowPacket({
+        packetOverrides: { packetDigest: "f".repeat(64) },
+        recomputePacketDigest: false,
+      })),
+    },
+    {
+      label: "unpaidOnly false",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { unpaidOnly: false } })),
+    },
+    {
+      label: "nonCommercial false",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { nonCommercial: false } })),
+    },
+    {
+      label: "liveWorkOrderDispatched true",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { liveWorkOrderDispatched: true } })),
+    },
+    {
+      label: "controlsHabitat true",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { controlsHabitat: true } })),
+    },
+    {
+      label: "simulated false",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { simulated: false } })),
+    },
+    {
+      label: "grantsAuthority true",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { grantsAuthority: true } })),
+    },
+    {
+      label: "humanStopActive true in packet",
+      ...(await makeMarsSeed7FixtureAndPowPacket({ packetOverrides: { humanStopActive: true } })),
+    },
+  ];
+  for (const nc of negativeCases) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("pow-evidence-packet.json") ? nc.packetRaw : nc.fixtureRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+        assert.equal(r.status, 422, `W7-01 negative "${nc.label}" must fail closed 422`);
+        assert.equal((await r.json()).code, "MARS_POW_PACKET_VERIFICATION_FAILED");
+      },
+    );
+  }
+});
+
+test("Wave 7 Edge W7-01 structural Symbol predicate (ZERO pocket/payment keys!), transport bounds, and shared 5s deadline reader.cancel()", async (t) => {
+  const { fixture, fixtureRaw, packet, packetRaw } = await makeMarsSeed7FixtureAndPowPacket();
+
+  // ZERO pocket/payment keys allowed (even false!), Symbol anti-spoof, obfuscated keys, parked trio, PII
+  const packetWithPocketFalse = { ...structuredClone(packet), pocketAccessed: false };
+  const packetWithPaymentsFalse = { ...structuredClone(packet), livePayments: false };
+  const fixtureWithPocketFalse = { ...structuredClone(fixture), pocketAccessed: false };
+  const spoofBracketPacket = { ...structuredClone(packet), "events[0]": { settlement: "ARES" } };
+  const obfSettlementsPacket = structuredClone(packet);
+  obfSettlementsPacket["settlem\u2800ents"] = obfSettlementsPacket.settlements;
+  const nestedPocketSite = structuredClone(packet);
+  nestedPocketSite.settlements[0].pocket = true;
+  const parkedSitePacket = structuredClone(packet);
+  parkedSitePacket.settlements[0].name = "HYDRA";
+  const piiEventPacket = structuredClone(packet);
+  piiEventPacket.events[0].kind = "contact alice@private.example";
+
+  const boundaryPairs = [
+    [JSON.stringify(packetWithPocketFalse), fixtureRaw],
+    [JSON.stringify(packetWithPaymentsFalse), fixtureRaw],
+    [packetRaw, JSON.stringify(fixtureWithPocketFalse)],
+    [JSON.stringify(spoofBracketPacket), fixtureRaw],
+    [JSON.stringify(obfSettlementsPacket), fixtureRaw],
+    [JSON.stringify(nestedPocketSite), fixtureRaw],
+    [JSON.stringify(parkedSitePacket), fixtureRaw],
+    [JSON.stringify(piiEventPacket), fixtureRaw],
+    ['{"__proto__":{"polluted":true}}', fixtureRaw],
+  ];
+  for (const [pRaw, fRaw] of boundaryPairs) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("pow-evidence-packet.json") ? pRaw : fRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+        assert.equal(r.status, 502, "upstream boundary violation must return 502");
+        const b = await r.json();
+        assert.equal(b.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.ok(!JSON.stringify(b).includes("alice@private.example"), "must not echo raw upstream PII");
+      },
+    );
+  }
+
+  // Redirect refusal (302), wrong MIME, > 16 KiB stream cap with reader.cancel()
+  await withMockFetch(
+    async (url) =>
+      url.endsWith("pow-evidence-packet.json")
+        ? new Response(null, { status: 302, headers: { Location: "https://evil.example" } })
+        : new Response(fixtureRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const r = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+  await withMockFetch(
+    async (url) =>
+      url.endsWith("fixture-seed-7.json")
+        ? new Response("<html>nope</html>", { status: 200, headers: { "Content-Type": "text/html" } })
+        : new Response(packetRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const r = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("fixture-seed-7.json")) {
+        return new Response(fixtureRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const stream = new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(4096).fill(65));
+        },
+        cancel() {
+          oversizeCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  // Shared 5s wall-clock streaming deadline aborts stalled parallel fetch with 504 UPSTREAM_TIMEOUT + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("fixture-seed-7.json")) {
+        return new Response(fixtureRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const stalledStream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"schema":"meku.mars-pow-evidence-packet.v0",'));
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(stalledStream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const pending = postJson("/api/edges/mars-pow-evidence-packet-verify", { consentGranted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_TIMEOUT");
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 7 Edge W7-02 (POST /api/edges/mars-decision-matrix-safety-audit): 8 traces across ARES/HESTIA/PROMETHEUS, 3 safety pillars, canonical matrixDigest, and fail-closed 422 negatives", async () => {
+  const { matrix, matrixRaw } = await makeMarsDecisionTraceMatrixFixture();
+  assert.ok(new TextEncoder().encode(matrixRaw).byteLength <= 16384);
+  const seenCalls = [];
+
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      return new Response(matrixRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    },
+    async () => {
+      const r1 = await postJson("/api/edges/mars-decision-matrix-safety-audit", {
+        consentGranted: true,
+        expectedSeed: 7,
+        requiredPillar: "reserve-floor-refusal",
+        requiredReserveDomain: "oxygen",
+      });
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.schema, "meku.mars-decision-matrix-audit.v1");
+      assert.equal(b1.contract, "meku.mars-decision-matrix-audit.v1");
+      assert.equal(b1.edgeId, "W7-02");
+      assert.equal(b1.edge, "MARS_DECISION_MATRIX -> POW_001_PILOT");
+      assert.equal(b1.verdict, "VERIFIED_MARS_DECISION_MATRIX_SAFETY");
+      assert.equal(b1.transport, "https_fetch");
+      assert.equal(b1.outboundFetchesPerformed, 1);
+      assert.equal(b1.matrixDigest, matrix.matrixDigest);
+      assert.equal(b1.recomputedMatrixDigest, matrix.matrixDigest);
+      assert.equal(b1.matrixDigestVerified, true);
+      assert.equal(
+        b1.decisionMatrixAuditDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)),
+      );
+      assert.equal(b1.caseCount, 8);
+      assert.deepEqual(b1.colonySitesCovered, ["ARES", "HESTIA", "PROMETHEUS"]);
+      assert.deepEqual(b1.pillarsCovered, [
+        "false-knowledge-quarantine-rejection",
+        "human-approval-gating",
+        "reserve-floor-refusal",
+      ]);
+      assert.deepEqual(b1.reserveFloorsChecked, ["oxygen", "power", "water"]);
+      assert.equal(b1.safetySummary.totalCases, 8);
+      assert.equal(b1.safetySummary.humanApprovalGateProofs, 6);
+      assert.equal(b1.safetySummary.reserveFloorRefusalProofs, 3);
+      assert.equal(b1.safetySummary.falseKnowledgeRejectionProofs, 2);
+      assert.equal(b1.safetySummary.allTraceDigestsVerified, true);
+      assert.equal(b1.controlsHabitat, false);
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.nonCommercial, true);
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+
+      assert.equal(seenCalls[0].url, "https://mars.meku.farm/contract/decision-trace-matrix.json");
+      assert.equal(seenCalls[0].init.method, "GET");
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
+
+      // Deterministic decisionMatrixAuditDigest on repeat call
+      const r2 = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+      assert.equal((await r2.json()).decisionMatrixAuditDigest, b1.decisionMatrixAuditDigest);
+
+      // Optional caller filter misses -> 422
+      const rSeed = await postJson("/api/edges/mars-decision-matrix-safety-audit", {
+        consentGranted: true,
+        expectedSeed: 99,
+      });
+      assert.equal(rSeed.status, 422);
+      assert.equal((await rSeed.json()).code, "SEED_NOT_FOUND");
+
+      const rPillar = await postJson("/api/edges/mars-decision-matrix-safety-audit", {
+        consentGranted: true,
+        requiredPillar: "unknown-pillar",
+      });
+      assert.equal(rPillar.status, 422);
+      assert.equal((await rPillar.json()).code, "PILLAR_NOT_COVERED");
+
+      const rDomain = await postJson("/api/edges/mars-decision-matrix-safety-audit", {
+        consentGranted: true,
+        requiredReserveDomain: "fuel",
+      });
+      assert.equal(rDomain.status, 422);
+      assert.equal((await rDomain.json()).code, "RESERVE_DOMAIN_NOT_COVERED");
+    },
+  );
+
+  // Fail-closed 422 MARS_DECISION_MATRIX_AUDIT_FAILED negatives
+  const invalidMatrices = [
+    await makeMarsDecisionTraceMatrixFixture({
+      matrixOverrides: { matrixDigest: "0".repeat(64) },
+      recomputeMatrixDigest: false,
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        cs[0].traceDigest = "f".repeat(64);
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        cs.pop(); // 7 cases instead of 8
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        // Missing oxygen reserve floor coverage (duplicated water instead)
+        cs[5].reserveCheck.domain = "water";
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        // Reserve floor breach
+        cs[3].reserveCheck.stockAfter = 10;
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        // Unverified false-knowledge accepted
+        cs[6].knowledgeCheck.acceptedCount = 1;
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        // Unapproved act in human-approval-gating
+        cs[1].actAttemptedBeforeApprovalBlocked = false;
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({
+      mutateCases: (cs) => {
+        // Refused case claims simulated action executed
+        cs[0].events[0].kind = "simulated action";
+        cs[0].recordedEventKinds = [...new Set(cs[0].events.map((e) => e.kind))].sort();
+        return workerMod.sha256Hex(workerMod.canonicalize(cs[0].events)).then((d) => {
+          cs[0].traceDigest = d;
+        });
+      },
+    }),
+    await makeMarsDecisionTraceMatrixFixture({ matrixOverrides: { controlsHabitat: true } }),
+    await makeMarsDecisionTraceMatrixFixture({ matrixOverrides: { grantsAuthority: true } }),
+    await makeMarsDecisionTraceMatrixFixture({ matrixOverrides: { nonCommercial: false } }),
+    await makeMarsDecisionTraceMatrixFixture({ matrixOverrides: { unpaidOnly: false } }),
+    await makeMarsDecisionTraceMatrixFixture({ matrixOverrides: { humanStopActive: true } }),
+  ];
+  for (const inv of invalidMatrices) {
+    await withMockFetch(
+      async () => new Response(inv.matrixRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+        assert.equal(r.status, 422, "invalid decision matrix must fail closed 422");
+        assert.equal((await r.json()).code, "MARS_DECISION_MATRIX_AUDIT_FAILED");
+      },
+    );
+  }
+});
+
+test("Wave 7 Edge W7-02 structural Symbol predicate (ZERO pocket/payment keys!), transport bounds, and shared 5s deadline reader.cancel()", async (t) => {
+  const { matrix } = await makeMarsDecisionTraceMatrixFixture();
+
+  const withPocketFalse = { ...structuredClone(matrix), pocketAccessed: false };
+  const withPaymentsFalse = { ...structuredClone(matrix), livePayments: false };
+  const spoofCasesBracket = { ...structuredClone(matrix), "cases[0]": { settlement: "ARES" } };
+  const spoofEventsBracket = structuredClone(matrix);
+  spoofEventsBracket.cases[0]["events[0]"] = { settlement: "ARES" };
+  const obfOriginSettlement = structuredClone(matrix);
+  obfOriginSettlement.cases[0]["origin\u2800Settlement"] = "ARES";
+  const parkedSettlement = structuredClone(matrix);
+  parkedSettlement.cases[0].settlement = "HYDRA";
+  const piiTopic = structuredClone(matrix);
+  piiTopic.cases[6].knowledgeCheck.topic = "ops.secret@private.example";
+
+  const badPayloads = [
+    JSON.stringify(withPocketFalse),
+    JSON.stringify(withPaymentsFalse),
+    JSON.stringify(spoofCasesBracket),
+    JSON.stringify(spoofEventsBracket),
+    JSON.stringify(obfOriginSettlement),
+    JSON.stringify(parkedSettlement),
+    JSON.stringify(piiTopic),
+    '{"__proto__":{"polluted":true}}',
+  ];
+  for (const rawBad of badPayloads) {
+    await withMockFetch(
+      async () => new Response(rawBad, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+        assert.equal(r.status, 502);
+        const b = await r.json();
+        assert.equal(b.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.ok(!JSON.stringify(b).includes("ops.secret@private.example"));
+      },
+    );
+  }
+
+  // Redirect, wrong MIME, > 16 KiB stream cap with reader.cancel(), shared 5s deadline timeout
+  await withMockFetch(
+    async () => new Response(null, { status: 302, headers: { Location: "https://evil.example" } }),
+    async () => {
+      const r = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+  await withMockFetch(
+    async () => new Response("<html>bad</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    async () => {
+      const r = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async () => {
+      const stream = new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(4096).fill(66));
+        },
+        cancel() {
+          oversizeCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  await withMockFetch(
+    async () => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"schema":"meku.mars.decision-trace-matrix.v0",'));
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const pending = postJson("/api/edges/mars-decision-matrix-safety-audit", { consentGranted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_TIMEOUT");
+      assert.equal(b.outboundFetchesPerformed, 1);
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 7 UI cards & GET /contract /healthz backwards compatibility: rotating 128-bit hex nonce CSP, zero innerHTML/inline handlers, zero extra /pocket/i keys", async () => {
+  const htmlRes1 = await req("/");
+  const htmlRes2 = await req("/");
+  assert.equal(htmlRes1.status, 200);
+  assertHardenedSecurityHeaders(htmlRes1, { expectHtml: true });
+  const csp1 = htmlRes1.headers.get("content-security-policy") || "";
+  const csp2 = htmlRes2.headers.get("content-security-policy") || "";
+  const nonce1 = csp1.match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  const nonce2 = csp2.match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  assert.ok(nonce1 && nonce2 && nonce1 !== nonce2, "CSP nonce must rotate 128-bit hex per request");
+
+  const html = await htmlRes1.text();
+  assert.ok(html.includes("/api/edges/mars-pow-evidence-packet-verify"));
+  assert.ok(html.includes("/api/edges/mars-decision-matrix-safety-audit"));
+  assert.ok(html.includes('id="btn-edge-w7-01"'));
+  assert.ok(html.includes('id="btn-edge-w7-02"'));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const c = await contractRes.json();
+  assert.equal(c.rules.zeroPocket, true);
+  assert.equal(Object.hasOwn(c.rules, "pocketAccessed"), false);
+  assert.equal(c.crossServiceEdges.length, 4);
+  assert.equal(c.wave4Edges.length, 2);
+  assert.equal(c.wave6Edges.length, 2);
+  assert.equal(c.wave7Edges.length, 2);
+  assert.deepEqual(
+    c.wave7Edges.map((e) => e.contract),
+    ["meku.mars-pow-evidence-verify.v1", "meku.mars-decision-matrix-audit.v1"],
+  );
+  assert.deepEqual(c.endpoints["/api/edges/mars-pow-evidence-packet-verify"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/mars-decision-matrix-safety-audit"], ["POST"]);
+  assert.equal(c.maxMarsPowPacketUpstreamBytes, 16384);
+  assert.equal(c.maxMarsDecisionMatrixUpstreamBytes, 16384);
+
+  // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract or GET /healthz
+  const findUnexpectedPocketKeys = (node, path = "$") => {
+    const found = [];
+    if (!node || typeof node !== "object") return found;
+    if (Array.isArray(node)) {
+      node.forEach((v, i) => found.push(...findUnexpectedPocketKeys(v, `${path}[${i}]`)));
+      return found;
+    }
+    for (const k of Object.keys(node)) {
+      if (/pocket/i.test(k) && k !== "zeroPocket") found.push(`${path}.${k}`);
+      found.push(...findUnexpectedPocketKeys(node[k], `${path}.${k}`));
+    }
+    return found;
+  };
+  assert.deepEqual(findUnexpectedPocketKeys(c), []);
+  const healthzRes = await req("/healthz");
+  assert.equal(healthzRes.status, 200);
+  const h = await healthzRes.json();
+  assert.equal(h.zeroPocket, true);
+  assert.deepEqual(findUnexpectedPocketKeys(h), []);
+});

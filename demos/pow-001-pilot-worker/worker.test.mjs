@@ -5,10 +5,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as powLib from "../../tools/pow/lib.mjs";
 import { buildSyntheticPilot } from "../../tools/pow/synthetic.mjs";
 import { verifyBundle } from "../../tools/pow/verify.mjs";
+import * as searchVerifyMod from "../../examples/shared/mcp-search-only-verify.mjs";
 import worker, * as workerMod from "./worker.js";
 
 const ORIGIN = "https://meku-pow-001-pilot.example.workers.dev";
@@ -2203,5 +2208,52 @@ test("V-NS-B LOW-3: upstream string hygiene (U+0130 safe title scan, 256-char & 
         assert.equal((await res.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
       },
     );
+  }
+});
+
+test("POW-001 Node<->Python canonical JCS SHA-256 parity across worker.js, mcp-search-only-verify.mjs, and digest_reference.py", async (t) => {
+  let pythonCmd = null;
+  for (const cmd of ["python3", "python"]) {
+    const probe = spawnSync(cmd, ["-I", "--version"], { encoding: "utf8", timeout: 5000 });
+    if (probe.status === 0 && /^Python 3\./.test((probe.stdout || "").trim())) {
+      pythonCmd = cmd;
+      break;
+    }
+  }
+  if (!pythonCmd) return t.skip("Python 3 not installed");
+
+  const { bundle, loadEvidence } = await buildSyntheticPilot();
+  const ref = verifyBundle(bundle, { loadEvidence, allowSynthetic: true });
+  assert.equal(ref.verdict, "PASS");
+
+  // 1. Per-record JCS canonicalization and SHA-256 parity across worker.js and mcp-search-only-verify.mjs
+  let rollingFromSearchVerifier = searchVerifyMod.sha256Hex(`${workerMod.PROTOCOL}|${ref.pilot_id}`);
+  for (const record of ref.records_in_order) {
+    assert.equal(workerMod.canonicalize(record), searchVerifyMod.canonicalize(record));
+    const rhWorker = await workerMod.recordHash(record);
+    const rhVerify = searchVerifyMod.digestCanonicalJson(record);
+    assert.equal(rhWorker, rhVerify);
+    rollingFromSearchVerifier = searchVerifyMod.sha256Hex(`${rollingFromSearchVerifier}|${rhVerify}`);
+  }
+
+  // 2. Rolling ledger digest parity with worker.js and Python tools/pow/digest_reference.py
+  const workerDigest = await workerMod.ledgerDigest(ref.pilot_id, ref.records_in_order);
+  assert.equal(workerDigest, ref.ledger_digest);
+  assert.equal(rollingFromSearchVerifier, workerDigest);
+
+  const digestRefPath = fileURLToPath(new URL("../../tools/pow/digest_reference.py", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "pow-worker-py-parity-"));
+  try {
+    const bundlePath = join(dir, "bundle.json");
+    writeFileSync(bundlePath, JSON.stringify(bundle), "utf8");
+    const pyOut = execFileSync(pythonCmd, ["-I", "-B", digestRefPath, bundlePath], {
+      encoding: "utf8",
+      timeout: 15000,
+    }).trim();
+    const pyDigest = pyOut.split(" ")[0];
+    assert.match(pyDigest, /^[0-9a-f]{64}$/);
+    assert.equal(pyDigest, workerDigest);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

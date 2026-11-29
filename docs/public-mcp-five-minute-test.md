@@ -50,7 +50,7 @@ curl -i -sS -X POST https://meku.farm/api/public/mcp \
 ## What's next?
 
 - For an operator-issued key and an independently verified **read-only** test, see the [authenticated quickstart](quickstart.md) and [independent pilot guide](first-pilot.md).
-- For the official public server entry, see [`farm.meku/human-cloud` in the Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=meku).
+- For the official public server entry, see [`farm.meku/human-cloud` in the Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=farm.meku).
 - For a local **simulation** that never contacts the live service, try the [Human Cloud Protocol Challenge](human-cloud-protocol-challenge.md).
 - To report a real test or documentation issue, use [GitHub Issues](https://github.com/mekusimeku/meku-si/issues). Do not publish API keys, personal data, private responses, wallet secrets or raw logs containing credentials.
 

@@ -8449,3 +8449,227 @@ test("Wave 9 UI controls, new vm.Script(uiJs) syntax check, GET /contract regist
     );
   }
 });
+
+test("V-W9-MEKUSI MEDIUM-1: externalImages() catches tags/links after unclosed <img/<source/![/![alt]( prefixes while staying strictly O(N)", async () => {
+  const reproducers = [
+    ['![unclosed <img src="https://evil.example/tracker.png">', '<img src="https://evil.example/tracker.png">'],
+    ['<img unclosed ![ext](https://evil.example/a.png)', '![ext](https://evil.example/a.png)'],
+    ['![alt](unclosed <img src="https://evil.example/b.png">', '<img src="https://evil.example/b.png">'],
+    ['<source unclosed ![ext](https://evil.example/s.png)', '![ext](https://evil.example/s.png)'],
+  ];
+  for (const [body, expectedRef] of reproducers) {
+    assert.deepEqual(workerMod.externalImages(body), [expectedRef]);
+  }
+
+  // Strictly O(N) on 32 KiB adversarial unclosed bracket/tag inputs (< 15 ms)
+  const advClosedEnd = "![".repeat(16000) + "]";
+  const advImgEnd = "<img ".repeat(6400);
+  workerMod.externalImages(advClosedEnd.slice(0, 128));
+  const t0 = performance.now();
+  assert.deepEqual(workerMod.externalImages(advClosedEnd), []);
+  assert.deepEqual(workerMod.externalImages(advImgEnd), []);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 15, `expected externalImages 32 KiB worst-case < 15ms, took ${elapsedMs.toFixed(2)}ms`);
+
+  // HTTP end-to-end on W9-15: all reproducers fail closed 422 EXTERNAL_IMAGE_REJECTED with 0 outbound fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run for unclosed-prefix external image bypass");
+    },
+    async () => {
+      for (const [body] of reproducers) {
+        const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+          consentGranted: true,
+          comments: [{ author: "synthetic_human", body }],
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "EXTERNAL_IMAGE_REJECTED");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W9-MEKUSI LOW-1: W9-15 accepts caller PoW record comments with payment:'none' via HTTP and enforces 422 MULTIPLE_HUMANS_IN_ROSTER (0 fetches)", async () => {
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const { raw: sporeRaw } = await makeWave9MyceliumSporeFixture();
+  const openedRecord = {
+    pow: "meku.pow/1",
+    pilot_id: "POW-SYNTHETIC-CALLER-1",
+    seq: 0,
+    type: "pilot_opened",
+    role: "operator",
+    protocol: "https://github.com/mekusimeku/meku-si/blob/main/docs/proof-of-work/protocol.md",
+    mcp_endpoint: "https://meku.farm/api/public/mcp",
+    variant: "operator-relayed",
+    roster: { operator: "synthetic_operator", developer: "synthetic_developer" },
+    task: {
+      kind: "fresh-code-photo",
+      code_alphabet: "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+      code_length: 8,
+      objects: ["SPOON", "CUP", "PLATE", "BOWL", "SOCK", "TOWEL", "PEN", "SHOE"],
+      evidence_hours_after_reveal: 48,
+      cycle_hours: 168,
+    },
+    payment: "none",
+  };
+  const offer1 = {
+    pow: "meku.pow/1",
+    pilot_id: "POW-SYNTHETIC-CALLER-1",
+    seq: 5,
+    type: "task_offered",
+    role: "operator",
+    code: "23456789",
+    human: "synthetic_human",
+    payment: "none",
+  };
+  const offer2 = {
+    pow: "meku.pow/1",
+    pilot_id: "POW-SYNTHETIC-CALLER-1",
+    seq: 6,
+    type: "task_offered",
+    role: "operator",
+    code: "23456789",
+    human: "synthetic_other",
+    payment: "none",
+  };
+
+  // Positive HTTP: valid caller comments with payment:"none" pass and populate commentAudit.roster
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("meku-discovery") ? discoveryRaw : sporeRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const rOk = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        pilotId: "POW-SYNTHETIC-CALLER-1",
+        comments: [
+          { author: "synthetic_operator", body: `\`\`\`json\n${JSON.stringify(openedRecord)}\n\`\`\`` },
+          { author: "synthetic_operator", body: `\`\`\`json\n${JSON.stringify(offer1)}\n\`\`\`` },
+          {
+            author: "synthetic_human",
+            body: "![ok](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001)",
+          },
+        ],
+      });
+      assert.equal(rOk.status, 200);
+      const bOk = await rOk.json();
+      assert.equal(bOk.status, "VERIFIED_POW_IMAGE_METADATA_AUDIT");
+      assert.equal(bOk.commentAudit.roster.operator, "synthetic_operator");
+      assert.equal(bOk.commentAudit.roster.developer, "synthetic_developer");
+      assert.equal(bOk.commentAudit.roster.human, "synthetic_human");
+      assert.equal(bOk.commentAudit.roster.humansNamedCount, 1);
+    },
+  );
+
+  // Negative HTTP: two task_offered records naming distinct humans -> 422 MULTIPLE_HUMANS_IN_ROSTER (0 fetches)
+  let negFetches = 0;
+  await withMockFetch(
+    async () => {
+      negFetches += 1;
+      throw new Error("Upstream fetch must never run for MULTIPLE_HUMANS_IN_ROSTER or non-none payment");
+    },
+    async () => {
+      const rMulti = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        pilotId: "POW-SYNTHETIC-CALLER-1",
+        comments: [
+          { author: "synthetic_operator", body: `\`\`\`json\n${JSON.stringify(openedRecord)}\n\`\`\`` },
+          { author: "synthetic_operator", body: `\`\`\`json\n${JSON.stringify(offer1)}\n\`\`\`` },
+          { author: "synthetic_operator", body: `\`\`\`json\n${JSON.stringify(offer2)}\n\`\`\`` },
+        ],
+      });
+      assert.equal(rMulti.status, 422);
+      const bMulti = await rMulti.json();
+      assert.equal(bMulti.code, "MULTIPLE_HUMANS_IN_ROSTER");
+      assert.equal(bMulti.outboundFetchesPerformed, 0);
+
+      // Non-"none" payment in caller record comment still fails closed 400 FORBIDDEN_NONFINANCIAL_BOUNDARY
+      const rPaid = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        comments: [
+          {
+            author: "synthetic_operator",
+            body: `\`\`\`json\n${JSON.stringify({ ...offer1, payment: "50 USD" })}\n\`\`\``,
+          },
+        ],
+      });
+      assert.equal(rPaid.status, 400);
+      assert.equal((await rPaid.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+    },
+  );
+  assert.equal(negFetches, 0);
+});
+
+test("V-W9-MEKUSI LOW-2 & LOW-3: checkPublicAuthWording handles ZWSP/comma-clauses without false positives on real docs, and worker.js has zero dead redirect:error paths", async () => {
+  // Obfuscated & comma-joined stale claims fail closed 422 STALE_MCP_AUTH_WORDING_DETECTED (0 fetches)
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on stale auth wording");
+    },
+    async () => {
+      for (const staleInput of [
+        "A k\u200bey is required on every JSON-RPC POST.",
+        "A k\u2800ey is required on every JSON-RPC POST.",
+        "tools/list works without a key, initialize requires an API key.",
+        "initialize works without a key, tools/call is keyless.",
+      ]) {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+          consentGranted: true,
+          wordingText: staleInput,
+        });
+        assert.equal(r.status, 422, `Expected 422 for "${staleInput}"`);
+        const b = await r.json();
+        assert.equal(b.code, "STALE_MCP_AUTH_WORDING_DETECTED");
+        assert.equal(b.authWordingClean, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // Real repo docs (docs/security-and-consent.md:13 & demos/pow-001-pilot-worker/README.md:31) produce ZERO false positives
+  const secDoc = readFileSync(new URL("../../docs/security-and-consent.md", import.meta.url), "utf8");
+  const pilotReadme = readFileSync(new URL("./README.md", import.meta.url), "utf8");
+  assert.equal(workerMod.checkPublicAuthWording(secDoc).clean, true);
+  assert.equal(workerMod.checkPublicAuthWording(pilotReadme).clean, true);
+
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const { raw: neuraRaw } = await makeWave9NeuraCalibrationFixture();
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("meku-discovery") ? discoveryRaw : neuraRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const rSecLine = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+        consentGranted: true,
+        wordingText:
+          "Every `tools/call` and every other method except `initialize`, `notifications/initialized` and `tools/list` requires the key.",
+      });
+      assert.equal(rSecLine.status, 200);
+      assert.equal((await rSecLine.json()).authWordingClean, true);
+
+      const rNegCheckLine = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+        consentGranted: true,
+        wordingText:
+          "Probes using keyless `initialize` + `tools/list` plus a keyless `tools/call` fail-closed negative check (`401` or JSON-RPC `-32001`).",
+      });
+      assert.equal(rNegCheckLine.status, 200);
+      assert.equal((await rNegCheckLine.json()).authWordingClean, true);
+    },
+  );
+
+  // LOW-3: zero dead redirectMode === "error" branch or stale redirect:error comment in worker.js
+  assert.doesNotMatch(workerSource, /redirectMode\s*===\s*["']error["']/);
+  assert.doesNotMatch(workerSource, /redirect\s*:\s*error\b/);
+});

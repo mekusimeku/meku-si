@@ -3100,7 +3100,11 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
         PAYMENT_REQUIRED_TYPES.has(parsedComment.record.type) &&
         parsedComment.record.payment === "none"
       ) {
-        const recTreeErr = inspectObjectTree(parsedComment.record, { allowRecordPayment: true });
+        const recTreeErr = inspectObjectTree(
+          parsedComment.record,
+          { allowRecordPayment: true },
+          "$.records[0]",
+        );
         if (recTreeErr) return recTreeErr;
         const strippedNone = node.replace(/"payment"[ \t]*:[ \t]*"none"/g, "");
         if (containsRuleZeroValue(strippedNone)) {
@@ -5897,17 +5901,6 @@ async function fetchPinnedJsonWithSharedDeadline({
     } catch (err) {
       if (signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
         return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream timed out" };
-      }
-      if (
-        redirectMode === "error" &&
-        (/redirect/i.test(String(err?.message ?? "")) || /redirect/i.test(String(err?.cause?.message ?? "")))
-      ) {
-        return {
-          ok: false,
-          status: 502,
-          code: "UPSTREAM_REDIRECT_REFUSED",
-          error: "Pinned upstream redirect refused fail-closed",
-        };
       }
       return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned upstream fetch failed" };
     }
@@ -9406,7 +9399,7 @@ async function handleEdgeMarsDecisionMatrixSafetyAudit(request) {
 // ---------------------------------------------------------------------------
 // Wave 8 Edges (W8-13 & W8-14):
 //   - W8-13: MCP_PUBLIC_READONLY_SMOKE + A2UI_HEALTHZ -> POW_001_PILOT
-//            (pinned seek-capabilities 32 KiB redirect:error + zero-cost A2UI_SERVICE /healthz,
+//            (pinned seek-capabilities 32 KiB redirect:"manual" fail-closed + zero-cost A2UI_SERVICE /healthz,
 //             strict read-only tool allowlist, reject_float, is_seq, allowed_next)
 //   - W8-14: MARS_CORE_SCHEDULE + MARS_POW_EVIDENCE -> POW_001_PILOT
 //            (parallel live fetch of core-schedule-packet.json & pow-evidence-packet.json < 32 KiB,
@@ -11536,6 +11529,29 @@ export function externalImages(body) {
   const text = String(body ?? "");
   const lower = text.replace(/[A-Z]/g, (c) => c.toLowerCase());
   const refs = [];
+  // Monotonic cached lookahead indices guarantee <= 3N total character scans (strict O(N))
+  // while never stopping early when an unclosed tag or bracket precedes a real image ref.
+  let nextGt = -2;
+  let nextRb = -2;
+  let nextRp = -2;
+  const findNextGt = (from) => {
+    if (nextGt === -1) return -1;
+    if (nextGt >= from) return nextGt;
+    nextGt = text.indexOf(">", from);
+    return nextGt;
+  };
+  const findNextRb = (from) => {
+    if (nextRb === -1) return -1;
+    if (nextRb >= from) return nextRb;
+    nextRb = text.indexOf("]", from);
+    return nextRb;
+  };
+  const findNextRp = (from) => {
+    if (nextRp === -1) return -1;
+    if (nextRp >= from) return nextRp;
+    nextRp = text.indexOf(")", from);
+    return nextRp;
+  };
   let i = 0;
   while (i < text.length) {
     if (text[i] === "<") {
@@ -11548,28 +11564,36 @@ export function externalImages(body) {
         i + 7 < lower.length &&
         !/[a-z0-9_]/.test(lower[i + 7]);
       if (isImg || isSource) {
-        const gt = text.indexOf(">", i + 4);
+        const tagLen = isImg ? 4 : 7;
+        const gt = findNextGt(i + tagLen);
         if (gt !== -1) {
           refs.push(text.slice(i, gt + 1));
           i = gt + 1;
           continue;
         }
-        break;
+        i += tagLen;
+        continue;
       }
       i += 1;
       continue;
     }
     if (text[i] === "!" && i + 1 < text.length && text[i + 1] === "[") {
-      const rb = text.indexOf("]", i + 2);
-      if (rb === -1) break;
+      const rb = findNextRb(i + 2);
+      if (rb === -1) {
+        i += 2;
+        continue;
+      }
       if (rb + 1 < text.length && text[rb + 1] === "(") {
-        const rp = text.indexOf(")", rb + 2);
-        if (rp === -1) break;
+        const rp = findNextRp(rb + 2);
+        if (rp === -1) {
+          i += 2;
+          continue;
+        }
         refs.push(text.slice(i, rp + 1));
         i = rp + 1;
         continue;
       }
-      i = rb + 1;
+      i += 2;
       continue;
     }
     i += 1;
@@ -11702,34 +11726,45 @@ export function rosterFromComments(comments, { expectOperator = "mekusimeku" } =
 
 // Harvested tools/check-public-auth-wording.mjs (strictly O(N) sentence/clause scanner)
 
-const STALE_MCP_AUTH_RULES = Object.freeze([
+const STALE_MCP_AUTH_SENTENCE_RULES = Object.freeze([
   Object.freeze({
     id: "STALE_EVERY_JSONRPC_POST_KEY",
-    test: (clause) => /key is required on every JSON-RPC POST/i.test(clause),
+    test: (sentence) => /key is required on every JSON-RPC POST/i.test(sentence),
   }),
   Object.freeze({
     id: "STALE_BEARER_EVERY_POST",
-    test: (clause) => /requires the bearer key on every POST/i.test(clause),
+    test: (sentence) => /requires the bearer key on every POST/i.test(sentence),
   }),
   Object.freeze({
     id: "STALE_EVERY_POST_REQUIRES_KEY",
-    test: (clause) => /^Every POST requires the key/i.test(clause.trim()),
+    test: (sentence) => /^Every POST requires the key/i.test(sentence.trim()),
   }),
   Object.freeze({
     id: "STALE_EVERY_POST_INCLUDING_DISCOVERY",
-    test: (clause) => /Every JSON-RPC POST, including discovery/i.test(clause),
+    test: (sentence) => /Every JSON-RPC POST, including discovery/i.test(sentence),
   }),
   Object.freeze({
     id: "STALE_REQUIRES_KEY_EVERY_POST",
-    test: (clause) =>
-      /\brequires?\s+(?:(?:a|an|the)\s+)?(?:(?:bearer|API|Agent API)\s+)?key on every (?:JSON-RPC )?POST/i.test(clause),
+    test: (sentence) =>
+      /\brequires?\s+(?:(?:a|an|the)\s+)?(?:(?:bearer|API|Agent API)\s+)?key on every (?:JSON-RPC )?POST/i.test(sentence),
   }),
   Object.freeze({
     id: "STALE_KEY_REQUIRED_INCLUDING_INIT",
-    test: (clause) =>
-      (/\bkey (?:is )?required\b/i.test(clause) || /\bkey on every\b/i.test(clause)) &&
-      /\bincluding initiali[sz]ation\b/i.test(clause),
+    test: (sentence) =>
+      (/\bkey (?:is )?required\b/i.test(sentence) || /\bkey on every\b/i.test(sentence)) &&
+      /\bincluding initiali[sz]ation\b/i.test(sentence),
   }),
+]);
+
+// Strip explicit discovery exemption lists like "except `initialize`, `notifications/initialized` and `tools/list`"
+// before comma-clause inspection so valid docs explaining the exemption do not false-positive.
+const EXCEPT_DISCOVERY_PHRASE_RE =
+  /\bexcept\s+`?(?:initialize|notifications\/initialized|tools\/list)`?(?:\s*(?:,|and|or)\s*`?(?:initialize|notifications\/initialized|tools\/list)`?){0,3}/gi;
+
+const NEGATIVE_CHECK_GUARD_RE =
+  /\b(?:fail[- ]closed|negative\s+(?:check|test|control)|reject(?:s|ed|ing)?|refus(?:e|es|ed|ing)|block(?:s|ed|ing)?|den(?:y|ies|ied)|guard|401|-32001)\b/i;
+
+const STALE_MCP_AUTH_CLAUSE_RULES = Object.freeze([
   Object.freeze({
     id: "MISLEADING_DISCOVERY_REQUIRES_KEY",
     test: (clause) =>
@@ -11742,6 +11777,7 @@ const STALE_MCP_AUTH_RULES = Object.freeze([
     id: "MISLEADING_TOOLS_CALL_KEYLESS",
     test: (clause) =>
       /\btools\/call\b/i.test(clause) &&
+      !NEGATIVE_CHECK_GUARD_RE.test(clause) &&
       (/\b(?:keyless|anonymous|no\s+(?:API\s+|bearer\s+)?key(?:\s+is)?\s+(?:required|needed))\b/i.test(clause) ||
         /\bwithout\s+(?:(?:a|an|the)\s+)?(?:(?:operator-issued|bearer|API|Agent API)\s+)?(?:API\s+)?key\b/i.test(clause)),
   }),
@@ -11774,24 +11810,41 @@ export function checkPublicAuthWording(text, { requireCanonicalRules = false } =
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   const problems = [];
   for (let i = 0; i < lines.length; i += 1) {
-    const checkedLine = stripHistorySentencesLinear(lines[i]);
-    const clauses = checkedLine.split(/[.;]+/);
-    for (let c = 0; c < clauses.length; c += 1) {
-      const clause = clauses[c];
-      if (!clause || !clause.trim()) continue;
-      for (let r = 0; r < STALE_MCP_AUTH_RULES.length; r += 1) {
-        if (STALE_MCP_AUTH_RULES[r].test(clause)) {
-          problems.push({ line: i + 1, rule: STALE_MCP_AUTH_RULES[r].id });
+    const normalizedLine = canonicalizeForPolicy(lines[i]);
+    const checkedLine = stripHistorySentencesLinear(normalizedLine);
+    const sentences = checkedLine.split(/[.;]+/);
+    for (let s = 0; s < sentences.length; s += 1) {
+      const sentence = sentences[s];
+      if (!sentence || !sentence.trim()) continue;
+      let matchedSentenceRule = false;
+      for (let r = 0; r < STALE_MCP_AUTH_SENTENCE_RULES.length; r += 1) {
+        if (STALE_MCP_AUTH_SENTENCE_RULES[r].test(sentence)) {
+          problems.push({ line: i + 1, rule: STALE_MCP_AUTH_SENTENCE_RULES[r].id });
+          matchedSentenceRule = true;
           break;
+        }
+      }
+      if (matchedSentenceRule) continue;
+      const withoutExcept = sentence.replace(EXCEPT_DISCOVERY_PHRASE_RE, "");
+      const subClauses = withoutExcept.split(",");
+      for (let c = 0; c < subClauses.length; c += 1) {
+        const clause = subClauses[c];
+        if (!clause || !clause.trim()) continue;
+        for (let r = 0; r < STALE_MCP_AUTH_CLAUSE_RULES.length; r += 1) {
+          if (STALE_MCP_AUTH_CLAUSE_RULES[r].test(clause)) {
+            problems.push({ line: i + 1, rule: STALE_MCP_AUTH_CLAUSE_RULES[r].id });
+            break;
+          }
         }
       }
     }
   }
   if (requireCanonicalRules) {
-    if (!/`tools\/list` requests work without an API key/.test(raw)) {
+    const normalizedRaw = canonicalizeForPolicy(raw);
+    if (!/`tools\/list` requests work without an API key/.test(normalizedRaw)) {
       problems.push({ line: 0, rule: "MISSING_KEYLESS_DISCOVERY_RULE" });
     }
-    if (!/Every `tools\/call` requires/.test(raw)) {
+    if (!/Every `tools\/call` requires/.test(normalizedRaw)) {
       problems.push({ line: 0, rule: "MISSING_TOOLS_CALL_KEY_RULE" });
     }
   }
@@ -12616,9 +12669,20 @@ async function handleEdgePowImageMetadataAndSyntheticAudit(request, env) {
   const { input, baseMeta } = gate;
 
   // Deep zero-PII / zero-GPS / zero-secret check on non-base64 fields (zero raw echo).
+  // Strip ONLY verified GitHub attachment URLs (UUIDs can otherwise match phone-digit patterns)
+  // before scanning comment bodies so real phone/email/address/GPS/secret leaks still fail closed.
   const piiScanInput = {};
   for (const k of Object.getOwnPropertyNames(input)) {
-    if (k !== "imageBase64") piiScanInput[k] = input[k];
+    if (k === "imageBase64") continue;
+    if (k === "comments" && Array.isArray(input.comments)) {
+      piiScanInput.comments = input.comments.map((c) =>
+        isPlainJsonObject(c) && typeof c.body === "string"
+          ? { ...c, body: c.body.replace(ATTACHMENT_URL_GLOBAL_RE, "") }
+          : c,
+      );
+    } else {
+      piiScanInput[k] = input[k];
+    }
   }
   const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
   if (requestPiiHit) {

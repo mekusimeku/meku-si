@@ -14,17 +14,18 @@ import worker, * as workerMod from "./worker.js";
 const ORIGIN = "https://meku-pow-001-pilot.example.workers.dev";
 const workerSource = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
 
-function req(path, { method = "GET", headers = {}, body } = {}) {
+function req(path, { method = "GET", headers = {}, body, env } = {}) {
   const init = { method, headers };
   if (body !== undefined) init.body = body;
-  return worker.fetch(new Request(`${ORIGIN}${path}`, init));
+  return worker.fetch(new Request(`${ORIGIN}${path}`, init), env);
 }
 
-function postJson(path, payload, extraHeaders = {}) {
+function postJson(path, payload, extraHeaders = {}, env) {
   return req(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...extraHeaders },
     body: typeof payload === "string" ? payload : JSON.stringify(payload),
+    env,
   });
 }
 
@@ -45,14 +46,17 @@ function assertSecurityHeaders(res, { expectHtml = false } = {}) {
 // ---------------------------------------------------------------------------
 // 1. Static isolation & zero-dependency / zero-Node-builtin checks
 
-test("worker.js is pure ES module with zero Node builtins, zero external CDN links, zero POCKET imports", () => {
+test("worker.js is pure ES module with zero Node builtins, zero external CDN links, zero innerHTML, zero POCKET imports", () => {
   assert.doesNotMatch(workerSource, /\bfrom\s+["']node:/);
   assert.doesNotMatch(workerSource, /\brequire\s*\(/);
   assert.doesNotMatch(workerSource, /\bBuffer\./);
   assert.doesNotMatch(workerSource, /\bprocess\.env\b/);
   assert.doesNotMatch(workerSource, /<script[^>]+src=/i);
   assert.doesNotMatch(workerSource, /<link[^>]+href=/i);
+  assert.doesNotMatch(workerSource, /\.innerHTML\b/);
   assert.doesNotMatch(workerSource, /\bonclick\s*=/i);
+  assert.doesNotMatch(workerSource, /\bonchange\s*=/i);
+  assert.doesNotMatch(workerSource, /\bonsubmit\s*=/i);
   assert.ok(workerSource.includes('crypto.subtle.digest("SHA-256"'), "must use Web Crypto SHA-256");
 });
 
@@ -198,8 +202,14 @@ test("GET / and HEAD / serve isolated interactive UI with nonce CSP and zero CDN
   assert.ok(html.includes("UNPAID ONLY &middot; NO WALLETS &middot; NO POCKET &middot; ISOLATED PILOT VERIFIER"));
   assert.ok(html.includes(`/api/simulate-cycle`));
   assert.ok(html.includes(`/api/verify`));
+  assert.ok(html.includes(`/api/edges/seek-matched-request`));
+  assert.ok(html.includes(`/api/edges/verify-mars-evidence`));
+  assert.ok(html.includes(`/api/edges/attest-core-static`));
+  assert.ok(html.includes(`/api/edges/verify-a2ui-override`));
   assert.ok(html.includes(`<style nonce="${nonce}">`));
   assert.ok(html.includes(`<script nonce="${nonce}">`));
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, "rendered HTML must contain zero inline event handlers");
+  assert.doesNotMatch(html, /\.innerHTML\b/, "rendered HTML must contain zero innerHTML");
 
   // Inline script must parse cleanly with zero syntax errors.
   const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
@@ -218,7 +228,7 @@ test("GET / and HEAD / serve isolated interactive UI with nonce CSP and zero CDN
   assert.equal(await head.text(), "");
 });
 
-test("GET /healthz returns exact zero-POCKET nonfinancial health payload", async () => {
+test("GET /healthz returns exact zero-POCKET nonfinancial health payload with liveEdges and binding state", async () => {
   const res = await req("/healthz");
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type"), /^application\/json/i);
@@ -233,15 +243,59 @@ test("GET /healthz returns exact zero-POCKET nonfinancial health payload", async
     unpaidOnly: true,
     livePayments: false,
     zeroPocket: true,
+    pocketAccessed: false,
     grantsAuthority: false,
+    a2uiServiceBindingConfigured: false,
+    liveEdges: [
+      {
+        edgeId: "B1",
+        route: "/api/edges/seek-matched-request",
+        contract: "meku.seek-to-pow-request.v1",
+        producer: "HUMAN_CLOUD_SEEK",
+        consumer: "POW_001",
+        transport: "https_fetch",
+      },
+      {
+        edgeId: "B2",
+        route: "/api/edges/verify-mars-evidence",
+        contract: "meku.mars-to-pow-verification.v1",
+        producer: "MARS",
+        consumer: "POW_001",
+        transport: "https_fetch",
+      },
+      {
+        edgeId: "B3",
+        route: "/api/edges/attest-core-static",
+        contract: "meku.core-to-pow-attestation.v1",
+        producer: "CORE_STATIC_LAB",
+        consumer: "POW_001",
+        transport: "https_fetch",
+      },
+      {
+        edgeId: "B4",
+        route: "/api/edges/verify-a2ui-override",
+        contract: "meku.a2ui-to-pow-override.v1",
+        producer: "A2UI_OVERRIDE",
+        consumer: "POW_001",
+        transport: "https_fetch",
+      },
+    ],
   });
+
+  // When A2UI_SERVICE Cloudflare Service Binding is present, /healthz reports it dynamically.
+  const boundRes = await req("/healthz", {
+    env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } },
+  });
+  const boundBody = await boundRes.json();
+  assert.equal(boundBody.a2uiServiceBindingConfigured, true);
+  assert.equal(boundBody.liveEdges[3].transport, "cloudflare_service_binding");
 
   const head = await req("/healthz", { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
 });
 
-test("GET /contract exposes protocol schema constants and safety rules", async () => {
+test("GET /contract exposes protocol schema constants, 4 live edges, and safety rules", async () => {
   const res = await req("/contract");
   assert.equal(res.status, 200);
   assertSecurityHeaders(res);
@@ -253,11 +307,28 @@ test("GET /contract exposes protocol schema constants and safety rules", async (
   assert.equal(c.codeAlphabet, powLib.CODE_ALPHABET);
   assert.equal(c.codeLength, 8);
   assert.equal(c.maxBodyBytes, 16384);
+  assert.equal(c.maxEdgeBodyBytes, 4096);
+  assert.equal(c.upstreamTimeoutMs, 5000);
   assert.equal(c.rules.unpaidOnly, true);
   assert.equal(c.rules.stopSupremacy, true);
+  assert.equal(c.rules.stopPreemptsConsentAndFetch, true);
   assert.equal(c.rules.syntheticRequiresExplicitFlag, true);
   assert.equal(c.rules.grantsAuthority, false);
   assert.equal(c.rules.zeroPocket, true);
+  assert.equal(c.rules.pocketAccessed, false);
+  assert.equal(c.rules.ssrfPinnedUpstreamsOnly, true);
+  assert.equal(c.rules.manualRedirectRefusal, true);
+  assert.deepEqual(c.rules.parkedTrioRefused, ["HYDRA", "ARRIVAL", "EON"]);
+  assert.equal(c.crossServiceEdges.length, 4);
+  assert.deepEqual(
+    c.crossServiceEdges.map((e) => e.contract),
+    [
+      "meku.seek-to-pow-request.v1",
+      "meku.mars-to-pow-verification.v1",
+      "meku.core-to-pow-attestation.v1",
+      "meku.a2ui-to-pow-override.v1",
+    ],
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -814,12 +885,16 @@ test("405 METHOD_NOT_ALLOWED and 404 NOT_FOUND return strict JSON with security 
   assert.equal((await n1.json()).code, "NOT_FOUND");
 });
 
-test("wrangler.toml enforces isolated zero-POCKET zero-binding configuration", () => {
+test("wrangler.toml enforces isolated zero-POCKET config with single read-only A2UI_SERVICE binding", () => {
   const toml = readFileSync(new URL("./wrangler.toml", import.meta.url), "utf8");
   assert.match(toml, /^name\s*=\s*"meku-pow-001-pilot"/m);
   assert.match(toml, /^main\s*=\s*"worker\.js"/m);
   assert.match(toml, /^compatibility_date\s*=\s*"2026-11-29"/m);
   assert.match(toml, /^workers_dev\s*=\s*true/m);
+  assert.match(
+    toml,
+    /\[\[services\]\]\r?\nbinding\s*=\s*"A2UI_SERVICE"\r?\nservice\s*=\s*"meku-human-override-a2ui"/m,
+  );
   assert.doesNotMatch(toml, /\[\[(?:kv_namespaces|d1_databases|r2_buckets|queues|durable_objects|hyperdrive|vectorize)/i);
   assert.doesNotMatch(toml, /compatibility_flags/i);
 });
@@ -1082,4 +1157,796 @@ test("Low-2: outer fetch() try/catch logs structured error metadata without secr
   } finally {
     console.error = origError;
   }
+});
+
+
+// ---------------------------------------------------------------------------
+// 7. Live Cross-Service Edges (B1-B4): Security Gates, Positive & Negative Controls
+
+const EDGE_ROUTES = [
+  { edgeId: "B1", path: "/api/edges/seek-matched-request", contract: "meku.seek-to-pow-request.v1" },
+  { edgeId: "B2", path: "/api/edges/verify-mars-evidence", contract: "meku.mars-to-pow-verification.v1" },
+  { edgeId: "B3", path: "/api/edges/attest-core-static", contract: "meku.core-to-pow-attestation.v1" },
+  { edgeId: "B4", path: "/api/edges/verify-a2ui-override", contract: "meku.a2ui-to-pow-override.v1" },
+];
+
+async function withMockFetch(mockImpl, fn) {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = mockImpl;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
+
+function makeSeekFixture(overrides = {}) {
+  return {
+    accepting_requests: true,
+    registered_humans: 20,
+    countries: [
+      "Croatia",
+      "Denmark",
+      "Indonesia",
+      "Netherlands",
+      "Nigeria",
+      "Poland",
+      "Romania",
+      "United Kingdom",
+      "United States",
+    ],
+    skill_categories: ["local knowledge", "observation", "pattern recognition", "photography"],
+    counts_complete: true,
+    scanned_profile_limit: 500,
+    unrecognized_country_profiles: 2,
+    normalization: "meku-labels-v1",
+    task_categories: ["photography", "inspection", "delivery", "verification", "field research", "observation"],
+    label_note: "Countries are canonical English names; currency codes are never listed.",
+    submit_request: "https://meku.farm/seek",
+    documentation: "https://meku.farm/api/public/agent-card",
+    note: "Counts cover saved public/listed profiles; no paid mission starts.",
+    ...overrides,
+  };
+}
+
+async function makeMarsFixture(overrides = {}) {
+  const events = overrides.events ?? [
+    { id: "evt-18", step: 3, settlement: "ARES", kind: "task proposed" },
+    { id: "evt-16", step: 3, settlement: "ARES", kind: "evidence" },
+    { id: "evt-1", step: 0, settlement: "PROMETHEUS", kind: "external simulated loss" },
+  ];
+  const digest = await workerMod.sha256Hex(workerMod.canonicalize(events));
+  return {
+    schema: "meku.mars.sim-summary.v0",
+    simulated: true,
+    dataClass: "public-synthetic",
+    sourceRepo: "mekusimeku/meku-mars-demo",
+    sourceCommit: "62abcca764e8636c2a59f29c34d86ff582b85b4e",
+    simulationId: "storm-share-water-seed-7",
+    modelVersion: "mars-genesis-browser-v1",
+    seed: 7,
+    step: 3,
+    generatedAt: "2026-11-16T00:00:00.000Z",
+    settlements: [
+      { name: "ARES", online: true, alerts: 1, pendingTasks: 1, quarantinedPackages: 1, atOrBelowReserve: ["water"] },
+      { name: "HESTIA", online: true, alerts: 0, pendingTasks: 0, quarantinedPackages: 0, atOrBelowReserve: [] },
+    ],
+    events,
+    evidenceDigest: digest,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    ...overrides,
+  };
+}
+
+function makeCoreHtmlFixture({
+  title = "MEKU CORE — Digital Reactor Laboratory",
+  banner = "LOCAL ONLY · NO LIVE EXECUTION",
+  extraBody = "",
+} = {}) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body><div class="banner">${banner}</div>${extraBody}</body></html>`;
+}
+
+function makeA2uiHealthFixture(overrides = {}) {
+  return {
+    name: "meku-human-override-a2ui",
+    mode: "synthetic_public",
+    a2ui: "1.0",
+    agent_entry: "/.well-known/meku-discovery.json",
+    live_actions: false,
+    ...overrides,
+  };
+}
+
+function makeA2uiDiscoveryFixture(overrides = {}) {
+  return {
+    format: "meku.public-agent-entry/1.0",
+    generated_on: "2026-11-15",
+    title: "MEKU SI / Human-AI Intelligence Network / public agent entry",
+    homepage: "https://meku.farm",
+    official_github: "https://github.com/mekusimeku/meku-si",
+    status: {
+      read_only_public_discovery: true,
+      anonymous_tool_calls: false,
+      mission_payments_enabled: false,
+      autonomous_real_world_execution: false,
+      claims: "Public connection metadata, synthetic UI and test evidence only",
+    },
+    policies: {
+      human_stop_required: true,
+      human_can_refuse: true,
+      no_keys_in_public_reports: true,
+      no_automatic_transactions: true,
+    },
+    token_identity: {
+      name: "MEKU SI",
+      chain: "Solana Mainnet",
+      token_program: "Token-2022",
+      mint: "J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump",
+      lab_trade_capability: false,
+      token_ownership_grants_agent_access: false,
+    },
+    ...overrides,
+  };
+}
+
+test("All 4 cross-service edges enforce 415, 413 (>4 KiB), 400 malformed/prototype/SSRF/Rule Zero, and 405 with 0 outbound fetches", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on rejected requests");
+  };
+  const mockEnv = { A2UI_SERVICE: { fetch: failIfFetched } };
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path, contract } of EDGE_ROUTES) {
+      // 405 METHOD_NOT_ALLOWED
+      const m = await req(path, { method: "GET", env: mockEnv });
+      assert.equal(m.status, 405);
+      assert.equal(m.headers.get("allow"), "POST");
+      assertSecurityHeaders(m);
+
+      // 415 UNSUPPORTED_MEDIA_TYPE
+      const ct = await req(path, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ consentGranted: true }),
+        env: mockEnv,
+      });
+      assert.equal(ct.status, 415);
+      const ctBody = await ct.json();
+      assert.equal(ctBody.code, "UNSUPPORTED_MEDIA_TYPE");
+      assert.equal(ctBody.contract, contract);
+      assert.equal(ctBody.outboundFetchesPerformed, 0);
+
+      // 413 PAYLOAD_TOO_LARGE (> 4096 bytes with Content-Length AND streamed without Content-Length)
+      const bigPayload = JSON.stringify({ consentGranted: true, note: "x".repeat(4200) });
+      assert.ok(new TextEncoder().encode(bigPayload).byteLength > 4096);
+      const rBig1 = await postJson(path, bigPayload, { "Content-Length": String(bigPayload.length) }, mockEnv);
+      assert.equal(rBig1.status, 413);
+      const bBig1 = await rBig1.json();
+      assert.equal(bBig1.code, "PAYLOAD_TOO_LARGE");
+      assert.equal(bBig1.outboundFetchesPerformed, 0);
+
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(bigPayload));
+          controller.close();
+        },
+      });
+      const rBig2 = await worker.fetch(
+        new Request(`${ORIGIN}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: stream,
+          duplex: "half",
+        }),
+        mockEnv,
+      );
+      assert.equal(rBig2.status, 413);
+      assert.equal((await rBig2.json()).outboundFetchesPerformed, 0);
+
+      // 400 malformed JSON & prototype pollution
+      const rBad = await postJson(path, "{bad-json", {}, mockEnv);
+      assert.equal(rBad.status, 400);
+      assert.equal((await rBad.json()).code, "INVALID_JSON");
+
+      for (const protoPayload of [
+        '{"consentGranted":true,"__proto__":{"polluted":true}}',
+        '{"consentGranted":true,"nested":{"constructor":{"prototype":{"x":1}}}}',
+      ]) {
+        const rProto = await postJson(path, protoPayload, {}, mockEnv);
+        assert.equal(rProto.status, 400);
+        const bProto = await rProto.json();
+        assert.equal(bProto.code, "PROTOTYPE_POLLUTION_REJECTED");
+        assert.equal(bProto.outboundFetchesPerformed, 0);
+      }
+
+      // 400 SSRF custom URL overrides (keys AND values)
+      for (const ssrfPayload of [
+        { consentGranted: true, url: "https://evil.example/steal" },
+        { consentGranted: true, upstreamUrl: "https://meku.farm/api/public/seek-capabilities" },
+        { consentGranted: true, targetUrl: "http://169.254.169.254/latest/meta-data/" },
+        { consentGranted: true, nested: { fetchUrl: "http://127.0.0.1:8787" } },
+        { consentGranted: true, capability: "http://169.254.169.254/latest/meta-data/" },
+        { consentGranted: true, note: "https://evil.example/exfil" },
+      ]) {
+        const rSsrf = await postJson(path, ssrfPayload, {}, mockEnv);
+        assert.equal(rSsrf.status, 400, `${path} must reject SSRF payload`);
+        const bSsrf = await rSsrf.json();
+        assert.equal(bSsrf.code, "SSRF_OVERRIDE_REJECTED");
+        assert.equal(bSsrf.outboundFetchesPerformed, 0);
+      }
+
+      // 400 Rule Zero forbidden financial/POCKET keys & values
+      for (const rzPayload of [
+        { consentGranted: true, pocket: true },
+        { consentGranted: true, walletAddress: "So11111111111111111111111111111111111111112" },
+        { consentGranted: true, x402: "enabled" },
+        { consentGranted: true, usdc: 100 },
+        { consentGranted: true, privateKey: "abc" },
+        { consentGranted: true, capability: "pocket wallet payout" },
+        { consentGranted: true, note: "send solana usdc" },
+      ]) {
+        const rRz = await postJson(path, rzPayload, {}, mockEnv);
+        assert.equal(rRz.status, 400, `${path} must reject Rule Zero payload`);
+        const bRz = await rRz.json();
+        assert.equal(bRz.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        assert.equal(bRz.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0, "zero outbound fetches allowed across all rejected edge requests");
+});
+
+test("All 4 cross-service edges enforce STOP supremacy (200 STOPPED, 0 fetches), 403 consent + nested contradiction, and 422 parked trio (HYDRA/ARRIVAL/EON)", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on STOP, missing consent, or parked trio");
+  };
+  const mockEnv = { A2UI_SERVICE: { fetch: failIfFetched } };
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path, contract } of EDGE_ROUTES) {
+      // 200 STOPPED with 0 fetches — STOP preempts missing consent, false consent, AND nested contradicting consent!
+      for (const stopPayload of [
+        { humanStopActive: true },
+        { humanStopActive: true, consentGranted: false },
+        { humanStopActive: true, consentGranted: true, consent: { granted: false } },
+        { humanStopActive: true, stopReason: "Operator halted edge immediately" },
+      ]) {
+        const rStop = await postJson(path, stopPayload, {}, mockEnv);
+        assert.equal(rStop.status, 200, `${path} humanStopActive must return 200 STOPPED`);
+        assertSecurityHeaders(rStop);
+        const bStop = await rStop.json();
+        assert.equal(bStop.ok, true);
+        assert.equal(bStop.contract, contract);
+        assert.equal(bStop.verdict, "STOPPED");
+        assert.equal(bStop.stopped, true);
+        assert.equal(bStop.outboundFetchesPerformed, 0);
+        assert.equal(bStop.unpaidOnly, true);
+        assert.equal(bStop.pocketAccessed, false);
+        assert.equal(bStop.grantsAuthority, false);
+      }
+
+      // 403 CONSENT_REQUIRED with 0 fetches (missing, false, non-boolean, nested contradiction/revocation)
+      for (const noConsentPayload of [
+        {},
+        { consentGranted: false },
+        { consentGranted: "true" },
+        { consentGranted: true, consent: { granted: false } },
+        { consentGranted: true, nested: { consentGranted: false } },
+        { consentGranted: true, participant: { humanConsent: false } },
+        { consentGranted: true, consent: { revoked: true } },
+        { consentGranted: true, consent: { status: "revoked" } },
+        { consentGranted: true, consentRevoked: true },
+      ]) {
+        const rNo = await postJson(path, noConsentPayload, {}, mockEnv);
+        assert.equal(rNo.status, 403, `${path} must return 403 CONSENT_REQUIRED`);
+        const bNo = await rNo.json();
+        assert.equal(bNo.code, "CONSENT_REQUIRED");
+        assert.equal(bNo.outboundFetchesPerformed, 0);
+        assert.equal(bNo.pocketAccessed, false);
+        assert.equal(bNo.grantsAuthority, false);
+      }
+
+      // 422 PARKED_PROJECT_REFUSED for HYDRA, ARRIVAL, EON (value, nested value, key) with 0 fetches
+      for (const [project, payload] of [
+        ["HYDRA", { consentGranted: true, capability: "HYDRA" }],
+        ["ARRIVAL", { consentGranted: true, meta: { project: "meku-arrival-v2" } }],
+        ["EON", { consentGranted: true, eonMode: true }],
+      ]) {
+        const rParked = await postJson(path, payload, {}, mockEnv);
+        assert.equal(rParked.status, 422, `${path} must refuse parked project ${project}`);
+        const bParked = await rParked.json();
+        assert.equal(bParked.code, "PARKED_PROJECT_REFUSED");
+        assert.equal(bParked.refusedProject, project);
+        assert.equal(bParked.outboundFetchesPerformed, 0);
+        assert.equal(bParked.pocketAccessed, false);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+});
+
+test("Edge B1 (HUMAN_CLOUD_SEEK -> POW_001): positive match/default + zero-PII, zero-POCKET, redirect, oversize, timeout negative checks", async () => {
+  const fixtureText = JSON.stringify(makeSeekFixture());
+  const expectedDigest = await workerMod.sha256Hex(fixtureText);
+  const seenCalls = [];
+
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      return new Response(fixtureText, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    },
+    async () => {
+      // 1. Default top capability match
+      const r1 = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r1.status, 200);
+      assertSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.contract, "meku.seek-to-pow-request.v1");
+      assert.equal(b1.edgeId, "B1");
+      assert.equal(b1.verdict, "PREVIEW_READY");
+      assert.equal(b1.transport, "https_fetch");
+      assert.equal(b1.outboundFetchesPerformed, 1);
+      assert.equal(b1.sourceDigest, expectedDigest);
+      assert.equal(b1.registeredHumans, 20);
+      assert.equal(b1.countryCount, 9);
+      assert.equal(b1.matchedCapability, "photography");
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.liveWorkOrderDispatched, false);
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.pocketAccessed, false);
+      assert.equal(b1.powRequestPreview.budget_text, workerMod.BUDGET_TEXT);
+      assert.equal(b1.previewDigest, await workerMod.sha256Hex(workerMod.canonicalize(b1.powRequestPreview)));
+
+      // Verify pinned URL, GET, redirect: manual, AbortSignal
+      assert.equal(seenCalls[0].url, "https://meku.farm/api/public/seek-capabilities");
+      assert.equal(seenCalls[0].init.method, "GET");
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
+
+      // 2. Explicit nonfinancial capability match ("verification")
+      const r2 = await postJson("/api/edges/seek-matched-request", {
+        consentGranted: true,
+        capability: "verification",
+      });
+      assert.equal(r2.status, 200);
+      const b2 = await r2.json();
+      assert.equal(b2.matchedCapability, "verification");
+      assert.equal(b2.matchSource, "task_categories");
+
+      // 3. Unmatched capability -> 422 CAPABILITY_NOT_FOUND
+      const rMiss = await postJson("/api/edges/seek-matched-request", {
+        consentGranted: true,
+        capability: "quantum-teleportation-not-listed",
+      });
+      assert.equal(rMiss.status, 422);
+      assert.equal((await rMiss.json()).code, "CAPABILITY_NOT_FOUND");
+    },
+  );
+
+  // 4. Zero-PII & Zero-POCKET upstream contamination fails closed (502 UPSTREAM_BOUNDARY_VIOLATION)
+  const taintedFixtures = [
+    makeSeekFixture({ contact_email: "alice@example.com" }),
+    makeSeekFixture({ note: "Contact bob@example.com for details" }),
+    makeSeekFixture({ note: "Call +1-555-867-5309 now" }),
+    makeSeekFixture({ note: "Direct line +447911123456" }),
+    makeSeekFixture({ note: "123 Main Street Apt 4" }),
+    makeSeekFixture({ note: "token sk_live_secretvalue1234567890" }),
+    makeSeekFixture({ pocket_enabled: true }),
+    makeSeekFixture({ skill_categories: ["photography", "solana wallet"] }),
+  ];
+  for (const tainted of taintedFixtures) {
+    await withMockFetch(
+      async () =>
+        new Response(JSON.stringify(tainted), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+        assert.equal(res.status, 502);
+        const body = await res.json();
+        assert.equal(body.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.equal(body.outboundFetchesPerformed, 1);
+        assert.ok(!JSON.stringify(body).includes("alice@example.com"));
+        assert.ok(!JSON.stringify(body).includes("sk_live_secretvalue"));
+      },
+    );
+  }
+
+  // 5. Manual redirect refusal (302), oversize (>16 KiB), wrong Content-Type, timeout (504), raw error suppression
+  await withMockFetch(
+    async () => new Response(null, { status: 302, headers: { Location: "https://evil.example" } }),
+    async () => {
+      const r = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+  await withMockFetch(
+    async () =>
+      new Response(JSON.stringify(makeSeekFixture({ note: "a".repeat(17000) })), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+    },
+  );
+  await withMockFetch(
+    async () => new Response("<html>not json</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    async () => {
+      const r = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  await withMockFetch(
+    async () => {
+      const err = new Error("Aborted SECRET_INTERNAL_TOKEN");
+      err.name = "AbortError";
+      throw err;
+    },
+    async () => {
+      const r = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r.status, 504);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_TIMEOUT");
+      assert.ok(!JSON.stringify(b).includes("SECRET_INTERNAL_TOKEN"));
+    },
+  );
+  await withMockFetch(
+    async () => {
+      throw new Error("ECONNREFUSED INTERNAL_DB_HOST_10.0.0.9");
+    },
+    async () => {
+      const r = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+      assert.equal(r.status, 502);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_FETCH_FAILED");
+      assert.ok(!JSON.stringify(b).includes("INTERNAL_DB_HOST"));
+    },
+  );
+});
+
+test("Edge B2 (MARS -> POW_001): verifies schema, safety flags, recomputes evidenceDigest SHA-256, and emits unpaid receipt", async () => {
+  const validFixture = await makeMarsFixture();
+  const validRaw = JSON.stringify(validFixture, null, 2);
+  const expectedSourceDigest = await workerMod.sha256Hex(validRaw);
+
+  await withMockFetch(
+    async (url, init) => {
+      assert.equal(url, "https://mars.meku.farm/contract/fixture-seed-7.json");
+      assert.equal(init.redirect, "manual");
+      return new Response(validRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    },
+    async () => {
+      const res = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+      assert.equal(res.status, 200);
+      assertSecurityHeaders(res);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.contract, "meku.mars-to-pow-verification.v1");
+      assert.equal(body.edgeId, "B2");
+      assert.equal(body.verdict, "VERIFIED_SYNTHETIC_EVIDENCE");
+      assert.equal(body.transport, "https_fetch");
+      assert.equal(body.outboundFetchesPerformed, 1);
+      assert.equal(body.sourceDigest, expectedSourceDigest);
+      assert.equal(body.evidenceDigest, validFixture.evidenceDigest);
+      assert.equal(body.evidenceDigestVerified, true);
+      assert.equal(body.bundleDigest, await workerMod.sha256Hex(workerMod.canonicalize(body.verificationReceipt)));
+      assert.equal(body.unpaidOnly, true);
+      assert.equal(body.syntheticOnly, true);
+      assert.equal(body.pocketAccessed, false);
+      assert.equal(body.grantsAuthority, false);
+    },
+  );
+
+  // Tampered evidenceDigest, wrong schema, liveTelemetry: true, controlsHabitat: true -> 422
+  const invalidCases = [
+    await makeMarsFixture({ evidenceDigest: "0".repeat(64) }),
+    await makeMarsFixture({ schema: "meku.mars.sim-summary.v9" }),
+    await makeMarsFixture({ liveTelemetry: true }),
+    await makeMarsFixture({ controlsHabitat: true }),
+    await makeMarsFixture({ simulated: false }),
+  ];
+  for (const bad of invalidCases) {
+    await withMockFetch(
+      async () =>
+        new Response(JSON.stringify(bad), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+        assert.equal(res.status, 422);
+        const body = await res.json();
+        assert.equal(body.code, "MARS_EVIDENCE_VERIFICATION_FAILED");
+        assert.equal(body.outboundFetchesPerformed, 1);
+        assert.equal(body.syntheticOnly, true);
+      },
+    );
+  }
+
+  // Redirect refusal & oversize (>16 KiB)
+  await withMockFetch(
+    async () => new Response(null, { status: 301, headers: { Location: "https://evil.example" } }),
+    async () => {
+      const r = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+  await withMockFetch(
+    async () =>
+      new Response(JSON.stringify(await makeMarsFixture({ simulationId: "x".repeat(17000) })), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/verify-mars-evidence", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+    },
+  );
+});
+
+test("Edge B3 (CORE_STATIC_LAB -> POW_001): linear-time HTML title, LOCAL ONLY, NO LIVE EXECUTION, zero financial tokens, 64 KiB cap", async () => {
+  const validHtml = makeCoreHtmlFixture();
+  const expectedDigest = await workerMod.sha256Hex(validHtml);
+
+  await withMockFetch(
+    async (url, init) => {
+      assert.equal(url, "https://core.meku.farm/");
+      assert.equal(init.redirect, "manual");
+      return new Response(validHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    },
+    async () => {
+      const res = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+      assert.equal(res.status, 200);
+      assertSecurityHeaders(res);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.contract, "meku.core-to-pow-attestation.v1");
+      assert.equal(body.edgeId, "B3");
+      assert.equal(body.verdict, "ATTESTED_STATIC_LOCAL_ONLY");
+      assert.equal(body.transport, "https_fetch");
+      assert.equal(body.outboundFetchesPerformed, 1);
+      assert.equal(body.sourceDigest, expectedDigest);
+      assert.equal(body.attestationDigest, await workerMod.sha256Hex(workerMod.canonicalize(body.attestation)));
+      assert.equal(body.noLiveExecutionVerified, true);
+      assert.equal(body.unpaidOnly, true);
+      assert.equal(body.pocketAccessed, false);
+      assert.equal(body.grantsAuthority, false);
+      assert.equal(body.title, "MEKU CORE — Digital Reactor Laboratory");
+    },
+  );
+
+  // Reject missing title marker, missing LOCAL ONLY, missing NO LIVE EXECUTION, and every forbidden token
+  const badHtmlCases = [
+    makeCoreHtmlFixture({ title: "Some Other Lab" }),
+    makeCoreHtmlFixture({ banner: "NO LIVE EXECUTION" }),
+    makeCoreHtmlFixture({ banner: "LOCAL ONLY" }),
+    makeCoreHtmlFixture({ extraBody: "<p>connect POCKET</p>" }),
+    makeCoreHtmlFixture({ extraBody: "<p>Solana RPC</p>" }),
+    makeCoreHtmlFixture({ extraBody: "<p>Privy auth</p>" }),
+    makeCoreHtmlFixture({ extraBody: "<p>Phantom adapter</p>" }),
+    makeCoreHtmlFixture({ extraBody: "<p>USDC transfer</p>" }),
+    makeCoreHtmlFixture({ extraBody: "<p>x402 header</p>" }),
+  ];
+  for (const html of badHtmlCases) {
+    await withMockFetch(
+      async () => new Response(html, { status: 200, headers: { "Content-Type": "text/html" } }),
+      async () => {
+        const res = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+        assert.equal(res.status, 422);
+        const body = await res.json();
+        assert.equal(body.code, "CORE_ATTESTATION_FAILED");
+        assert.equal(body.noLiveExecutionVerified, false);
+      },
+    );
+  }
+
+  // Wrong Content-Type, oversize (>64 KiB = 65536 bytes), redirect refusal
+  await withMockFetch(
+    async () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const r = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  await withMockFetch(
+    async () =>
+      new Response(makeCoreHtmlFixture({ extraBody: "x".repeat(66000) }), {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+    },
+  );
+  await withMockFetch(
+    async () => new Response(null, { status: 307, headers: { Location: "https://evil.example" } }),
+    async () => {
+      const r = await postJson("/api/edges/attest-core-static", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+});
+
+test("Edge B4 (A2UI_OVERRIDE -> POW_001): Service Binding priority, HTTPS fallback, STOP mapping proof, and negative checks", async () => {
+  const healthRaw = JSON.stringify(makeA2uiHealthFixture());
+  const discoveryRaw = JSON.stringify(makeA2uiDiscoveryFixture(), null, 2);
+  const expectedDiscoveryDigest = await workerMod.sha256Hex(discoveryRaw);
+  const expectedHealthDigest = await workerMod.sha256Hex(healthRaw);
+
+  // 1. Cloudflare Service Binding (env.A2UI_SERVICE.fetch) takes precedence and never calls global fetch!
+  let globalFetchCalls = 0;
+  const bindingCalls = [];
+  const boundEnv = {
+    A2UI_SERVICE: {
+      async fetch(url, init) {
+        bindingCalls.push({ url, init });
+        if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz") {
+          return new Response(healthRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+        }
+        if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json") {
+          return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    },
+  };
+
+  await withMockFetch(
+    async () => {
+      globalFetchCalls += 1;
+      throw new Error("global fetch must not be called when A2UI_SERVICE binding is available");
+    },
+    async () => {
+      const res = await postJson("/api/edges/verify-a2ui-override", { consentGranted: true }, {}, boundEnv);
+      assert.equal(res.status, 200);
+      assertSecurityHeaders(res);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.contract, "meku.a2ui-to-pow-override.v1");
+      assert.equal(body.edgeId, "B4");
+      assert.equal(body.verdict, "VERIFIED_A2UI_STOP_MAPPING");
+      assert.equal(body.transport, "cloudflare_service_binding");
+      assert.equal(body.outboundFetchesPerformed, 2);
+      assert.equal(body.a2uiVersion, "1.0");
+      assert.equal(body.liveActions, false);
+      assert.equal(body.discoveryFormat, "meku.public-agent-entry/1.0");
+      assert.equal(body.healthDigest, expectedHealthDigest);
+      assert.equal(body.discoveryDigest, expectedDiscoveryDigest);
+      assert.equal(body.overrideMapping.scenario, "revoke");
+      assert.equal(body.overrideMapping.a2uiOutcome, "ABORT");
+      assert.equal(body.overrideMapping.a2uiActionCount, 0);
+      assert.equal(body.overrideMapping.failClosedMappedToPowStop, true);
+      assert.equal(body.overrideMapping.powStopRecordType, "stop");
+      assert.equal(body.overrideMapping.powClosedOutcome, "stopped");
+      assert.deepEqual(body.overrideMapping.nextAllowedAfterStop, ["pilot_closed"]);
+      assert.deepEqual(body.overrideMapping.nextAllowedAfterClose, []);
+      assert.equal(body.unpaidOnly, true);
+      assert.equal(body.pocketAccessed, false);
+      assert.equal(body.grantsAuthority, false);
+      // Never leak upstream token_identity or mint addresses into POW-001 edge response!
+      const serialized = JSON.stringify(body);
+      assert.ok(!serialized.includes("token_identity"));
+      assert.ok(!serialized.includes("J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump"));
+    },
+  );
+  assert.equal(globalFetchCalls, 0);
+  assert.equal(bindingCalls.length, 2);
+  assert.equal(bindingCalls[0].init.redirect, "manual");
+  assert.equal(bindingCalls[1].init.redirect, "manual");
+
+  // 2. Fallback to https_fetch when env.A2UI_SERVICE is absent (test all 4 override scenarios)
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("/healthz")) {
+        return new Response(healthRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/.well-known/meku-discovery.json")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("Not found", { status: 404 });
+    },
+    async () => {
+      for (const scenario of ["revoke", "stale_retry", "partition", "replay"]) {
+        const r = await postJson("/api/edges/verify-a2ui-override", {
+          consentGranted: true,
+          overrideScenario: scenario,
+        });
+        assert.equal(r.status, 200);
+        const b = await r.json();
+        assert.equal(b.transport, "https_fetch");
+        assert.equal(b.overrideMapping.scenario, scenario);
+        assert.equal(b.overrideMapping.failClosedMappedToPowStop, true);
+      }
+
+      // Invalid overrideScenario -> 400
+      const rBadScen = await postJson("/api/edges/verify-a2ui-override", {
+        consentGranted: true,
+        overrideScenario: "bypass_stop",
+      });
+      assert.equal(rBadScen.status, 400);
+      assert.equal((await rBadScen.json()).code, "INVALID_OVERRIDE_SCENARIO");
+    },
+  );
+
+  // 3. Negative upstream invariant failures -> 422 A2UI_OVERRIDE_VERIFICATION_FAILED
+  const invalidA2uiPairs = [
+    [makeA2uiHealthFixture({ a2ui: "0.9" }), makeA2uiDiscoveryFixture()],
+    [makeA2uiHealthFixture({ live_actions: true }), makeA2uiDiscoveryFixture()],
+    [makeA2uiHealthFixture(), makeA2uiDiscoveryFixture({ format: "wrong.format/1.0" })],
+    [
+      makeA2uiHealthFixture(),
+      makeA2uiDiscoveryFixture({
+        policies: { human_stop_required: false, human_can_refuse: true, no_automatic_transactions: true },
+      }),
+    ],
+  ];
+  for (const [badHealth, badDisc] of invalidA2uiPairs) {
+    const envPair = {
+      A2UI_SERVICE: {
+        async fetch(url) {
+          return new Response(JSON.stringify(url.endsWith("/healthz") ? badHealth : badDisc), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+    };
+    const r = await postJson("/api/edges/verify-a2ui-override", { consentGranted: true }, {}, envPair);
+    assert.equal(r.status, 422);
+    const b = await r.json();
+    assert.equal(b.code, "A2UI_OVERRIDE_VERIFICATION_FAILED");
+    assert.equal(b.outboundFetchesPerformed, 2);
+  }
+
+  // 4. Redirect on Service Binding & error suppression (no raw error echo)
+  const redirectEnv = {
+    A2UI_SERVICE: {
+      async fetch() {
+        return new Response(null, { status: 302, headers: { Location: "https://evil.example" } });
+      },
+    },
+  };
+  const rRedir = await postJson("/api/edges/verify-a2ui-override", { consentGranted: true }, {}, redirectEnv);
+  assert.equal(rRedir.status, 502);
+  assert.equal((await rRedir.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+
+  const errEnv = {
+    A2UI_SERVICE: {
+      async fetch() {
+        throw new Error("INTERNAL_SERVICE_BINDING_SECRET_TRACE");
+      },
+    },
+  };
+  const rErr = await postJson("/api/edges/verify-a2ui-override", { consentGranted: true }, {}, errEnv);
+  assert.equal(rErr.status, 502);
+  const bErr = await rErr.json();
+  assert.equal(bErr.code, "UPSTREAM_FETCH_FAILED");
+  assert.ok(!JSON.stringify(bErr).includes("INTERNAL_SERVICE_BINDING_SECRET_TRACE"));
 });

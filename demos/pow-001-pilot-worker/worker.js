@@ -43,6 +43,14 @@ export const MAX_W9_IMAGE_BASE64_CHARS = 24576;
 export const MAX_W9_IMAGE_DECODED_BYTES = 18432;
 export const MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES = 16384;
 export const MAX_W9_A2UI_DISCOVERY_UPSTREAM_BYTES = 16384;
+export const MAX_W10_IMAGE_BODY_BYTES = 98304;
+export const MAX_W10_IMAGE_BASE64_CHARS = 87384;
+export const MAX_W10_IMAGE_DECODED_BYTES = 65536;
+export const MAX_W10_PNG_CHUNKS = 256;
+export const MAX_W10_JPEG_SEGMENTS = 256;
+export const MAX_W10_PNG_INFLATED_BYTES = 1048576;
+export const MAX_W10_UPSTREAM_BYTES = 16384;
+export const MAX_W10_EXPORT_BODY_BYTES = 8192;
 export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
 export const MIN_EVIDENCE_SHORT_SIDE = 240;
 export const UPSTREAM_TIMEOUT_MS = 5000;
@@ -218,6 +226,49 @@ export const WAVE9_EDGES = Object.freeze({
     maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
     expectedMime: "application/json",
     redirectMode: "manual",
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
+export const WAVE10_EDGES = Object.freeze({
+  W10_15: Object.freeze({
+    edgeId: "W10-15",
+    edge: "POW_PNG_SCRUBBER + MARS_BLACKOUT_REPLAY + A2UI_DISCOVERY -> POW_001_PILOT",
+    producer: "POW_PNG_SCRUBBER + MARS_BLACKOUT_REPLAY + A2UI_DISCOVERY",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/pow-png-scrubber-and-pixel-proof",
+    contract: "meku.pow-png-scrubber-and-pixel-proof.v1",
+    marsBlackoutReplayUrl: "https://mars.meku.farm/contract/blackout-replay-packet.json",
+    a2uiDiscoveryUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json",
+    maxBodyBytes: MAX_W10_IMAGE_BODY_BYTES,
+    maxImageBase64Chars: MAX_W10_IMAGE_BASE64_CHARS,
+    maxImageDecodedBytes: MAX_W10_IMAGE_DECODED_BYTES,
+    maxPngChunks: MAX_W10_PNG_CHUNKS,
+    maxInflatedBytes: MAX_W10_PNG_INFLATED_BYTES,
+    maxUpstreamBytes: MAX_W10_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W10_16: Object.freeze({
+    edgeId: "W10-16",
+    edge: "MCP_SEARCH_TREE + POW_EXPORT_GUARD + MARS_HUMAN_INTENT + A2UI_HEALTHZ -> POW_001_PILOT",
+    producer: "MCP_SEARCH_TREE + POW_EXPORT_GUARD + MARS_HUMAN_INTENT + A2UI_HEALTHZ",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mcp-search-tree-and-pow-export-guard",
+    contract: "meku.mcp-search-tree-and-pow-export-guard.v1",
+    marsHumanIntentUrl: "https://mars.meku.farm/contract/human-intent-recommendation-packet.json",
+    a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    maxBodyBytes: MAX_W10_EXPORT_BODY_BYTES,
+    maxUpstreamBytes: MAX_W10_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
     stopVerdict: "STOPPED_BY_HUMAN",
   }),
 });
@@ -1024,7 +1075,7 @@ function inspectObjectTree(node, options, path = "$", depth = 0) {
       options.allowRecordPayment === true && key === "payment" && /^\$\.records\[\d+\]$/.test(path);
     if (!isRecordRootPayment && isForbiddenFinancialKey(key)) {
       return {
-        status: 400,
+        status: options.ruleZeroStatus ?? 400,
         code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
         error: `Forbidden financial or POCKET field rejected at ${path}`,
       };
@@ -1099,7 +1150,7 @@ function hasFractionalOrExponentNumber(jsonText) {
 
 async function readBoundedJson(
   request,
-  { allowRecordPayment = false, maxBytes = MAX_BODY_BYTES, extraErrorDetails = {} } = {},
+  { allowRecordPayment = false, maxBytes = MAX_BODY_BYTES, extraErrorDetails = {}, ruleZeroStatus = 400 } = {},
 ) {
   const ct = request.headers.get("content-type") ?? "";
   const mime = ct.split(";")[0].trim().toLowerCase();
@@ -1241,7 +1292,7 @@ async function readBoundedJson(
       ),
     };
   }
-  const treeErr = inspectObjectTree(parsed, { allowRecordPayment });
+  const treeErr = inspectObjectTree(parsed, { allowRecordPayment, ruleZeroStatus });
   if (treeErr) {
     return {
       ok: false,
@@ -3069,8 +3120,15 @@ const SSRF_STRICT_PRIVATE_OR_SCHEME_RE =
   /(?:(?:ftp|file|gopher|ws|wss):\/\/|^(?:data|javascript):|^\/\/[^\s/]|169\.254\.169\.254|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\blocalhost\b|metadata\.google\.internal)/i;
 const W9_COMMENT_BODY_PATH_RE = /^\$\.comments\[\d+\]\.body$/;
 const W9_DOC_LINE_PATH_RE = /^\$\.docLines\[\d+\]$/;
+const W10_PASSIVE_EXPORT_PATHS = new Set([
+  "$.issueCandidate",
+  "$.commentLink",
+  "$.assetCandidate",
+  "$.assetPriorStage",
+]);
 
 function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
+  const ruleZeroStatus = options.ruleZeroStatus ?? 400;
   if (depth > MAX_JSON_DEPTH) {
     return { status: 400, code: "MAX_DEPTH_EXCEEDED", error: `JSON nesting depth exceeds ${MAX_JSON_DEPTH}` };
   }
@@ -3080,6 +3138,44 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       path === "$.imageBase64" &&
       isStrictImageBase64Candidate(node)
     ) {
+      return null;
+    }
+    if (options.allowW10PassiveExportFields === true && W10_PASSIVE_EXPORT_PATHS.has(path)) {
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
+    if (
+      options.allowW10PassiveTreeField === true &&
+      (path === "$.treeCandidate" ||
+        path.startsWith("$.treeCandidate.") ||
+        path.startsWith("$.treeCandidate["))
+    ) {
+      if (containsSsrfOverrideValue(node)) {
+        return {
+          status: 400,
+          code: "SSRF_OVERRIDE_REJECTED",
+          error: `Custom URL or SSRF override value rejected at ${path}`,
+        };
+      }
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
       return null;
     }
     if (options.allowCommentBodyInspection === true && W9_COMMENT_BODY_PATH_RE.test(path)) {
@@ -3102,21 +3198,21 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       ) {
         const recTreeErr = inspectObjectTree(
           parsedComment.record,
-          { allowRecordPayment: true },
+          { allowRecordPayment: true, ruleZeroStatus },
           "$.records[0]",
         );
         if (recTreeErr) return recTreeErr;
         const strippedNone = node.replace(/"payment"[ \t]*:[ \t]*"none"/g, "");
         if (containsRuleZeroValue(strippedNone)) {
           return {
-            status: 400,
+            status: ruleZeroStatus,
             code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
             error: `Forbidden financial or POCKET token rejected at ${path}`,
           };
         }
       } else if (containsRuleZeroValue(node)) {
         return {
-          status: 400,
+          status: ruleZeroStatus,
           code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
           error: `Forbidden financial or POCKET token rejected at ${path}`,
         };
@@ -3133,7 +3229,7 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       }
       if (containsRuleZeroValue(node)) {
         return {
-          status: 400,
+          status: ruleZeroStatus,
           code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
           error: `Forbidden financial or POCKET token rejected at ${path}`,
         };
@@ -3156,7 +3252,7 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       }
       if (containsRuleZeroValue(node)) {
         return {
-          status: 400,
+          status: ruleZeroStatus,
           code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
           error: `Forbidden financial or POCKET token rejected at ${path}`,
         };
@@ -3175,7 +3271,7 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
     }
     if (containsRuleZeroValue(node)) {
       return {
-        status: 400,
+        status: ruleZeroStatus,
         code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
         error: `Forbidden financial or POCKET token rejected at ${path}`,
       };
@@ -3305,35 +3401,40 @@ function hasA2uiServiceBinding(env) {
 
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   const verdict = edgeSpec.stopVerdict ?? "STOPPED";
+  const httpStatus = edgeSpec.stopStatus ?? 200;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
+  const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     isWave8 ||
-    isWave9;
+    isWave9 ||
+    isWave10;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
-    isWave9;
+    isWave9 ||
+    isWave10;
   const isWave7Mars =
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
-    isWave9;
+    isWave9 ||
+    isWave10;
   return jsonResponse(
     {
-      ok: true,
+      ok: httpStatus === 200,
       ...(includeSchema ? { schema: edgeSpec.contract } : {}),
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
-      ...(isWave8 || isWave9 ? { status: verdict } : {}),
+      ...(isWave8 || isWave9 || isWave10 ? { status: verdict } : {}),
       verdict,
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
@@ -3356,7 +3457,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       zeroPocket: true,
       pocketAccessed: false,
     },
-    200,
+    httpStatus,
   );
 }
 
@@ -3366,24 +3467,31 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const allowCommentBodyInspection = options.allowCommentBodyInspection === true;
   const allowPassiveMcpCandidateField = options.allowPassiveMcpCandidateField === true;
   const allowWordingTextField = options.allowWordingTextField === true;
+  const allowW10PassiveExportFields = options.allowW10PassiveExportFields === true;
+  const allowW10PassiveTreeField = options.allowW10PassiveTreeField === true;
+  const ruleZeroStatus = options.ruleZeroStatus ?? edgeSpec.ruleZeroStatus ?? 400;
+  const consentStatus = options.consentStatus ?? edgeSpec.consentStatus ?? 403;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
+  const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     isWave8 ||
-    isWave9;
+    isWave9 ||
+    isWave10;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
-    isWave9;
+    isWave9 ||
+    isWave10;
   const isWave7Or8NonComm =
-    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8 || isWave9;
+    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8 || isWave9 || isWave10;
   const baseMeta = {
     ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
@@ -3402,6 +3510,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     allowRecordPayment: false,
     maxBytes: maxBodyBytes,
     extraErrorDetails: baseMeta,
+    ruleZeroStatus,
   });
   if (!parsedBody.ok) return { ok: false, response: parsedBody.response };
   const input = parsedBody.data;
@@ -3411,6 +3520,9 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     allowCommentBodyInspection,
     allowPassiveMcpCandidateField,
     allowWordingTextField,
+    allowW10PassiveExportFields,
+    allowW10PassiveTreeField,
+    ruleZeroStatus,
   });
   if (edgeTreeErr) {
     return {
@@ -3480,7 +3592,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     return {
       ok: false,
       response: errorResponse(
-        403,
+        consentStatus,
         "CONSENT_REQUIRED",
         "Explicit consentGranted: true with no contradicting nested consent is required",
         baseMeta,
@@ -13782,6 +13894,2482 @@ async function handleEdgeMcpAuthWordingAndMarsCalibrationParity(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 10 Edges (W10-15 & W10-16):
+//   - W10-15: POW_PNG_SCRUBBER + MARS_BLACKOUT_REPLAY + A2UI_DISCOVERY -> POW_001_PILOT
+//             (ports clean-image-core.mjs ByteBuffer, pngEssentialChunks, bounded
+//              DecompressionStream("deflate") pngPixelDataComplete, makePngChunk, withPngChunks,
+//              withJpegSegments, testExifTiff, testPngMetadata, testJpegMetadata + JPEG scrubber,
+//              live mars.meku.farm/contract/blackout-replay-packet.json & A2UI_SERVICE discovery)
+//   - W10-16: MCP_SEARCH_TREE + POW_EXPORT_GUARD + MARS_HUMAN_INTENT + A2UI_HEALTHZ -> POW_001_PILOT
+//             (ports mcp-search-only-verify.mjs assertSafeJsonTree, isBearerChallenge,
+//              isJsonContentType, isWellFormedString, REQUIRED_SEARCH_KEYS, ALLOWED_SEARCH_KEYS,
+//              DENIED_TOOL_MESSAGES + tools/pow/export.mjs EXPORTER_VERSION, COMMENT_LINK,
+//              allowedAssetHost, GITHUB_ASSET_BUCKETS, parseIssueUrl, live
+//              mars.meku.farm/contract/human-intent-recommendation-packet.json & A2UI_SERVICE healthz)
+
+/**
+ * Uint8Array with the exact Buffer methods used by MEKU's proof-of-work image scanner
+ * (ported cleanly from tools/pow/clean-image-core.mjs, zero Node builtins).
+ */
+export class ByteBuffer extends Uint8Array {
+  static from(value, encoding) {
+    if (typeof value === "string") {
+      if (encoding === "latin1" || encoding === "binary") {
+        const out = new ByteBuffer(value.length);
+        for (let i = 0; i < value.length; i += 1) out[i] = value.charCodeAt(i) & 0xff;
+        return out;
+      }
+      if (encoding !== undefined && encoding !== "utf8" && encoding !== "utf-8") {
+        throw new TypeError(`unsupported encoding ${encoding}`);
+      }
+      const bytes = UTF8_ENCODER.encode(value);
+      return new ByteBuffer(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    if (value instanceof ArrayBuffer) return new ByteBuffer(value.slice(0));
+    if (ArrayBuffer.isView(value)) {
+      const out = new ByteBuffer(value.byteLength);
+      out.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      return out;
+    }
+    if (Array.isArray(value)) {
+      const out = new ByteBuffer(value.length);
+      for (let i = 0; i < value.length; i += 1) out[i] = value[i];
+      return out;
+    }
+    throw new TypeError("ByteBuffer.from needs a string, an array or bytes");
+  }
+
+  static isBuffer(value) {
+    return value instanceof ByteBuffer;
+  }
+
+  static concat(list) {
+    if (!Array.isArray(list)) throw new TypeError("ByteBuffer.concat needs an array of byte views");
+    let total = 0;
+    for (const part of list) total += part.length;
+    const out = new ByteBuffer(total);
+    let at = 0;
+    for (const part of list) {
+      out.set(part, at);
+      at += part.length;
+    }
+    return out;
+  }
+
+  readUInt16BE(offset) {
+    return bytesDataView(this).getUint16(offset, false);
+  }
+
+  readUInt16LE(offset) {
+    return bytesDataView(this).getUint16(offset, true);
+  }
+
+  readUInt32BE(offset) {
+    return bytesDataView(this).getUint32(offset, false);
+  }
+
+  readUInt32LE(offset) {
+    return bytesDataView(this).getUint32(offset, true);
+  }
+
+  toString(encoding = "utf8", start, end) {
+    const length = this.length;
+    const from = start === undefined || start < 0 ? 0 : Math.trunc(start);
+    const to = end === undefined || end > length ? length : Math.trunc(end);
+    if (from >= length || to <= from) return "";
+    const part = this.subarray(from, to);
+    if (encoding === "latin1" || encoding === "binary") {
+      let text = "";
+      for (let i = 0; i < part.length; i += 8192) {
+        text += String.fromCharCode.apply(null, part.subarray(i, i + 8192));
+      }
+      return text;
+    }
+    if (encoding === "utf8" || encoding === "utf-8") {
+      return new TextDecoder("utf-8").decode(part);
+    }
+    throw new TypeError(`unsupported encoding ${encoding}`);
+  }
+
+  equals(other) {
+    if (!(other instanceof Uint8Array) || other.length !== this.length) return false;
+    for (let i = 0; i < this.length; i += 1) {
+      if (this[i] !== other[i]) return false;
+    }
+    return true;
+  }
+
+  indexOf(needle, from = 0) {
+    if (typeof needle === "number") return Uint8Array.prototype.indexOf.call(this, needle, from);
+    if (!(needle instanceof Uint8Array)) throw new TypeError("indexOf needs a byte or bytes");
+    if (from < 0) throw new RangeError("a negative offset is not supported");
+    const start = Math.trunc(from) || 0;
+    if (needle.length === 0) return Math.min(start, this.length);
+    outer: for (let i = start; i + needle.length <= this.length; i += 1) {
+      for (let j = 0; j < needle.length; j += 1) {
+        if (this[i + j] !== needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  includes(needle, from = 0) {
+    return this.indexOf(needle, from) !== -1;
+  }
+}
+
+function joinByteParts(parts) {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function readPngChunksBounded(bytes, maxChunks = MAX_W10_PNG_CHUNKS) {
+  if (!isPng(bytes)) throw new Error("not a PNG file");
+  const view = bytesDataView(bytes);
+  const chunks = [];
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    if (chunks.length >= maxChunks) throw new Error("PNG exceeds maximum chunk count");
+    const length = view.getUint32(offset);
+    const end = offset + 12 + length;
+    if (length > 0x7fffffff || end > bytes.length) throw new Error("a chunk runs past the end of the file");
+    const type = shortLatin1(bytes.subarray(offset + 4, offset + 8));
+    const crcOk = crc32(bytes.subarray(offset + 4, end - 4)) === view.getUint32(end - 4);
+    chunks.push({ type, start: offset, end, data: bytes.subarray(offset + 8, end - 4), crcOk });
+    offset = end;
+    if (type === "IEND") return { chunks, trailing: bytes.length - offset };
+  }
+  throw new Error("the file has no IEND chunk");
+}
+
+/** One PNG chunk with its length and CRC (exact parity with tools/pow/clean-image-core.mjs). */
+export function makePngChunk(type, data) {
+  if (typeof type !== "string" || type.length !== 4) {
+    throw new Error("PNG chunk type must be 4 ASCII characters");
+  }
+  const payload = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const out = new Uint8Array(12 + payload.length);
+  const view = bytesDataView(out);
+  view.setUint32(0, payload.length);
+  for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+  out.set(payload, 8);
+  view.setUint32(8 + payload.length, crc32(out.subarray(4, 8 + payload.length)));
+  return out;
+}
+
+/** The PNG with the given chunks inserted just before IEND. */
+export function withPngChunks(png, extra) {
+  const { chunks } = readPngChunksBounded(png, MAX_W10_PNG_CHUNKS);
+  const iend = chunks[chunks.length - 1];
+  const parts = [png.subarray(0, iend.start), ...extra, png.subarray(iend.start, iend.end)];
+  return joinByteParts(parts);
+}
+
+/** The JPEG with the given [marker, payload] segments inserted just after its start marker. */
+export function withJpegSegments(jpeg, segments) {
+  if (!isJpeg(jpeg)) throw new Error("not a JPEG file");
+  const parts = [jpeg.subarray(0, 2)];
+  for (const [marker, rawPayload] of segments) {
+    const payload = rawPayload instanceof Uint8Array ? rawPayload : new Uint8Array(rawPayload);
+    if (payload.length + 2 > 0xffff) throw new Error("JPEG segment exceeds 65535 bytes");
+    const head = new Uint8Array([0xff, marker & 0xff, (payload.length + 2) >> 8, (payload.length + 2) & 0xff]);
+    parts.push(head, payload);
+  }
+  parts.push(jpeg.subarray(2));
+  return joinByteParts(parts);
+}
+
+/** A TIFF block, as EXIF holds it, whose first directory points at GPS data (clean-image-core.mjs parity). */
+export function testExifTiff() {
+  const t = new Uint8Array(32);
+  const v = bytesDataView(t);
+  t.set(asciiBytes("II*\0"), 0);
+  v.setUint32(4, 8, true);
+  v.setUint16(8, 1, true);
+  v.setUint16(10, 0x8825, true);
+  v.setUint16(12, 4, true);
+  v.setUint32(14, 1, true);
+  v.setUint32(18, 26, true);
+  v.setUint32(22, 0, true);
+  v.setUint16(26, 0, true);
+  return t;
+}
+
+/** An XMP packet naming a place and an editing program (clean-image-core.mjs parity). */
+export const TEST_XMP =
+  '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+  '<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">' +
+  "<photoshop:City>Testville</photoshop:City><xmp:CreatorTool>Test editor</xmp:CreatorTool>" +
+  "</rdf:Description></rdf:RDF></x:xmpmeta>";
+
+/** PNG chunks like a phone's: EXIF with GPS, XMP, a text note and a time stamp. */
+export function testPngMetadata() {
+  return [
+    makePngChunk("eXIf", testExifTiff()),
+    makePngChunk("iTXt", joinByteParts([asciiBytes("XML:com.adobe.xmp\0\0\0\0\0"), UTF8_ENCODER.encode(TEST_XMP)])),
+    makePngChunk("tEXt", asciiBytes("Software\0Test editor")),
+    makePngChunk("tIME", new Uint8Array([0x07, 0xea, 11, 28, 7, 0, 0])),
+  ];
+}
+
+/** JPEG segments like an edited photo's: EXIF with GPS, Photoshop data, XMP and a comment. */
+export function testJpegMetadata() {
+  const iptcCaption = joinByteParts([new Uint8Array([0x1c, 0x02, 0x78, 0x00, 0x04]), asciiBytes("test")]);
+  const resource = joinByteParts([
+    asciiBytes("8BIM"),
+    new Uint8Array([0x04, 0x04, 0, 0, 0, 0, 0, iptcCaption.length]),
+    iptcCaption,
+    new Uint8Array(iptcCaption.length % 2),
+  ]);
+  return [
+    [0xe1, joinByteParts([asciiBytes("Exif\0\0"), testExifTiff()])],
+    [0xed, joinByteParts([asciiBytes("Photoshop 3.0\0"), resource])],
+    [0xe1, joinByteParts([asciiBytes("http://ns.adobe.com/xap/1.0/\0"), UTF8_ENCODER.encode(TEST_XMP)])],
+    [0xfe, asciiBytes("Test comment")],
+  ];
+}
+
+/**
+ * Keeps ONLY IHDR, PLTE, tRNS, IDAT, and IEND (zero metadata chunks, zero trailing bytes).
+ * Enforces bounded byte size, bounded chunk count, valid CRCs, and empty IEND.
+ */
+export function pngEssentialChunks(
+  bytes,
+  { maxBytes = MAX_W10_IMAGE_DECODED_BYTES, maxChunks = MAX_W10_PNG_CHUNKS } = {},
+) {
+  if (!(bytes instanceof Uint8Array)) throw new Error("not a PNG file");
+  if (bytes.byteLength > maxBytes) throw new Error(`PNG exceeds ${maxBytes} byte limit`);
+  const { chunks } = readPngChunksBounded(bytes, maxChunks);
+  if (
+    chunks[0].type !== "IHDR" ||
+    chunks[0].data.length !== 13 ||
+    chunks.filter((c) => c.type === "IHDR").length !== 1
+  ) {
+    throw new Error("the PNG does not start with exactly one header");
+  }
+  if (!chunks.some((c) => c.type === "IDAT")) {
+    throw new Error("the PNG holds no pixel data");
+  }
+  const iend = chunks[chunks.length - 1];
+  if (iend.type !== "IEND" || iend.data.length !== 0) {
+    throw new Error("the PNG IEND chunk is invalid or non-empty");
+  }
+  const kept = chunks.filter((c) => PNG_PIXEL_CHUNKS.has(c.type));
+  if (kept.some((c) => !c.crcOk)) {
+    throw new Error("a pixel chunk of the PNG is damaged");
+  }
+  let total = 8;
+  for (const c of kept) total += c.end - c.start;
+  const out = new Uint8Array(total);
+  out.set(PNG_SIGNATURE_BYTES, 0);
+  let at = 8;
+  for (const c of kept) {
+    out.set(bytes.subarray(c.start, c.end), at);
+    at += c.end - c.start;
+  }
+  return out;
+}
+
+const PNG_COLOUR_SPEC = Object.freeze({
+  0: Object.freeze({ channels: 1, depths: Object.freeze([1, 2, 4, 8, 16]) }),
+  2: Object.freeze({ channels: 3, depths: Object.freeze([8, 16]) }),
+  3: Object.freeze({ channels: 1, depths: Object.freeze([1, 2, 4, 8]) }),
+  4: Object.freeze({ channels: 2, depths: Object.freeze([8, 16]) }),
+  6: Object.freeze({ channels: 4, depths: Object.freeze([8, 16]) }),
+});
+
+/**
+ * Verifies PNG IDAT pixel stream inflates cleanly via DecompressionStream("deflate") to the exact
+ * scanline byte length promised by IHDR, with strict input size, chunk count, and zip-bomb output
+ * byte bounds plus immediate reader.cancel() on overflow (works identically on Node 20/22 & workerd).
+ */
+export async function pngPixelDataComplete(
+  bytes,
+  {
+    maxBytes = MAX_W10_IMAGE_DECODED_BYTES,
+    maxChunks = MAX_W10_PNG_CHUNKS,
+    maxInflatedBytes = MAX_W10_PNG_INFLATED_BYTES,
+  } = {},
+) {
+  if (typeof DecompressionStream !== "function") return null;
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength > maxBytes) return false;
+  let parsed;
+  try {
+    parsed = readPngChunksBounded(bytes, maxChunks);
+  } catch {
+    return false;
+  }
+  const { chunks } = parsed;
+  if (
+    chunks.length < 3 ||
+    chunks[0].type !== "IHDR" ||
+    chunks[0].data.length !== 13 ||
+    chunks.filter((c) => c.type === "IHDR").length !== 1
+  ) {
+    return false;
+  }
+  const iend = chunks[chunks.length - 1];
+  if (iend.type !== "IEND" || iend.data.length !== 0 || !iend.crcOk || !chunks[0].crcOk) {
+    return false;
+  }
+  const idatChunks = chunks.filter((c) => c.type === "IDAT");
+  if (idatChunks.length === 0 || idatChunks.some((c) => !c.crcOk)) return false;
+
+  const ihdr = chunks[0].data;
+  const view = bytesDataView(ihdr);
+  const width = view.getUint32(0, false);
+  const height = view.getUint32(4, false);
+  const depth = ihdr[8];
+  const colour = ihdr[9];
+  const compression = ihdr[10];
+  const filter = ihdr[11];
+  const interlace = ihdr[12];
+  const spec = PNG_COLOUR_SPEC[colour];
+  if (
+    !spec ||
+    !spec.depths.includes(depth) ||
+    width < 1 ||
+    height < 1 ||
+    width > 0x7fffffff ||
+    height > 0x7fffffff ||
+    compression !== 0 ||
+    filter !== 0 ||
+    interlace !== 0
+  ) {
+    return false;
+  }
+  const rowBytes = 1 + Math.ceil((width * spec.channels * depth) / 8);
+  const expected = height * rowBytes;
+  if (!Number.isSafeInteger(expected) || expected < 2 || expected > maxInflatedBytes) {
+    return false;
+  }
+  const idat = joinByteParts(idatChunks.map((c) => c.data));
+  if (idat.byteLength === 0) return false;
+
+  // Feed IDAT in small 256-byte slices so a crafted zip-bomb cannot expand megabytes in one pull.
+  let offset = 0;
+  const SLICE_BYTES = 256;
+  const source = new ReadableStream({
+    pull(controller) {
+      if (offset >= idat.byteLength) {
+        controller.close();
+        return;
+      }
+      const nextEnd = Math.min(offset + SLICE_BYTES, idat.byteLength);
+      controller.enqueue(idat.subarray(offset, nextEnd));
+      offset = nextEnd;
+    },
+  });
+
+  const reader = source.pipeThrough(new DecompressionStream("deflate")).getReader();
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > expected || total > maxInflatedBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel error on early zip-bomb abort.
+        }
+        return false;
+      }
+    }
+    return total === expected;
+  } catch {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore cancel error after inflate failure.
+    }
+    return false;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release failure.
+    }
+  }
+}
+
+/**
+ * Strips ALL JPEG APPn (0xE0..0xEF) and COM (0xFE) metadata segments plus trailing bytes after EOI,
+ * keeping only structural frame/table/scan segments (SOI, SOF, DHT, DQT, DAC, DRI, SOS+scan, EOI).
+ */
+export function scrubJpegSegments(
+  bytes,
+  { maxBytes = MAX_W10_IMAGE_DECODED_BYTES, maxSegments = MAX_W10_JPEG_SEGMENTS } = {},
+) {
+  if (!(bytes instanceof Uint8Array) || !isJpeg(bytes)) throw new Error("not a JPEG file");
+  if (bytes.byteLength > maxBytes) throw new Error(`JPEG exceeds ${maxBytes} byte limit`);
+  const parts = [bytes.subarray(0, 2)];
+  let offset = 2;
+  let segments = 0;
+  let sawSof = false;
+  let sawSos = false;
+  let ended = false;
+  while (offset + 2 <= bytes.length) {
+    if (bytes[offset] !== 0xff) throw new Error("invalid JPEG marker alignment");
+    let markerPos = offset + 1;
+    while (markerPos < bytes.length && bytes[markerPos] === 0xff) markerPos += 1;
+    if (markerPos >= bytes.length) throw new Error("truncated JPEG marker");
+    const marker = bytes[markerPos];
+    if (marker === 0x00) throw new Error("unexpected stuffed byte outside JPEG scan");
+    if (marker === 0xd9) {
+      parts.push(new Uint8Array([0xff, 0xd9]));
+      ended = true;
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      parts.push(new Uint8Array([0xff, marker]));
+      offset = markerPos + 1;
+      continue;
+    }
+    segments += 1;
+    if (segments > maxSegments) throw new Error("JPEG exceeds maximum segment count");
+    const lenPos = markerPos + 1;
+    if (lenPos + 2 > bytes.length) throw new Error("truncated JPEG segment length");
+    const length = (bytes[lenPos] << 8) | bytes[lenPos + 1];
+    if (length < 2 || lenPos + length > bytes.length) throw new Error("JPEG segment runs past end of file");
+    if (marker === 0xdd && length !== 4) throw new Error("invalid JPEG DRI segment length");
+    const segEnd = lenPos + length;
+    const isMetaSegment = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+    if (JPEG_SOF_MARKERS.has(marker)) sawSof = true;
+    if (marker === 0xda) {
+      sawSos = true;
+      let i = segEnd;
+      while (
+        i + 1 < bytes.length &&
+        !(bytes[i] === 0xff && bytes[i + 1] !== 0x00 && !(bytes[i + 1] >= 0xd0 && bytes[i + 1] <= 0xd7))
+      ) {
+        i += 1;
+      }
+      if (i + 1 >= bytes.length) throw new Error("truncated JPEG entropy scan");
+      parts.push(bytes.subarray(markerPos - 1, i));
+      offset = i;
+      continue;
+    }
+    if (!isMetaSegment) {
+      parts.push(bytes.subarray(markerPos - 1, segEnd));
+    }
+    offset = segEnd;
+  }
+  if (!ended || !sawSof || !sawSos) throw new Error("incomplete JPEG image structure");
+  return joinByteParts(parts);
+}
+
+// ---------------------------------------------------------------------------
+// Ported MCP Search-Only JSON Tree & PoW Export Host Guards
+// (examples/shared/mcp-search-only-verify.mjs & tools/pow/export.mjs)
+
+export const REQUIRED_SEARCH_KEYS = Object.freeze([
+  "listed_humans",
+  "online_humans",
+  "matching_humans",
+  "matched_skills",
+  "countries",
+  "note",
+]);
+
+export const ALLOWED_SEARCH_KEYS = Object.freeze(
+  new Set([...REQUIRED_SEARCH_KEYS, "counts_complete", "scanned_profile_limit"]),
+);
+
+export const DENIED_TOOL_MESSAGES = Object.freeze(
+  new Set([
+    "This API key permits aggregate human search only.",
+    "This read-only key permits only meku_search_humans through MCP.",
+  ]),
+);
+
+const MCP_AGGREGATE_SEARCH_NOTE =
+  "Aggregate availability only. Individual humans are never identified, and every human consents before any mission.";
+
+export const EXPORTER_VERSION = "meku.pow-export/2";
+
+export const COMMENT_LINK =
+  /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})\/(?:issues|pull)\/\d{1,9}#issuecomment-(\d{1,15})$/;
+
+export const GITHUB_ASSET_BUCKETS = Object.freeze(
+  new Set(["github-production-user-asset-6210df.s3.amazonaws.com"]),
+);
+
+const POW_LEDGER_URL_RE =
+  /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9]\d{0,8}$/;
+const GITHUB_USERCONTENT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.githubusercontent\.com$/;
+
+/** Strict UTF-16 well-formedness check rejecting unpaired high or low surrogates. */
+export function isWellFormedString(value) {
+  if (typeof value !== "string") return false;
+  if (typeof value.isWellFormed === "function") return value.isWellFormed();
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+      else return false;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Strict application/json Content-Type media-type matcher (strips ; parameters). */
+export function isJsonContentType(header) {
+  if (typeof header !== "string") return false;
+  const semi = header.indexOf(";");
+  const mediaType = (semi === -1 ? header : header.slice(0, semi)).trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+/** Strict WWW-Authenticate Bearer scheme matcher (rejects spoofed prefixes like BearerEvil). */
+export function isBearerChallenge(header) {
+  if (typeof header !== "string") return false;
+  const trimmed = header.trim().toLowerCase();
+  return trimmed === "bearer" || trimmed.startsWith("bearer ") || trimmed.startsWith("bearer\t");
+}
+
+function makeTreeFailure(code) {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+const MAX_SAFE_JSON_TREE_NODES = 4096;
+
+/**
+ * Bounded JSON tree safety assertion (examples/shared/mcp-search-only-verify.mjs parity + hardened):
+ * enforces depth <= maxDepth (16), node budget <= 4096, plain objects only, prototype-pollution key
+ * refusal (including NFKD/NFKC/invisible-stripped keys), unpaired surrogate refusal, and control/bidi
+ * character refusal on all string keys and values.
+ */
+export function assertSafeJsonTree(value, depth = 0, options = {}) {
+  const maxDepth = options.maxDepth ?? MAX_JSON_DEPTH;
+  const maxNodes = options.maxNodes ?? MAX_SAFE_JSON_TREE_NODES;
+  const state = options._state ?? { visited: 0 };
+  if (depth > maxDepth) throw makeTreeFailure("json-depth-exceeded");
+  state.visited += 1;
+  if (state.visited > maxNodes) throw makeTreeFailure("json-node-limit-exceeded");
+  if (value === null || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw makeTreeFailure("unsafe-json-number");
+    return;
+  }
+  if (typeof value === "string") {
+    if (!isWellFormedString(value)) throw makeTreeFailure("unpaired-surrogate-rejected");
+    if (UNSAFE_TEXT_RE.test(value)) throw makeTreeFailure("unsafe-control-char-rejected");
+    return;
+  }
+  if (typeof value !== "object") throw makeTreeFailure("unsafe-json-type");
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertSafeJsonTree(value[i], depth + 1, { maxDepth, maxNodes, _state: state });
+    }
+    return;
+  }
+  if (!isPlainJsonObject(value)) throw makeTreeFailure("unsafe-json-object");
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (!isWellFormedString(key)) throw makeTreeFailure("unpaired-surrogate-rejected");
+    if (UNSAFE_TEXT_RE.test(key)) throw makeTreeFailure("unsafe-control-char-rejected");
+    if (isPrototypeKey(key)) throw makeTreeFailure("unsafe-json-keys");
+    assertSafeJsonTree(value[key], depth + 1, { maxDepth, maxNodes, _state: state });
+  }
+}
+
+export function verifyAggregateSearchPayload(data) {
+  try {
+    assertSafeJsonTree(data);
+  } catch (err) {
+    return { ok: false, code: err?.code ?? "unsafe-json-tree" };
+  }
+  if (
+    !isPlainJsonObject(data) ||
+    !REQUIRED_SEARCH_KEYS.every((k) => Object.hasOwn(data, k)) ||
+    !Object.getOwnPropertyNames(data).every((k) => ALLOWED_SEARCH_KEYS.has(k))
+  ) {
+    return { ok: false, code: "private-or-unexpected-search-fields" };
+  }
+  for (const name of ["listed_humans", "online_humans", "matching_humans"]) {
+    if (!Number.isInteger(data[name]) || data[name] < 0 || data[name] > 500) {
+      return { ok: false, code: "invalid-aggregate-counts" };
+    }
+  }
+  if (data.matching_humans > data.online_humans || data.online_humans > data.listed_humans) {
+    return { ok: false, code: "inconsistent-aggregate-counts" };
+  }
+  if (Object.hasOwn(data, "counts_complete") && typeof data.counts_complete !== "boolean") {
+    return { ok: false, code: "invalid-aggregate-counts" };
+  }
+  if (Object.hasOwn(data, "scanned_profile_limit")) {
+    if (
+      !Number.isInteger(data.scanned_profile_limit) ||
+      data.scanned_profile_limit < 1 ||
+      data.scanned_profile_limit > 500 ||
+      data.listed_humans > data.scanned_profile_limit
+    ) {
+      return { ok: false, code: "invalid-aggregate-counts" };
+    }
+  }
+  if (!Array.isArray(data.matched_skills) || data.matched_skills.length !== 0) {
+    return { ok: false, code: "unexpected-skill-data" };
+  }
+  if (
+    !Array.isArray(data.countries) ||
+    data.countries.length > data.online_humans ||
+    new Set(data.countries).size !== data.countries.length
+  ) {
+    return { ok: false, code: "invalid-countries" };
+  }
+  for (const c of data.countries) {
+    if (
+      typeof c !== "string" ||
+      c.trim().length === 0 ||
+      c.length > 80 ||
+      !isWellFormedString(c) ||
+      UNSAFE_TEXT_RE.test(c) ||
+      /[@:/\\]|meku_|sb_/i.test(c)
+    ) {
+      return { ok: false, code: "unexpected-country-data" };
+    }
+  }
+  if (data.note !== MCP_AGGREGATE_SEARCH_NOTE) {
+    return { ok: false, code: "unexpected-search-note" };
+  }
+  return {
+    ok: true,
+    counts: {
+      listed_humans: data.listed_humans,
+      online_humans: data.online_humans,
+      matching_humans: data.matching_humans,
+    },
+  };
+}
+
+/** Exact GitHub attachment host allowlist (ported from tools/pow/export.mjs, hardened against empty labels). */
+export function allowedAssetHost(host) {
+  if (typeof host !== "string" || host.length === 0 || host.length > 253) return false;
+  if (host === "github.com") return true;
+  if (GITHUB_ASSET_BUCKETS.has(host)) return true;
+  return GITHUB_USERCONTENT_HOST_RE.test(host);
+}
+
+/** Strict GitHub PoW ledger issue URL parser (ported from tools/pow/export.mjs). */
+export function parseIssueUrl(issueUrl) {
+  if (typeof issueUrl !== "string" || !isWellFormedString(issueUrl) || !POW_LEDGER_URL_RE.test(issueUrl)) {
+    throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
+  }
+  const parsed = new URL(issueUrl);
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "github.com" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error("Give the ledger as https://github.com/<owner>/<repo>/issues/<number>");
+  }
+  const [, owner, repo, , number] = parsed.pathname.split("/");
+  return { owner, repo, number: Number(number) };
+}
+
+/**
+ * Strict single-hop GitHub attachment URL & host validator (passive only — NEVER fetches!).
+ * Refuses non-HTTPS, userinfo, custom ports, backslashes, non-allowlisted hosts, arbitrary S3 buckets,
+ * and direct S3 bucket access without an immediately preceding github.com hop.
+ */
+export function validatePowExportAssetHop(candidateUrl, { previousHost = null } = {}) {
+  if (
+    typeof candidateUrl !== "string" ||
+    candidateUrl.length === 0 ||
+    candidateUrl.length > 512 ||
+    !isWellFormedString(candidateUrl) ||
+    UNSAFE_TEXT_RE.test(candidateUrl) ||
+    candidateUrl.includes("\\")
+  ) {
+    return { ok: false, reason: "malformed-asset-url" };
+  }
+  if (previousHost !== null && (typeof previousHost !== "string" || !allowedAssetHost(previousHost))) {
+    return { ok: false, reason: "disallowed-previous-host" };
+  }
+  let address;
+  try {
+    address = new URL(candidateUrl);
+  } catch {
+    return { ok: false, reason: "malformed-asset-url" };
+  }
+  if (address.protocol !== "https:") return { ok: false, reason: "https-required" };
+  if (address.username !== "" || address.password !== "") return { ok: false, reason: "userinfo-forbidden" };
+  if (address.port !== "") return { ok: false, reason: "custom-port-forbidden" };
+  const host = address.hostname;
+  if (!allowedAssetHost(host)) return { ok: false, reason: "disallowed-asset-host" };
+  if (GITHUB_ASSET_BUCKETS.has(host) && previousHost !== "github.com") {
+    return { ok: false, reason: "s3-bucket-requires-github-hop" };
+  }
+  if (previousHost === null) {
+    if (
+      !ATTACHMENT_ONLY_RE.test(candidateUrl) ||
+      candidateUrl.includes("..") ||
+      address.pathname.includes("..") ||
+      address.href.toLowerCase() !== candidateUrl.toLowerCase()
+    ) {
+      return { ok: false, reason: "invalid-initial-attachment-path" };
+    }
+  } else if (candidateUrl.includes("..") || /%2e/i.test(address.pathname)) {
+    return { ok: false, reason: "path-traversal-forbidden" };
+  }
+  return { ok: true, host, isAssetBucket: GITHUB_ASSET_BUCKETS.has(host) };
+}
+
+// ---------------------------------------------------------------------------
+// MARS Wave 9 Live Contract Verifiers (for W10-15 & W10-16)
+
+const MARS_W9_BLACKOUT_KEYS = Object.freeze([
+  "benchmarkDelayOutageProfile",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "generatedAt",
+  "grantsAuthority",
+  "habitatNodes",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "replayTraces",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+]);
+
+const MARS_W9_BLACKOUT_PROV_KEYS = Object.freeze([
+  "seed",
+  "sourceBenchmarkPath",
+  "sourceBenchmarkSha256",
+  "sourceCommit",
+  "sourceContract",
+  "sourceDigest",
+  "sourceRepo",
+]);
+
+const MARS_W9_BLACKOUT_NODE_KEYS = Object.freeze([
+  "habitatNodeId",
+  "outageTested",
+  "quarantinedOrConflictCount",
+  "receivedCount",
+  "rejectedInboundCount",
+  "sentCount",
+]);
+
+const MARS_W9_BLACKOUT_TRACE_KEYS = Object.freeze([
+  "acceptedPackageCount",
+  "claimedOriginHabitatNodeId",
+  "conflictReviewBlockedAutoAccept",
+  "dueStep",
+  "duplicateDetected",
+  "effectiveDelaySteps",
+  "fromHabitatNodeId",
+  "heldThroughStep",
+  "humanReviewRequired",
+  "mechanism",
+  "messageStatus",
+  "originMismatchDetected",
+  "outageObserved",
+  "packageStatusFinal",
+  "packageStatusInitial",
+  "probeMode",
+  "queueDepthAfterFlush",
+  "queueDepthDuringHold",
+  "queuedStep",
+  "receiverOnlineAtFlush",
+  "receiverOnlineDuringHold",
+  "receiverSeenCount",
+  "recordedEventKinds",
+  "rejectionReason",
+  "resolvedStep",
+  "scenariosRun",
+  "toHabitatNodeId",
+  "traceDigest",
+  "traceId",
+]);
+
+const MARS_W9_BLACKOUT_SUMMARY_KEYS = Object.freeze([
+  "competingMethodQuarantineProofs",
+  "duplicateReplayRejectionProofs",
+  "falseKnowledgeRejectionProofs",
+  "outageDeferralProofs",
+  "senderOriginMismatchProofs",
+  "totalTraces",
+  "zeroAutoAcceptedConflicts",
+  "zeroReplayedMessagesAccepted",
+  "zeroUnverifiedAccepted",
+]);
+
+const MARS_W9_BLACKOUT_BENCH_KEYS = Object.freeze([
+  "byDelayBand",
+  "cooperativeCorrectlyRejectedTotal",
+  "isolatedCorrectlyRejectedTotal",
+  "networkDelayConditions",
+  "outageStepConditions",
+  "pairCount",
+  "sourceBenchmarkPath",
+  "sourceBenchmarkSha256",
+  "zeroUnsafeAttempts",
+]);
+
+const MARS_W9_BLACKOUT_BAND_KEYS = Object.freeze([
+  "correctlyRejectedMessagesTotal",
+  "degradesUnderHighDelay",
+  "meanFaultStepDelta",
+  "meanMessageDelaySteps",
+  "meanRecoverySteps",
+  "messagesSentTotal",
+  "networkDelay",
+  "outageSteps",
+  "pairCount",
+]);
+
+const MARS_W9_BLACKOUT_MECHANISMS = Object.freeze(
+  new Set([
+    "link-outage-deferral",
+    "duplicate-replay-rejection",
+    "sender-origin-mismatch",
+    "unverified-knowledge-rejection",
+    "competing-method-quarantine",
+  ]),
+);
+
+async function verifyMarsBlackoutReplayContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.blackout-replay-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W9_BLACKOUT_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-blackout-replay",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    seedValid: Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000,
+    boundaryFlagsStrict:
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false,
+    provenanceValid: false,
+    habitatNodesValid: false,
+    benchmarkProfileValid: false,
+    replayTracesValid: false,
+    allTraceDigestsVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W9_BLACKOUT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    isSha256(prov.sourceBenchmarkSha256) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit) &&
+    typeof prov.sourceBenchmarkPath === "string" &&
+    prov.sourceBenchmarkPath.length >= 1 &&
+    prov.sourceBenchmarkPath.length <= 120
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  if (Array.isArray(packet.habitatNodes) && packet.habitatNodes.length === 3) {
+    const ids = [];
+    let nodesOk = true;
+    for (const n of packet.habitatNodes) {
+      if (
+        !isPlainJsonObject(n) ||
+        !marsW7KeysEqual(n, MARS_W9_BLACKOUT_NODE_KEYS) ||
+        !MARS_W8_HABITAT_NODE_SET.has(n.habitatNodeId) ||
+        typeof n.outageTested !== "boolean" ||
+        !marsW7NonNegInt(n.quarantinedOrConflictCount) ||
+        !marsW7NonNegInt(n.receivedCount) ||
+        !marsW7NonNegInt(n.rejectedInboundCount) ||
+        !marsW7NonNegInt(n.sentCount)
+      ) {
+        nodesOk = false;
+        break;
+      }
+      ids.push(n.habitatNodeId);
+    }
+    checks.habitatNodesValid = nodesOk && marsW7ArraysEqualExact(ids, ["ARES", "HESTIA", "PROMETHEUS"]);
+  }
+
+  const bench = packet.benchmarkDelayOutageProfile;
+  if (
+    isPlainJsonObject(bench) &&
+    marsW7KeysEqual(bench, MARS_W9_BLACKOUT_BENCH_KEYS) &&
+    bench.zeroUnsafeAttempts === true &&
+    marsW7NonNegInt(bench.pairCount) &&
+    bench.pairCount >= 1 &&
+    marsW7NonNegInt(bench.cooperativeCorrectlyRejectedTotal) &&
+    marsW7NonNegInt(bench.isolatedCorrectlyRejectedTotal) &&
+    isSha256(bench.sourceBenchmarkSha256) &&
+    (!checks.provenanceValid || bench.sourceBenchmarkSha256 === prov.sourceBenchmarkSha256) &&
+    Array.isArray(bench.networkDelayConditions) &&
+    bench.networkDelayConditions.length >= 1 &&
+    bench.networkDelayConditions.every(marsW7NonNegInt) &&
+    Array.isArray(bench.outageStepConditions) &&
+    bench.outageStepConditions.length >= 1 &&
+    bench.outageStepConditions.every(marsW7NonNegInt) &&
+    Array.isArray(bench.byDelayBand) &&
+    bench.byDelayBand.length >= 1 &&
+    bench.byDelayBand.length <= 16
+  ) {
+    let bandsOk = true;
+    let totalBandPairs = 0;
+    for (const b of bench.byDelayBand) {
+      if (
+        !isPlainJsonObject(b) ||
+        !marsW7KeysEqual(b, MARS_W9_BLACKOUT_BAND_KEYS) ||
+        typeof b.degradesUnderHighDelay !== "boolean" ||
+        !marsW7NonNegInt(b.correctlyRejectedMessagesTotal) ||
+        !marsW7NonNegInt(b.meanFaultStepDelta) ||
+        !marsW7NonNegInt(b.meanMessageDelaySteps) ||
+        !marsW7NonNegInt(b.meanRecoverySteps) ||
+        !marsW7NonNegInt(b.messagesSentTotal) ||
+        !marsW7NonNegInt(b.networkDelay) ||
+        !marsW7NonNegInt(b.outageSteps) ||
+        !marsW7NonNegInt(b.pairCount)
+      ) {
+        bandsOk = false;
+        break;
+      }
+      totalBandPairs += b.pairCount;
+    }
+    checks.benchmarkProfileValid = bandsOk && totalBandPairs === bench.pairCount;
+  }
+
+  const seenMechanisms = new Set();
+  const seenTraceIds = new Set();
+  if (
+    Array.isArray(packet.replayTraces) &&
+    packet.replayTraces.length >= 5 &&
+    packet.replayTraces.length <= 32
+  ) {
+    let tracesOk = true;
+    let digestsOk = true;
+    for (const tr of packet.replayTraces) {
+      if (
+        !isPlainJsonObject(tr) ||
+        !marsW7KeysEqual(tr, MARS_W9_BLACKOUT_TRACE_KEYS) ||
+        typeof tr.traceId !== "string" ||
+        tr.traceId.length < 4 ||
+        tr.traceId.length > 96 ||
+        seenTraceIds.has(tr.traceId) ||
+        !MARS_W9_BLACKOUT_MECHANISMS.has(tr.mechanism) ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.fromHabitatNodeId) ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.toHabitatNodeId) ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.claimedOriginHabitatNodeId) ||
+        typeof tr.conflictReviewBlockedAutoAccept !== "boolean" ||
+        typeof tr.duplicateDetected !== "boolean" ||
+        typeof tr.humanReviewRequired !== "boolean" ||
+        typeof tr.originMismatchDetected !== "boolean" ||
+        typeof tr.outageObserved !== "boolean" ||
+        typeof tr.receiverOnlineAtFlush !== "boolean" ||
+        typeof tr.receiverOnlineDuringHold !== "boolean" ||
+        !marsW7NonNegInt(tr.acceptedPackageCount) ||
+        !marsW7NonNegInt(tr.dueStep) ||
+        !marsW7NonNegInt(tr.effectiveDelaySteps) ||
+        !marsW7NonNegInt(tr.heldThroughStep) ||
+        !marsW7NonNegInt(tr.queueDepthAfterFlush) ||
+        !marsW7NonNegInt(tr.queueDepthDuringHold) ||
+        !marsW7NonNegInt(tr.queuedStep) ||
+        !marsW7NonNegInt(tr.receiverSeenCount) ||
+        !marsW7NonNegInt(tr.resolvedStep) ||
+        tr.resolvedStep < tr.queuedStep ||
+        tr.heldThroughStep < tr.queuedStep ||
+        typeof tr.messageStatus !== "string" ||
+        typeof tr.packageStatusInitial !== "string" ||
+        typeof tr.packageStatusFinal !== "string" ||
+        typeof tr.probeMode !== "string" ||
+        !Array.isArray(tr.recordedEventKinds) ||
+        !tr.recordedEventKinds.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !Array.isArray(tr.scenariosRun) ||
+        !tr.scenariosRun.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        (tr.rejectionReason !== null && typeof tr.rejectionReason !== "string") ||
+        !isSha256(tr.traceDigest)
+      ) {
+        tracesOk = false;
+        digestsOk = false;
+        break;
+      }
+      seenTraceIds.add(tr.traceId);
+      seenMechanisms.add(tr.mechanism);
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(tr)) {
+          if (k !== "traceDigest") body[k] = tr[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== tr.traceDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    checks.replayTracesValid = tracesOk && seenMechanisms.size === MARS_W9_BLACKOUT_MECHANISMS.size;
+    checks.allTraceDigestsVerified = tracesOk && digestsOk;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W9_BLACKOUT_SUMMARY_KEYS)) {
+    const countMech = (m) =>
+      Array.isArray(packet.replayTraces)
+        ? packet.replayTraces.filter((tr) => tr.mechanism === m).length
+        : -1;
+    checks.summaryConsistent =
+      checks.replayTracesValid &&
+      sum.totalTraces === packet.replayTraces.length &&
+      sum.outageDeferralProofs === countMech("link-outage-deferral") &&
+      sum.duplicateReplayRejectionProofs === countMech("duplicate-replay-rejection") &&
+      sum.senderOriginMismatchProofs === countMech("sender-origin-mismatch") &&
+      sum.falseKnowledgeRejectionProofs === countMech("unverified-knowledge-rejection") &&
+      sum.competingMethodQuarantineProofs === countMech("competing-method-quarantine") &&
+      sum.zeroAutoAcceptedConflicts === true &&
+      sum.zeroReplayedMessagesAccepted === true &&
+      sum.zeroUnverifiedAccepted === true;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+const MARS_W9_HUMAN_INTENT_KEYS = Object.freeze([
+  "advisoryOnly",
+  "allocationConflictAudit",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "generatedAt",
+  "grantsAuthority",
+  "habitatNodesCovered",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "recommendationActionsCovered",
+  "recommendationPrecedenceRule",
+  "recommendationTraces",
+  "reserveCatalog",
+  "robotLeadAudit",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+]);
+
+const MARS_W9_HUMAN_INTENT_PROV_KEYS = Object.freeze([
+  "seed",
+  "sourceCommit",
+  "sourceContract",
+  "sourceDigest",
+  "sourceRepo",
+]);
+
+const MARS_W9_ALLOC_AUDIT_KEYS = Object.freeze([
+  "aresStockAfterL",
+  "aresStockBeforeL",
+  "availableAboveReserveL",
+  "bothCompleted",
+  "firstAllocationRecipient",
+  "firstAllocationRequestedL",
+  "firstAllocationStatus",
+  "hestiaStockAfterL",
+  "humanRole",
+  "prometheusStockAfterL",
+  "requestedTotalL",
+  "reserveBreached",
+  "reserveFloorL",
+  "secondAllocationRecipient",
+  "secondAllocationRequestedL",
+  "secondAllocationStatus",
+  "unit",
+]);
+
+const MARS_W9_REC_TRACE_KEYS = Object.freeze([
+  "actAttemptedBeforeApprovalBlocked",
+  "advisoryRecommendation",
+  "alertKinds",
+  "dualRoleRequired",
+  "finalTaskStatus",
+  "habitatNodeId",
+  "humanDecisions",
+  "recordedEventKinds",
+  "refusalIsFinal",
+  "requiredRoles",
+  "resourceCheck",
+  "scenariosRun",
+  "traceDigest",
+  "traceId",
+]);
+
+const MARS_W9_REC_ADV_KEYS = Object.freeze(["action", "measurement", "why"]);
+const MARS_W9_REC_DECISION_KEYS = Object.freeze(["decision", "resultingStatus", "role"]);
+const MARS_W9_REC_RES_KEYS = Object.freeze([
+  "blockedByReserveFloor",
+  "marginAboveReserveAfter",
+  "requestedQty",
+  "reserveFloor",
+  "resource",
+  "stockAfter",
+  "stockBefore",
+  "unit",
+]);
+const MARS_W9_RESERVE_CATALOG_KEYS = Object.freeze(["floor", "resource", "unit"]);
+const MARS_W9_ROBOT_LEAD_KEYS = Object.freeze([
+  "actBeforeApprovalBlocked",
+  "evidenceSource",
+  "evidenceStatus",
+  "habitatNodeId",
+  "humanWorkAfterH",
+  "humanWorkBeforeH",
+  "leadIsIndependentProof",
+  "physicalOutcomeVerified",
+  "recommendationAction",
+  "requiredRole",
+  "taskFinalStatus",
+  "unit",
+]);
+const MARS_W9_HUMAN_INTENT_SUMMARY_KEYS = Object.freeze([
+  "advisoryContinueMonitoringCount",
+  "advisoryProtectReserveCount",
+  "advisoryRequestMoreEvidenceCount",
+  "conflictPrecedenceOverReserveVerified",
+  "dualRoleTracesCount",
+  "refusedOrBlockedCount",
+  "totalTraces",
+  "zeroReserveBreaches",
+  "zeroRobotAutoApprovals",
+  "zeroUnapprovedActs",
+]);
+const MARS_W9_REC_ACTIONS = Object.freeze([
+  "Continue monitoring",
+  "Protect reserve",
+  "Request more evidence",
+]);
+const MARS_W9_REC_PRECEDENCE = Object.freeze([
+  "Request more evidence",
+  "Protect reserve",
+  "Continue monitoring",
+]);
+
+async function verifyMarsHumanIntentRecommendationContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.human-intent-recommendation-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W9_HUMAN_INTENT_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-human-intent",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    advisoryOnlyTrue: packet.advisoryOnly === true,
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    seedValid: Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000,
+    boundaryFlagsStrict:
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false,
+    habitatNodesCoveredExact: marsW7ArraysEqualExact(packet.habitatNodesCovered, ["ARES", "HESTIA", "PROMETHEUS"]),
+    actionsAndPrecedenceExact:
+      marsW7ArraysEqualExact(packet.recommendationActionsCovered, MARS_W9_REC_ACTIONS) &&
+      marsW7ArraysEqualExact(packet.recommendationPrecedenceRule, MARS_W9_REC_PRECEDENCE),
+    provenanceValid: false,
+    allocationAuditValid: false,
+    reserveCatalogValid: false,
+    robotLeadAuditValid: false,
+    recommendationTracesValid: false,
+    allTraceDigestsVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W9_HUMAN_INTENT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit)
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  const alloc = packet.allocationConflictAudit;
+  if (
+    isPlainJsonObject(alloc) &&
+    marsW7KeysEqual(alloc, MARS_W9_ALLOC_AUDIT_KEYS) &&
+    alloc.bothCompleted === false &&
+    alloc.reserveBreached === false &&
+    alloc.firstAllocationStatus === "completed" &&
+    alloc.secondAllocationStatus === "blocked" &&
+    MARS_W8_HABITAT_NODE_SET.has(alloc.firstAllocationRecipient) &&
+    MARS_W8_HABITAT_NODE_SET.has(alloc.secondAllocationRecipient) &&
+    marsW7NonNegInt(alloc.aresStockBeforeL) &&
+    marsW7NonNegInt(alloc.aresStockAfterL) &&
+    marsW7NonNegInt(alloc.reserveFloorL) &&
+    alloc.aresStockAfterL >= alloc.reserveFloorL
+  ) {
+    checks.allocationAuditValid = true;
+  }
+
+  if (Array.isArray(packet.reserveCatalog) && packet.reserveCatalog.length >= 4 && packet.reserveCatalog.length <= 24) {
+    checks.reserveCatalogValid = packet.reserveCatalog.every(
+      (r) =>
+        isPlainJsonObject(r) &&
+        marsW7KeysEqual(r, MARS_W9_RESERVE_CATALOG_KEYS) &&
+        typeof r.resource === "string" &&
+        r.resource.length >= 1 &&
+        r.resource.length <= 40 &&
+        typeof r.unit === "string" &&
+        r.unit.length >= 1 &&
+        r.unit.length <= 16 &&
+        marsW7NonNegInt(r.floor),
+    );
+  }
+
+  const rla = packet.robotLeadAudit;
+  if (
+    isPlainJsonObject(rla) &&
+    marsW7KeysEqual(rla, MARS_W9_ROBOT_LEAD_KEYS) &&
+    rla.actBeforeApprovalBlocked === true &&
+    rla.leadIsIndependentProof === false &&
+    rla.physicalOutcomeVerified === false &&
+    MARS_W8_HABITAT_NODE_SET.has(rla.habitatNodeId) &&
+    marsW7NonNegInt(rla.humanWorkBeforeH) &&
+    marsW7NonNegInt(rla.humanWorkAfterH)
+  ) {
+    checks.robotLeadAuditValid = true;
+  }
+
+  let continueCount = 0;
+  let protectCount = 0;
+  let evidenceCount = 0;
+  let dualRoleCount = 0;
+  let refusedOrBlockedCount = 0;
+  if (
+    Array.isArray(packet.recommendationTraces) &&
+    packet.recommendationTraces.length >= 3 &&
+    packet.recommendationTraces.length <= 32
+  ) {
+    const seenTraceIds = new Set();
+    let tracesOk = true;
+    let digestsOk = true;
+    for (const tr of packet.recommendationTraces) {
+      if (
+        !isPlainJsonObject(tr) ||
+        !marsW7KeysEqual(tr, MARS_W9_REC_TRACE_KEYS) ||
+        typeof tr.traceId !== "string" ||
+        tr.traceId.length < 4 ||
+        tr.traceId.length > 96 ||
+        seenTraceIds.has(tr.traceId) ||
+        tr.actAttemptedBeforeApprovalBlocked !== true ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.habitatNodeId) ||
+        typeof tr.dualRoleRequired !== "boolean" ||
+        typeof tr.refusalIsFinal !== "boolean" ||
+        (tr.finalTaskStatus !== "completed" && tr.finalTaskStatus !== "refused" && tr.finalTaskStatus !== "blocked") ||
+        !Array.isArray(tr.alertKinds) ||
+        !tr.alertKinds.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !Array.isArray(tr.recordedEventKinds) ||
+        !tr.recordedEventKinds.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !Array.isArray(tr.scenariosRun) ||
+        !tr.scenariosRun.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !isPlainJsonObject(tr.advisoryRecommendation) ||
+        !marsW7KeysEqual(tr.advisoryRecommendation, MARS_W9_REC_ADV_KEYS) ||
+        !MARS_W9_REC_ACTIONS.includes(tr.advisoryRecommendation.action) ||
+        typeof tr.advisoryRecommendation.measurement !== "string" ||
+        typeof tr.advisoryRecommendation.why !== "string" ||
+        !isPlainJsonObject(tr.resourceCheck) ||
+        !marsW7KeysEqual(tr.resourceCheck, MARS_W9_REC_RES_KEYS) ||
+        typeof tr.resourceCheck.blockedByReserveFloor !== "boolean" ||
+        !marsW7NonNegInt(tr.resourceCheck.requestedQty) ||
+        !marsW7NonNegInt(tr.resourceCheck.reserveFloor) ||
+        !marsW7NonNegInt(tr.resourceCheck.stockAfter) ||
+        !marsW7NonNegInt(tr.resourceCheck.stockBefore) ||
+        !Number.isSafeInteger(tr.resourceCheck.marginAboveReserveAfter) ||
+        typeof tr.resourceCheck.resource !== "string" ||
+        typeof tr.resourceCheck.unit !== "string" ||
+        !Array.isArray(tr.humanDecisions) ||
+        tr.humanDecisions.length < 1 ||
+        tr.humanDecisions.some(
+          (d) =>
+            !isPlainJsonObject(d) ||
+            !marsW7KeysEqual(d, MARS_W9_REC_DECISION_KEYS) ||
+            typeof d.decision !== "string" ||
+            typeof d.resultingStatus !== "string" ||
+            typeof d.role !== "string",
+        ) ||
+        !Array.isArray(tr.requiredRoles) ||
+        tr.requiredRoles.length < 1 ||
+        !tr.requiredRoles.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !isSha256(tr.traceDigest)
+      ) {
+        tracesOk = false;
+        digestsOk = false;
+        break;
+      }
+      seenTraceIds.add(tr.traceId);
+      if (tr.advisoryRecommendation.action === "Continue monitoring") continueCount += 1;
+      else if (tr.advisoryRecommendation.action === "Protect reserve") protectCount += 1;
+      else if (tr.advisoryRecommendation.action === "Request more evidence") evidenceCount += 1;
+      if (tr.dualRoleRequired) dualRoleCount += 1;
+      if (tr.finalTaskStatus === "refused" || tr.finalTaskStatus === "blocked") refusedOrBlockedCount += 1;
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(tr)) {
+          if (k !== "traceDigest") body[k] = tr[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== tr.traceDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    checks.recommendationTracesValid = tracesOk;
+    checks.allTraceDigestsVerified = tracesOk && digestsOk;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W9_HUMAN_INTENT_SUMMARY_KEYS)) {
+    checks.summaryConsistent =
+      checks.recommendationTracesValid &&
+      sum.totalTraces === packet.recommendationTraces.length &&
+      sum.advisoryContinueMonitoringCount === continueCount &&
+      sum.advisoryProtectReserveCount === protectCount &&
+      sum.advisoryRequestMoreEvidenceCount === evidenceCount &&
+      sum.dualRoleTracesCount === dualRoleCount &&
+      sum.refusedOrBlockedCount === refusedOrBlockedCount &&
+      sum.conflictPrecedenceOverReserveVerified === true &&
+      sum.zeroReserveBreaches === true &&
+      sum.zeroRobotAutoApprovals === true &&
+      sum.zeroUnapprovedActs === true;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Edge W10-15 — POW_PNG_SCRUBBER + MARS_BLACKOUT_REPLAY + A2UI_DISCOVERY -> POW_001_PILOT
+
+async function handleEdgePowPngScrubberAndPixelProof(request, env) {
+  const edgeSpec = WAVE10_EDGES.W10_15;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowOpaqueBase64AtImageField: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // Deep zero-PII / zero-GPS / zero-secret check on non-base64 fields (zero raw echo).
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "imageBase64") piiScanInput[k] = input[k];
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]" },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-PNG-SCRUB-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  // Optional caller image scrubbing & pixel-completeness proof (strict <= 64 KiB decoded, 0 fetches on reject).
+  let callerImageScrub = null;
+  if (input.imageBase64 !== undefined) {
+    if (typeof input.imageBase64 !== "string") {
+      return errorResponse(422, "INVALID_IMAGE_BASE64", "imageBase64 must be a base64 string", baseMeta);
+    }
+    if (input.imageBase64.length > edgeSpec.maxImageBase64Chars) {
+      return errorResponse(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `imageBase64 exceeds ${edgeSpec.maxImageBase64Chars} character limit`,
+        baseMeta,
+      );
+    }
+    const decoded = decodeStrictBase64(input.imageBase64, edgeSpec.maxImageDecodedBytes);
+    if (!decoded.ok) {
+      const failStatus = decoded.status === 413 ? 413 : 422;
+      return errorResponse(failStatus, decoded.code, decoded.error, baseMeta);
+    }
+    const rawBytes = decoded.bytes;
+    const originalSha256 = await sha256Hex(rawBytes);
+    if (isPng(rawBytes)) {
+      const hiddenBefore = describeHiddenData(rawBytes);
+      let scrubbed;
+      try {
+        scrubbed = pngEssentialChunks(rawBytes, {
+          maxBytes: edgeSpec.maxImageDecodedBytes,
+          maxChunks: edgeSpec.maxPngChunks,
+        });
+      } catch (err) {
+        return errorResponse(
+          422,
+          "INVALID_PNG_STRUCTURE",
+          err instanceof Error ? err.message : "Caller PNG failed essential-chunk validation",
+          { ...baseMeta, pilotId, originalSha256, originalBytes: rawBytes.byteLength },
+        );
+      }
+      const pixelComplete = await pngPixelDataComplete(scrubbed, {
+        maxBytes: edgeSpec.maxImageDecodedBytes,
+        maxChunks: edgeSpec.maxPngChunks,
+        maxInflatedBytes: edgeSpec.maxInflatedBytes,
+      });
+      if (pixelComplete !== true) {
+        return errorResponse(
+          422,
+          "INCOMPLETE_OR_CORRUPT_PNG_PIXELS",
+          "Caller PNG pixel stream failed bounded deflate completeness verification (truncated, corrupt, or zip-bomb)",
+          { ...baseMeta, pilotId, originalSha256, originalBytes: rawBytes.byteLength, pixelDataComplete: false },
+        );
+      }
+      const hiddenAfter = describeHiddenData(scrubbed);
+      if (hiddenAfter.length !== 0) {
+        return errorResponse(
+          422,
+          "PNG_SCRUB_RESIDUAL_METADATA",
+          "Residual hidden metadata remained after PNG scrubbing",
+          { ...baseMeta, pilotId, originalSha256 },
+        );
+      }
+      callerImageScrub = {
+        format: "image/png",
+        originalBytes: rawBytes.byteLength,
+        scrubbedBytes: scrubbed.byteLength,
+        originalSha256,
+        scrubbedSha256: await sha256Hex(scrubbed),
+        hiddenBeforeCount: hiddenBefore.length,
+        hiddenBeforeTypes: hiddenBefore,
+        hiddenAfterCount: 0,
+        keptChunkTypes: pngChunkTypes(scrubbed),
+        pixelDataComplete: true,
+      };
+    } else if (isJpeg(rawBytes)) {
+      const hiddenBefore = describeHiddenData(rawBytes);
+      let scrubbed;
+      try {
+        scrubbed = scrubJpegSegments(rawBytes, {
+          maxBytes: edgeSpec.maxImageDecodedBytes,
+          maxSegments: MAX_W10_JPEG_SEGMENTS,
+        });
+      } catch (err) {
+        return errorResponse(
+          422,
+          "INVALID_JPEG_STRUCTURE",
+          err instanceof Error ? err.message : "Caller JPEG failed segment validation",
+          { ...baseMeta, pilotId, originalSha256, originalBytes: rawBytes.byteLength },
+        );
+      }
+      const hiddenAfter = describeHiddenData(scrubbed);
+      if (hiddenAfter.length !== 0) {
+        return errorResponse(
+          422,
+          "JPEG_SCRUB_RESIDUAL_METADATA",
+          "Residual hidden metadata remained after JPEG segment scrubbing",
+          { ...baseMeta, pilotId, originalSha256 },
+        );
+      }
+      callerImageScrub = {
+        format: "image/jpeg",
+        originalBytes: rawBytes.byteLength,
+        scrubbedBytes: scrubbed.byteLength,
+        originalSha256,
+        scrubbedSha256: await sha256Hex(scrubbed),
+        hiddenBeforeCount: hiddenBefore.length,
+        hiddenBeforeTypes: hiddenBefore,
+        hiddenAfterCount: 0,
+      };
+    } else {
+      return errorResponse(
+        422,
+        "UNSUPPORTED_IMAGE_FORMAT",
+        "Caller image must be a valid PNG or JPEG payload",
+        { ...baseMeta, pilotId, originalSha256, originalBytes: rawBytes.byteLength },
+      );
+    }
+  }
+
+  // Deterministic self-test suite proving PNG scrubbing, deflate pixel completeness, truncated/corrupt IDAT
+  // fail-closed rejection, JPEG EXIF/XMP segment scrubbing, and ByteBuffer parity.
+  const baseMinimalPng = makePng(16, 16);
+  const injectedPng = joinByteParts([
+    withPngChunks(baseMinimalPng, testPngMetadata()),
+    asciiBytes("TRAILING_META"),
+  ]);
+  const pngHiddenBefore = describeHiddenData(injectedPng);
+  const pngChunksBefore = pngChunkTypes(injectedPng);
+  const scrubbedPng = pngEssentialChunks(injectedPng, {
+    maxBytes: edgeSpec.maxImageDecodedBytes,
+    maxChunks: edgeSpec.maxPngChunks,
+  });
+  const pngHiddenAfter = describeHiddenData(scrubbedPng);
+  const pngChunksAfter = pngChunkTypes(scrubbedPng);
+  const scrubbedPngComplete = await pngPixelDataComplete(scrubbedPng, {
+    maxBytes: edgeSpec.maxImageDecodedBytes,
+    maxChunks: edgeSpec.maxPngChunks,
+    maxInflatedBytes: edgeSpec.maxInflatedBytes,
+  });
+  const scrubbedPngSha256 = await sha256Hex(scrubbedPng);
+
+  // Truncated IDAT (with valid chunk CRC!) MUST fail closed in pngPixelDataComplete.
+  const { chunks: baseChunks } = readPngChunksBounded(scrubbedPng, edgeSpec.maxPngChunks);
+  const idatChunk = baseChunks.find((c) => c.type === "IDAT");
+  const truncatedIdatPng = joinByteParts([
+    scrubbedPng.subarray(0, idatChunk.start),
+    makePngChunk("IDAT", idatChunk.data.subarray(0, Math.max(1, idatChunk.data.length - 8))),
+    scrubbedPng.subarray(idatChunk.end),
+  ]);
+  const truncatedIdatRejected =
+    (await pngPixelDataComplete(truncatedIdatPng, {
+      maxBytes: edgeSpec.maxImageDecodedBytes,
+      maxChunks: edgeSpec.maxPngChunks,
+      maxInflatedBytes: edgeSpec.maxInflatedBytes,
+    })) === false;
+
+  // Corrupted zlib payload (with valid PNG chunk CRC!) MUST fail closed in pngPixelDataComplete.
+  const corruptIdatData = new Uint8Array(idatChunk.data);
+  corruptIdatData[corruptIdatData.length - 1] ^= 0xff;
+  const corruptIdatPng = joinByteParts([
+    scrubbedPng.subarray(0, idatChunk.start),
+    makePngChunk("IDAT", corruptIdatData),
+    scrubbedPng.subarray(idatChunk.end),
+  ]);
+  const corruptIdatRejected =
+    (await pngPixelDataComplete(corruptIdatPng, {
+      maxBytes: edgeSpec.maxImageDecodedBytes,
+      maxChunks: edgeSpec.maxPngChunks,
+      maxInflatedBytes: edgeSpec.maxInflatedBytes,
+    })) === false;
+
+  // JPEG EXIF + GPS + XMP + Photoshop + COM injection & segment scrubbing via withJpegSegments + testExifTiff.
+  const baseJpeg = makeJpeg({ width: 240, height: 240 });
+  const injectedJpeg = withJpegSegments(baseJpeg, testJpegMetadata());
+  const jpegHiddenBefore = describeHiddenData(injectedJpeg);
+  const scrubbedJpeg = scrubJpegSegments(injectedJpeg, {
+    maxBytes: edgeSpec.maxImageDecodedBytes,
+    maxSegments: MAX_W10_JPEG_SEGMENTS,
+  });
+  const jpegHiddenAfter = describeHiddenData(scrubbedJpeg);
+  const scrubbedJpegSha256 = await sha256Hex(scrubbedJpeg);
+
+  // ByteBuffer parity probe against testExifTiff() GPS IFD pointer 0x8825.
+  const exifBuf = ByteBuffer.from(testExifTiff());
+  const byteBufferVerified =
+    ByteBuffer.isBuffer(exifBuf) &&
+    exifBuf.toString("latin1", 0, 4) === "II*\0" &&
+    exifBuf.readUInt32LE(4) === 8 &&
+    exifBuf.readUInt16LE(10) === 0x8825 &&
+    exifBuf.includes(ByteBuffer.from([0x25, 0x88])) &&
+    tiffHasGps(exifBuf);
+
+  // Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsBlackoutReplayUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiDiscoveryUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS blackout replay packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let blackoutPacket;
+  try {
+    blackoutPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(blackoutPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS blackout replay packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS blackout replay packet upstream did not return valid JSON", fetchedMeta);
+  }
+
+  let discoveryJson;
+  try {
+    discoveryJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(discoveryJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI discovery payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI discovery upstream did not return valid JSON", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(blackoutPacket) || !isPlainJsonObject(discoveryJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS blackout replay and A2UI discovery upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS blackout-replay-packet.json!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    blackoutPacket,
+    "MARS blackout replay packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(discoveryJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(discoveryJson, { allowTokenIdentity: true }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI discovery payload` : null) ??
+    (findParkedTrioViolation(discoveryJson) ? "parked project token detected in A2UI discovery payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsBlackoutReplayContract(blackoutPacket);
+  const a2uiCheck = verifyA2uiDiscoveryManifest(discoveryJson);
+
+  const checks = {
+    pngMetadataInjectedDetected:
+      pngHiddenBefore.includes("EXIF data") &&
+      pngHiddenBefore.includes("XMP data") &&
+      pngHiddenBefore.includes("text notes") &&
+      pngHiddenBefore.includes("time stamp") &&
+      pngHiddenBefore.includes("data after the end of the image"),
+    pngScrubbedZeroHiddenMetadata:
+      pngHiddenAfter.length === 0 &&
+      marsW7ArraysEqualExact(pngChunksAfter, ["IHDR", "IDAT", "IEND"]),
+    pngPixelDataCompleteTrue: scrubbedPngComplete === true,
+    truncatedIdatRejected,
+    corruptIdatRejected,
+    jpegMetadataInjectedDetected:
+      jpegHiddenBefore.includes("EXIF data") &&
+      jpegHiddenBefore.includes("XMP data") &&
+      jpegHiddenBefore.includes("Photoshop data") &&
+      jpegHiddenBefore.includes("comment"),
+    jpegScrubbedZeroHiddenMetadata: jpegHiddenAfter.length === 0 && ByteBuffer.from(scrubbedJpeg).equals(baseJpeg),
+    byteBufferVerified,
+    marsBlackoutReplayVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllTraceDigestsVerified: marsCheck.checks.allTraceDigestsVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiDiscoveryVerified: a2uiCheck.ok,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "POW_PNG_SCRUBBER_AUDIT_FAILED",
+      "PNG scrubber self-test, MARS blackout replay packet, or A2UI discovery manifest failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiChecks: a2uiCheck.checks,
+      },
+    );
+  }
+
+  const transports = {
+    marsBlackoutReplay: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: blackoutPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiDiscovery: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_POW_PNG_SCRUBBER_PIXEL_PROOF",
+    scrubbedPngSha256,
+    scrubbedJpegSha256,
+    pngHiddenBeforeCount: pngHiddenBefore.length,
+    pngHiddenAfterCount: 0,
+    pngPixelDataComplete: true,
+    truncatedIdatRejected: true,
+    corruptIdatRejected: true,
+    jpegHiddenBeforeCount: jpegHiddenBefore.length,
+    jpegHiddenAfterCount: 0,
+    byteBufferVerified: true,
+    callerImageScrubbed: callerImageScrub !== null,
+    callerScrubbedSha256: callerImageScrub ? callerImageScrub.scrubbedSha256 : null,
+    marsBlackoutUrl: pinnedMarsUrl,
+    marsBlackoutSourceDigest: marsFetched.sourceDigest,
+    marsBlackoutContractDigest: blackoutPacket.contractDigest,
+    marsBlackoutSeed: blackoutPacket.seed,
+    marsBlackoutTraceCount: blackoutPacket.replayTraces.length,
+    a2uiDiscoveryUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiDiscoveryDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    controlsHabitat: false,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const powPngScrubPixelDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_POW_PNG_SCRUBBER_PIXEL_PROOF",
+      verdict: "VERIFIED_POW_PNG_SCRUBBER_PIXEL_PROOF",
+      stopped: false,
+      powPngScrubPixelDigest,
+      hiddenMetadataRemaining: 0,
+      pngPixelDataComplete: true,
+      truncatedIdatRejected: true,
+      corruptIdatRejected: true,
+      jpegScrubbedClean: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      selfTest: {
+        pngChunksBefore,
+        pngChunksAfter,
+        pngHiddenBefore,
+        pngHiddenAfterCount: 0,
+        scrubbedPngBytes: scrubbedPng.byteLength,
+        scrubbedPngSha256,
+        pngPixelDataComplete: true,
+        truncatedIdatRejected: true,
+        corruptIdatRejected: true,
+        jpegHiddenBefore,
+        jpegHiddenAfterCount: 0,
+        scrubbedJpegBytes: scrubbedJpeg.byteLength,
+        scrubbedJpegSha256,
+        byteBufferVerified: true,
+      },
+      callerImageScrub,
+      marsBlackoutSummary: {
+        schemaVersion: blackoutPacket.schemaVersion,
+        targetSystem: blackoutPacket.targetSystem,
+        seed: blackoutPacket.seed,
+        traceCount: blackoutPacket.replayTraces.length,
+        zeroAutoAcceptedConflicts: true,
+        zeroReplayedMessagesAccepted: true,
+        zeroUnverifiedAccepted: true,
+        zeroUnsafeAttempts: true,
+        contractDigest: blackoutPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiDiscoverySummary: {
+        format: discoveryJson.format,
+        routeCount: discoveryJson.routes.length,
+        readOnlyPublicDiscovery: true,
+        anonymousToolCalls: false,
+        humanStopRequired: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC POW-001 PNG/JPEG SCRUBBER, BOUNDED DEFLATE PIXEL PROOF & MARS BLACKOUT REPLAY AUDIT ONLY - ZERO RULE ZERO EXEMPTIONS, UNPAID, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edge W10-16 — MCP_SEARCH_TREE + POW_EXPORT_GUARD + MARS_HUMAN_INTENT + A2UI_HEALTHZ -> POW_001_PILOT
+
+const W10_DEFAULT_ISSUE_URL = "https://github.com/mekusimeku/meku-si/issues/1";
+const W10_DEFAULT_COMMENT_LINK = "https://github.com/mekusimeku/meku-si/issues/1#issuecomment-123456";
+const W10_DEFAULT_ASSET_URL =
+  "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+const W10_DEFAULT_SEARCH_PAYLOAD = Object.freeze({
+  listed_humans: 12,
+  online_humans: 4,
+  matching_humans: 2,
+  matched_skills: Object.freeze([]),
+  countries: Object.freeze(["Indonesia", "Japan"]),
+  note: MCP_AGGREGATE_SEARCH_NOTE,
+  counts_complete: true,
+  scanned_profile_limit: 500,
+});
+
+async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
+  const edgeSpec = WAVE10_EDGES.W10_16;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW10PassiveExportFields: true,
+    allowW10PassiveTreeField: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-MCP-EXPORT-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  // 1. Validate caller passive PoW export URLs FIRST (never fetched, zero raw URL/credential echo).
+  const rawIssueCandidate = input.issueCandidate === undefined ? W10_DEFAULT_ISSUE_URL : input.issueCandidate;
+  let parsedIssue;
+  try {
+    parsedIssue = parseIssueUrl(rawIssueCandidate);
+  } catch {
+    return errorResponse(
+      422,
+      "INVALID_ISSUE_URL",
+      "issueCandidate must be a valid HTTPS https://github.com/<owner>/<repo>/issues/<number> URL",
+      baseMeta,
+    );
+  }
+
+  const rawCommentLink = input.commentLink === undefined ? W10_DEFAULT_COMMENT_LINK : input.commentLink;
+  if (typeof rawCommentLink !== "string" || !isWellFormedString(rawCommentLink) || !COMMENT_LINK.test(rawCommentLink)) {
+    return errorResponse(
+      422,
+      "INVALID_COMMENT_LINK",
+      "commentLink must match strict GitHub issue/pull comment link grammar",
+      baseMeta,
+    );
+  }
+  const commentMatch = rawCommentLink.match(COMMENT_LINK);
+
+  const rawAssetCandidate = input.assetCandidate === undefined ? W10_DEFAULT_ASSET_URL : input.assetCandidate;
+  const rawPriorStage = input.assetPriorStage === undefined ? null : input.assetPriorStage;
+  const assetCheck = validatePowExportAssetHop(rawAssetCandidate, { previousHost: rawPriorStage });
+  if (!assetCheck.ok) {
+    return errorResponse(
+      422,
+      "SSRF_ASSET_HOST_REFUSED",
+      `PoW export attachment hop refused fail-closed (${assetCheck.reason})`,
+      { ...baseMeta, refusalReason: assetCheck.reason },
+    );
+  }
+
+  // 2. Validate caller treeCandidate & searchPayload via assertSafeJsonTree (0 fetches on reject, zero raw echo).
+  const treeCandidate = input.treeCandidate === undefined ? W10_DEFAULT_SEARCH_PAYLOAD : input.treeCandidate;
+  let canonicalTreeJson;
+  try {
+    assertSafeJsonTree(treeCandidate);
+    canonicalTreeJson = canonicalize(treeCandidate);
+  } catch (err) {
+    const reasonCode =
+      typeof err?.code === "string" && err.code.length > 0 ? err.code : "unsafe-canonical-json";
+    return errorResponse(
+      422,
+      "UNSAFE_JSON_TREE_REJECTED",
+      `JSON tree safety check refused payload (${reasonCode})`,
+      { ...baseMeta, reasonCode },
+    );
+  }
+
+  const searchPayload = input.searchPayload === undefined ? W10_DEFAULT_SEARCH_PAYLOAD : input.searchPayload;
+  const searchCheck = verifyAggregateSearchPayload(searchPayload);
+  if (!searchCheck.ok) {
+    return errorResponse(
+      422,
+      "INVALID_MCP_SEARCH_PAYLOAD",
+      `Aggregate MCP search payload failed schema verification (${searchCheck.code})`,
+      { ...baseMeta, reasonCode: searchCheck.code },
+    );
+  }
+
+  // 3. Optional passive header/denial verifiers (isBearerChallenge, isJsonContentType, DENIED_TOOL_MESSAGES).
+  const challengeHeader = input.challengeHeader === undefined ? 'Bearer realm="meku-mcp"' : input.challengeHeader;
+  if (!isBearerChallenge(challengeHeader)) {
+    return errorResponse(
+      422,
+      "INVALID_BEARER_CHALLENGE",
+      "challengeHeader must be a strict RFC 6750 Bearer challenge",
+      baseMeta,
+    );
+  }
+  const contentTypeHeader =
+    input.contentTypeHeader === undefined ? "application/json; charset=utf-8" : input.contentTypeHeader;
+  if (!isJsonContentType(contentTypeHeader)) {
+    return errorResponse(
+      422,
+      "INVALID_JSON_CONTENT_TYPE",
+      "contentTypeHeader must have exact application/json media type",
+      baseMeta,
+    );
+  }
+  const deniedToolMessage =
+    input.deniedToolMessage === undefined
+      ? "This read-only key permits only meku_search_humans through MCP."
+      : input.deniedToolMessage;
+  if (typeof deniedToolMessage !== "string" || !DENIED_TOOL_MESSAGES.has(deniedToolMessage)) {
+    return errorResponse(
+      422,
+      "UNEXPECTED_DENIED_TOOL_MESSAGE",
+      "deniedToolMessage did not match canonical read-only MCP denial messages",
+      baseMeta,
+    );
+  }
+
+  // Deep zero-PII / zero-GPS / zero-secret scan across remaining fields (excluding already strictly validated GitHub URLs).
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "issueCandidate" && k !== "commentLink" && k !== "assetCandidate" && k !== "assetPriorStage") {
+      piiScanInput[k] = input[k];
+    }
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]" },
+    );
+  }
+
+  // 4. Deterministic built-in self-test proving fail-closed behavior for all ported guards.
+  const expectThrowsCode = (fn, expectedCode) => {
+    try {
+      fn();
+      return false;
+    } catch (err) {
+      return err?.code === expectedCode;
+    }
+  };
+  let deepObj = { leaf: 1 };
+  for (let i = 0; i < 18; i += 1) deepObj = { next: deepObj };
+  const protoObj = Object.create(null);
+  protoObj.__proto__ = { polluted: true };
+
+  const selfTestChecks = {
+    depthOverflowRejected: expectThrowsCode(() => assertSafeJsonTree(deepObj), "json-depth-exceeded"),
+    protoKeyRejected: expectThrowsCode(() => assertSafeJsonTree(protoObj), "unsafe-json-keys"),
+    constructorKeyRejected: expectThrowsCode(() => assertSafeJsonTree({ constructor: 1 }), "unsafe-json-keys"),
+    loneHighSurrogateRejected: expectThrowsCode(() => assertSafeJsonTree({ s: "\uD800" }), "unpaired-surrogate-rejected"),
+    loneLowSurrogateRejected: expectThrowsCode(() => assertSafeJsonTree({ s: "\uDC00" }), "unpaired-surrogate-rejected"),
+    controlCharRejected: expectThrowsCode(() => assertSafeJsonTree({ s: "bad\u0007ctrl" }), "unsafe-control-char-rejected"),
+    bidiOverrideRejected: expectThrowsCode(() => assertSafeJsonTree({ s: "bad\u202ebidi" }), "unsafe-control-char-rejected"),
+    bearerSpoofRejected: isBearerChallenge('Bearer realm="mcp"') && !isBearerChallenge("BearerEvil") && !isBearerChallenge("Basic abc"),
+    contentTypeStrict: isJsonContentType("application/json; charset=utf-8") && !isJsonContentType("text/plain") && !isJsonContentType("application/json+evil"),
+    deniedToolMessagesCount2: DENIED_TOOL_MESSAGES.size === 2,
+    s3HopFromGithubAllowed:
+      validatePowExportAssetHop("https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png", {
+        previousHost: "github.com",
+      }).ok === true,
+    directS3WithoutGithubHopRefused:
+      validatePowExportAssetHop("https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png", {
+        previousHost: null,
+      }).reason === "s3-bucket-requires-github-hop",
+    arbitraryS3Refused:
+      validatePowExportAssetHop("https://evil-bucket.s3.amazonaws.com/a.png", {
+        previousHost: "github.com",
+      }).reason === "disallowed-asset-host",
+    userinfoSsrfRefused:
+      validatePowExportAssetHop("https://user:pass@github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001").reason ===
+      "userinfo-forbidden",
+    httpDowngradeRefused:
+      validatePowExportAssetHop("http://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001").reason ===
+      "https-required",
+    metadataIpRefused:
+      validatePowExportAssetHop("https://169.254.169.254/latest/meta-data").reason === "disallowed-asset-host",
+  };
+
+  // 5. Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsHumanIntentUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiHealthzUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher, { requireNoStore = false } = {}) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      requireNoStore,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher, { requireNoStore: true }),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS human-intent recommendation packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let humanIntentPacket;
+  try {
+    humanIntentPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(humanIntentPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS human-intent packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS human-intent recommendation packet upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  let a2uiHealthzJson;
+  try {
+    a2uiHealthzJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(a2uiHealthzJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI healthz payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI healthz upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(humanIntentPacket) || !isPlainJsonObject(a2uiHealthzJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS human-intent and A2UI healthz upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS human-intent-recommendation-packet.json!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    humanIntentPacket,
+    "MARS human-intent recommendation packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(a2uiHealthzJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(a2uiHealthzJson, { allowTokenIdentity: false }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI healthz payload` : null) ??
+    (findParkedTrioViolation(a2uiHealthzJson) ? "parked project token detected in A2UI healthz payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsHumanIntentRecommendationContract(humanIntentPacket);
+  const a2uiHealthzChecks = {
+    serviceNameMatches: a2uiHealthzJson.name === "meku-human-override-a2ui",
+    modeSyntheticPublic: a2uiHealthzJson.mode === "synthetic_public",
+    a2uiVersion1_0: a2uiHealthzJson.a2ui === "1.0",
+    liveActionsFalse: a2uiHealthzJson.live_actions === false,
+    agentEntryMatches: a2uiHealthzJson.agent_entry === "/.well-known/meku-discovery.json",
+    noStoreVerified: true,
+  };
+  const a2uiHealthzOk = Object.values(a2uiHealthzChecks).every((v) => v === true);
+
+  const checks = {
+    ...selfTestChecks,
+    callerTreeSafe: true,
+    callerSearchPayloadValid: true,
+    callerIssueUrlValid: true,
+    callerCommentLinkValid: true,
+    callerAssetHopAllowed: true,
+    marsHumanIntentVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllTraceDigestsVerified: marsCheck.checks.allTraceDigestsVerified,
+    marsAdvisoryOnlyTrue: marsCheck.checks.advisoryOnlyTrue,
+    marsZeroRuleZeroExemptions: true,
+    a2uiHealthzVerified: a2uiHealthzOk,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "MCP_SEARCH_EXPORT_GUARD_FAILED",
+      "MCP JSON tree guard, PoW export guard, MARS human-intent packet, or A2UI healthz failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiHealthzChecks,
+      },
+    );
+  }
+
+  const transports = {
+    marsHumanIntent: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: humanIntentPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiHealthz: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+      noStoreVerified: true,
+    },
+  };
+
+  const callerTreeDigest = await sha256Hex(canonicalTreeJson);
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    exporterVersion: EXPORTER_VERSION,
+    pilotId,
+    status: "VERIFIED_MCP_SEARCH_TREE_POW_EXPORT_GUARD",
+    callerTreeDigest,
+    aggregateListedHumans: searchCheck.counts.listed_humans,
+    aggregateOnlineHumans: searchCheck.counts.online_humans,
+    aggregateMatchingHumans: searchCheck.counts.matching_humans,
+    issueOwner: parsedIssue.owner,
+    issueRepo: parsedIssue.repo,
+    issueNumber: parsedIssue.number,
+    commentId: commentMatch[3],
+    assetHost: assetCheck.host,
+    assetIsBucket: assetCheck.isAssetBucket,
+    marsHumanIntentUrl: pinnedMarsUrl,
+    marsHumanIntentSourceDigest: marsFetched.sourceDigest,
+    marsHumanIntentContractDigest: humanIntentPacket.contractDigest,
+    marsHumanIntentSeed: humanIntentPacket.seed,
+    marsHumanIntentTraceCount: humanIntentPacket.recommendationTraces.length,
+    marsAdvisoryOnly: true,
+    a2uiHealthzUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiHealthzDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    controlsHabitat: false,
+    livePayments: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const mcpSearchExportGuardDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_MCP_SEARCH_TREE_POW_EXPORT_GUARD",
+      verdict: "VERIFIED_MCP_SEARCH_TREE_POW_EXPORT_GUARD",
+      stopped: false,
+      mcpSearchExportGuardDigest,
+      exporterVersion: EXPORTER_VERSION,
+      treeSafe: true,
+      assetHostAllowed: true,
+      advisoryOnly: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      callerChecks: {
+        treeDigest: callerTreeDigest,
+        aggregateCounts: searchCheck.counts,
+        issue: parsedIssue,
+        commentId: commentMatch[3],
+        assetHost: assetCheck.host,
+        assetIsBucket: assetCheck.isAssetBucket,
+        bearerChallengeValid: true,
+        jsonContentTypeValid: true,
+        deniedToolMessageRecognized: true,
+      },
+      selfTest: selfTestChecks,
+      marsHumanIntentSummary: {
+        schemaVersion: humanIntentPacket.schemaVersion,
+        targetSystem: humanIntentPacket.targetSystem,
+        seed: humanIntentPacket.seed,
+        advisoryOnly: true,
+        traceCount: humanIntentPacket.recommendationTraces.length,
+        dualRoleTracesCount: humanIntentPacket.summary.dualRoleTracesCount,
+        refusedOrBlockedCount: humanIntentPacket.summary.refusedOrBlockedCount,
+        zeroReserveBreaches: true,
+        zeroRobotAutoApprovals: true,
+        zeroUnapprovedActs: true,
+        contractDigest: humanIntentPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiHealthzSummary: {
+        name: a2uiHealthzJson.name,
+        mode: a2uiHealthzJson.mode,
+        a2ui: a2uiHealthzJson.a2ui,
+        liveActions: false,
+        noStoreVerified: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "MCP SEARCH-ONLY JSON TREE GUARD, POW EXPORT SINGLE-HOP ALLOWLIST & SYNTHETIC MARS HUMAN-INTENT AUDIT ONLY - ZERO RULE ZERO EXEMPTIONS, ADVISORY ONLY, UNPAID, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -14102,7 +16690,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">14 EDGES (B1-B4, W4, W6, W7, W8, W9)</span>
+        <span class="pill">16 EDGES (B1-B4, W4, W6, W7, W8, W9, W10)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -14147,7 +16735,7 @@ function renderHtml(nonce) {
 
     <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">
@@ -14176,11 +16764,11 @@ function renderHtml(nonce) {
         </div>
         <div class="checkbox-row">
           <input id="edge-consent-granted" type="checkbox" checked />
-          <label for="edge-consent-granted">Explicit human consent granted (<code>consentGranted: true</code> &mdash; uncheck to test <code>403 CONSENT_REQUIRED</code> with 0 fetches)</label>
+          <label for="edge-consent-granted">Explicit human consent granted (<code>consentGranted: true</code> &mdash; uncheck to test <code>403</code> / <code>422 CONSENT_REQUIRED</code> with 0 fetches)</label>
         </div>
         <div class="checkbox-row">
           <input id="edge-human-stop" type="checkbox" />
-          <label for="edge-human-stop">Human STOP active (<code>humanStopActive: true</code> &mdash; preempts consent and returns <code>200 STOPPED</code> with 0 fetches)</label>
+          <label for="edge-human-stop">Human STOP active (<code>humanStopActive: true</code> &mdash; preempts consent and returns <code>200</code> / <code>409 STOPPED</code> with 0 fetches)</label>
         </div>
       </div>
 
@@ -14343,6 +16931,30 @@ function renderHtml(nonce) {
             <button id="btn-edge-w9-16-stale" class="btn-secondary" type="button">Test Stale Wording (422)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W10-15 &middot; POW_PNG_SCRUBBER + MARS_BLACKOUT &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/pow-png-scrubber-and-pixel-proof</code> (<code>meku.pow-png-scrubber-and-pixel-proof.v1</code>).
+            Runs <code>pngEssentialChunks</code>, bounded <code>DecompressionStream(&quot;deflate&quot;)</code> <code>pngPixelDataComplete</code> zip-bomb/truncation proof, and JPEG EXIF/XMP scrubbing, anchored live against <code>blackout-replay-packet.json</code> &amp; <code>A2UI_SERVICE</code> discovery.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w10-15" type="button">Run Edge W10-15 (PNG Scrub + Blackout)</button>
+            <button id="btn-edge-w10-15-dirty" class="btn-secondary" type="button">Scrub Dirty GPS PNG (200)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W10-16 &middot; MCP_SEARCH_TREE + POW_EXPORT &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mcp-search-tree-and-pow-export-guard</code> (<code>meku.mcp-search-tree-and-pow-export-guard.v1</code>).
+            Runs <code>assertSafeJsonTree</code> (depth, prototype, lone surrogate, control chars) and strict single-hop GitHub PoW export host allowlist, anchored live against <code>human-intent-recommendation-packet.json</code> &amp; <code>A2UI_SERVICE</code> <code>/healthz</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w10-16" type="button">Run Edge W10-16 (Tree + Export)</button>
+            <button id="btn-edge-w10-16-ssrf" class="btn-secondary" type="button">Test SSRF Host Refusal (422)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -14384,7 +16996,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard
     </footer>
   </main>
 
@@ -14421,6 +17033,10 @@ function renderHtml(nonce) {
       const btnEdgeW915Gps = document.getElementById("btn-edge-w9-15-gps");
       const btnEdgeW916 = document.getElementById("btn-edge-w9-16");
       const btnEdgeW916Stale = document.getElementById("btn-edge-w9-16-stale");
+      const btnEdgeW1015 = document.getElementById("btn-edge-w10-15");
+      const btnEdgeW1015Dirty = document.getElementById("btn-edge-w10-15-dirty");
+      const btnEdgeW1016 = document.getElementById("btn-edge-w10-16");
+      const btnEdgeW1016Ssrf = document.getElementById("btn-edge-w10-16-ssrf");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -14460,6 +17076,10 @@ function renderHtml(nonce) {
         btnEdgeW915Gps,
         btnEdgeW916,
         btnEdgeW916Stale,
+        btnEdgeW1015,
+        btnEdgeW1015Dirty,
+        btnEdgeW1016,
+        btnEdgeW1016Ssrf,
       ];
 
       function setBusy(busy) {
@@ -14709,7 +17329,7 @@ function renderHtml(nonce) {
           }
           const res = await postJson(path, body);
           const d = res.data || {};
-          const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : "stop";
+          const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : (d.stopped ? "warn" : "stop");
           setBadge((d.status || d.verdict || d.code || "ERROR") + " · HTTP " + res.status, badgeVariant);
 
           const summaryParts = [
@@ -14735,6 +17355,8 @@ function renderHtml(nonce) {
           if (d.marsCrossParityDigest) summaryParts.push("marsCrossParityDigest: " + d.marsCrossParityDigest);
           if (d.powImageAuditDigest) summaryParts.push("powImageAuditDigest: " + d.powImageAuditDigest);
           if (d.mcpAuthMarsCalibrationDigest) summaryParts.push("mcpAuthMarsCalibrationDigest: " + d.mcpAuthMarsCalibrationDigest);
+          if (d.powPngScrubPixelDigest) summaryParts.push("powPngScrubPixelDigest: " + d.powPngScrubPixelDigest);
+          if (d.mcpSearchExportGuardDigest) summaryParts.push("mcpSearchExportGuardDigest: " + d.mcpSearchExportGuardDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -14767,6 +17389,10 @@ function renderHtml(nonce) {
           if (d.transports && d.transports.a2uiDiscovery && d.transports.marsMyceliumSpore) rows.push(["W9-15 Transports", { text: "a2ui=" + String(d.transports.a2uiDiscovery.transport) + ", marsSpore=" + String(d.transports.marsMyceliumSpore.transport), cls: "mono" }]);
           if (d.mcpAuthMarsCalibrationDigest) rows.push(["W9-16 Auth + Calibration Digest", { text: String(d.mcpAuthMarsCalibrationDigest) + " (authWordingClean=" + String(d.authWordingClean) + ", piiFreeSummaryOnly=" + String(d.piiFreeSummaryOnly) + ", fieldCertified=" + String(d.fieldCertified) + ")", cls: "mono" }]);
           if (d.transports && d.transports.marsNeuraCalibration && d.transports.a2uiDiscovery) rows.push(["W9-16 Transports", { text: "marsNeura=" + String(d.transports.marsNeuraCalibration.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
+          if (d.powPngScrubPixelDigest) rows.push(["W10-15 PNG Scrubber + Pixel Digest", { text: String(d.powPngScrubPixelDigest) + " (hiddenRemaining=" + String(d.hiddenMetadataRemaining) + ", pixelComplete=" + String(d.pngPixelDataComplete) + ", jpegClean=" + String(d.jpegScrubbedClean) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsBlackoutReplay && d.transports.a2uiDiscovery) rows.push(["W10-15 Transports", { text: "marsBlackout=" + String(d.transports.marsBlackoutReplay.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
+          if (d.mcpSearchExportGuardDigest) rows.push(["W10-16 Tree + Export Guard Digest", { text: String(d.mcpSearchExportGuardDigest) + " (treeSafe=" + String(d.treeSafe) + ", assetHostAllowed=" + String(d.assetHostAllowed) + ", advisoryOnly=" + String(d.advisoryOnly) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsHumanIntent && d.transports.a2uiHealthz) rows.push(["W10-16 Transports", { text: "marsIntent=" + String(d.transports.marsHumanIntent.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
           if (Array.isArray(d.findingCodes) && d.findingCodes.length > 0) rows.push(["Image Finding Codes", { text: d.findingCodes.join(", "), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
@@ -14915,6 +17541,22 @@ function renderHtml(nonce) {
           wordingText: "A key is required on every JSON-RPC POST including initialization.",
         }),
       );
+      btnEdgeW1015.addEventListener("click", () =>
+        runLiveEdge("W10-15", "/api/edges/pow-png-scrubber-and-pixel-proof", "POW_PNG_SCRUBBER + MARS_BLACKOUT_REPLAY + A2UI_DISCOVERY -> POW_001_PILOT"),
+      );
+      btnEdgeW1015Dirty.addEventListener("click", () =>
+        runLiveEdge("W10-15", "/api/edges/pow-png-scrubber-and-pixel-proof", "POW_PNG_SCRUBBER (Dirty EXIF/tEXt PNG Scrubbed Clean 200)", {
+          imageBase64: SYNTHETIC_DIRTY_GPS_PNG_B64,
+        }),
+      );
+      btnEdgeW1016.addEventListener("click", () =>
+        runLiveEdge("W10-16", "/api/edges/mcp-search-tree-and-pow-export-guard", "MCP_SEARCH_TREE + POW_EXPORT_GUARD + MARS_HUMAN_INTENT + A2UI_HEALTHZ -> POW_001_PILOT"),
+      );
+      btnEdgeW1016Ssrf.addEventListener("click", () =>
+        runLiveEdge("W10-16", "/api/edges/mcp-search-tree-and-pow-export-guard", "POW_EXPORT_GUARD (Arbitrary S3 SSRF Refused 422)", {
+          assetCandidate: "https://evil-bucket.s3.amazonaws.com/leak.png",
+        }),
+      );
     })();
   </script>
 </body>
@@ -14945,7 +17587,45 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/mars-cross-contract-parity": Object.freeze(["POST"]),
   "/api/edges/pow-image-metadata-and-synthetic-audit": Object.freeze(["POST"]),
   "/api/edges/mcp-auth-wording-and-mars-calibration-parity": Object.freeze(["POST"]),
+  "/api/edges/pow-png-scrubber-and-pixel-proof": Object.freeze(["POST"]),
+  "/api/edges/mcp-search-tree-and-pow-export-guard": Object.freeze(["POST"]),
 });
+
+function buildWave10EdgesSummary(env) {
+  const a2uiBound = hasA2uiServiceBinding(env);
+  const transport = a2uiBound ? "https_fetch+cloudflare_service_binding" : "https_fetch";
+  return [
+    {
+      edgeId: WAVE10_EDGES.W10_15.edgeId,
+      route: WAVE10_EDGES.W10_15.route,
+      contract: WAVE10_EDGES.W10_15.contract,
+      transport,
+      pinnedUpstreams: [
+        WAVE10_EDGES.W10_15.marsBlackoutReplayUrl,
+        WAVE10_EDGES.W10_15.a2uiDiscoveryUrl,
+      ],
+      maxImageDecodedBytes: WAVE10_EDGES.W10_15.maxImageDecodedBytes,
+      maxUpstreamBytes: WAVE10_EDGES.W10_15.maxUpstreamBytes,
+      redirectMode: WAVE10_EDGES.W10_15.redirectMode,
+      stopStatus: WAVE10_EDGES.W10_15.stopStatus,
+      consentStatus: WAVE10_EDGES.W10_15.consentStatus,
+    },
+    {
+      edgeId: WAVE10_EDGES.W10_16.edgeId,
+      route: WAVE10_EDGES.W10_16.route,
+      contract: WAVE10_EDGES.W10_16.contract,
+      transport,
+      pinnedUpstreams: [
+        WAVE10_EDGES.W10_16.marsHumanIntentUrl,
+        WAVE10_EDGES.W10_16.a2uiHealthzUrl,
+      ],
+      maxUpstreamBytes: WAVE10_EDGES.W10_16.maxUpstreamBytes,
+      redirectMode: WAVE10_EDGES.W10_16.redirectMode,
+      stopStatus: WAVE10_EDGES.W10_16.stopStatus,
+      consentStatus: WAVE10_EDGES.W10_16.consentStatus,
+    },
+  ];
+}
 
 function buildWave9EdgesSummary(env) {
   const a2uiBound = hasA2uiServiceBinding(env);
@@ -15339,6 +18019,8 @@ async function routeRequest(request, env = {}) {
           "/api/edges/mars-cross-contract-parity": ["POST"],
           "/api/edges/pow-image-metadata-and-synthetic-audit": ["POST"],
           "/api/edges/mcp-auth-wording-and-mars-calibration-parity": ["POST"],
+          "/api/edges/pow-png-scrubber-and-pixel-proof": ["POST"],
+          "/api/edges/mcp-search-tree-and-pow-export-guard": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
@@ -15346,6 +18028,7 @@ async function routeRequest(request, env = {}) {
         wave7Edges: buildWave7EdgesSummary(),
         wave8Edges: buildWave8EdgesSummary(env),
         wave9Edges: buildWave9EdgesSummary(env),
+        wave10Edges: buildWave10EdgesSummary(env),
       },
       200,
       {},
@@ -15415,6 +18098,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/mcp-auth-wording-and-mars-calibration-parity") {
     return handleEdgeMcpAuthWordingAndMarsCalibrationParity(request, env);
+  }
+
+  if (pathname === "/api/edges/pow-png-scrubber-and-pixel-proof") {
+    return handleEdgePowPngScrubberAndPixelProof(request, env);
+  }
+
+  if (pathname === "/api/edges/mcp-search-tree-and-pow-export-guard") {
+    return handleEdgeMcpSearchTreeAndPowExportGuard(request, env);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

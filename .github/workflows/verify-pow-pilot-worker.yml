@@ -1,0 +1,36 @@
+name: Verify POW-001 Pilot Worker
+
+# Offline only: pure ES module Worker tests against synthetic data and tools/pow parity.
+# Zero POCKET, zero secrets, zero network calls, zero deployments.
+on:
+  pull_request:
+    paths:
+      - demos/pow-001-pilot-worker/**
+      - .github/workflows/verify-pow-pilot-worker.yml
+  push:
+    branches: [main]
+    paths:
+      - demos/pow-001-pilot-worker/**
+      - .github/workflows/verify-pow-pilot-worker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run POW-001 pilot Worker parity and security tests
+        run: node --test demos/pow-001-pilot-worker/worker.test.mjs

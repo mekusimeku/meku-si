@@ -9582,7 +9582,8 @@ async function handleEdgeMcpPublicReadonlySmokeAudit(request, env) {
     return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
   }
 
-  // If either upstream advertises a tools array, strictly enforce read-only tool allowlist (422 if any non-readonly tool).
+  // If either upstream advertises a tools array, strictly enforce read-only tool allowlist
+  // and tool object annotations (rejecting readOnlyHint === false or destructiveHint === true, 422).
   for (const upstreamObj of [seekJson, a2uiJson]) {
     if (upstreamObj.tools !== undefined) {
       if (!Array.isArray(upstreamObj.tools)) {
@@ -9593,17 +9594,38 @@ async function handleEdgeMcpPublicReadonlySmokeAudit(request, env) {
           { ...fetchedMeta, readonlyOnly: false },
         );
       }
-      const names = upstreamObj.tools.map((t) => (isPlainJsonObject(t) ? t.name : t));
+      let unsafeAnnotationCount = 0;
+      const names = [];
+      for (const t of upstreamObj.tools) {
+        if (isPlainJsonObject(t)) {
+          if (t.annotations !== undefined) {
+            if (
+              !isPlainJsonObject(t.annotations) ||
+              t.annotations.readOnlyHint === false ||
+              t.annotations.destructiveHint === true ||
+              (t.annotations.readOnlyHint !== undefined && typeof t.annotations.readOnlyHint !== "boolean") ||
+              (t.annotations.destructiveHint !== undefined && typeof t.annotations.destructiveHint !== "boolean")
+            ) {
+              unsafeAnnotationCount += 1;
+            }
+          }
+          names.push(t.name);
+        } else {
+          names.push(t);
+        }
+      }
       const upToolsCheck = validateStrictReadOnlyTools(names);
-      if (!upToolsCheck.ok) {
+      if (unsafeAnnotationCount > 0 || !upToolsCheck.ok) {
         return errorResponse(
           422,
           "NON_READONLY_TOOL_REJECTED",
-          "Upstream surface advertised a non-allowlisted or mutating tool",
+          unsafeAnnotationCount > 0
+            ? "Upstream tool object declared unsafe readOnlyHint/destructiveHint annotation"
+            : "Upstream surface advertised a non-allowlisted or mutating tool",
           {
             ...fetchedMeta,
             readonlyOnly: false,
-            rejectedToolCount: upToolsCheck.rejectedCount,
+            rejectedToolCount: upToolsCheck.rejectedCount + unsafeAnnotationCount,
             allowedReadOnlyTools: [...MCP_READONLY_TOOL_ALLOWLIST],
           },
         );
@@ -10109,12 +10131,28 @@ async function handleEdgeMarsCrossContractParity(request) {
     expectedSimulationId = input.expectedSimulationId;
   }
 
-  // Optional caller-supplied PoW lifecycle sequence validated via is_seq + allowed_next BEFORE any fetch.
+  // Optional caller-supplied PoW lifecycle sequence validated via is_seq + allowed_next + terminal pilot_closed BEFORE any fetch.
+  let callerSeqCheck = null;
+  let callerSequenceDigest = null;
   if (input.sequence !== undefined) {
-    const callerSeqCheck = validatePowTransitionSequence(input.sequence);
+    callerSeqCheck = validatePowTransitionSequence(input.sequence);
     if (!callerSeqCheck.ok) {
       return errorResponse(callerSeqCheck.status, callerSeqCheck.code, callerSeqCheck.error, baseMeta);
     }
+    if (callerSeqCheck.closed !== true) {
+      return errorResponse(
+        422,
+        "INVALID_SEQUENCE",
+        "Caller-supplied sequence must reach terminal pilot_closed stage",
+        baseMeta,
+      );
+    }
+    const normalizedCallerSequence = input.sequence.map((entry) =>
+      entry.decision !== undefined
+        ? { seq: entry.seq, type: entry.type, decision: entry.decision }
+        : { seq: entry.seq, type: entry.type },
+    );
+    callerSequenceDigest = await sha256Hex(canonicalize(normalizedCallerSequence));
   }
 
   const pinnedCoreUrl = validatePinnedHttpsEndpoint(edgeSpec.coreScheduleUrl);
@@ -10247,6 +10285,24 @@ async function handleEdgeMarsCrossContractParity(request) {
   );
   const powSettlements = validateMarsW7Settlements(powPacket.settlements);
   const powEvents = validateMarsW7Events(powPacket.events, 32);
+
+  // Explicit upstream provenance invariant: no event step may exceed the packet's step.
+  if (
+    marsW7NonNegInt(corePacket.step) &&
+    ((powEvents && powEvents.some((e) => e.step > corePacket.step)) ||
+      (parsedSchedule && parsedSchedule.eventItems.some((e) => e.step > corePacket.step)))
+  ) {
+    return errorResponse(
+      502,
+      "UPSTREAM_PROVENANCE_MISMATCH",
+      "Upstream MARS event step exceeds corePacket.step",
+      {
+        ...fetchedMeta,
+        pilotId,
+        packetStep: corePacket.step,
+      },
+    );
+  }
 
   // Recompute canonical JCS SHA-256 digests on BOTH contracts.
   let recomputedCorePacketDigest = null;
@@ -10437,6 +10493,10 @@ async function handleEdgeMarsCrossContractParity(request) {
     evidenceSummaryConsistent,
     scheduleSiteAlignmentVerified,
     scheduleEventsAlignmentVerified,
+    allEventStepsBoundedByPacketStep:
+      marsW7NonNegInt(corePacket.step) &&
+      Boolean(powEvents) &&
+      powEvents.every((e) => e.step <= corePacket.step),
     powLifecycleInvariantsVerified,
   };
 
@@ -10535,6 +10595,13 @@ async function handleEdgeMarsCrossContractParity(request) {
     alignedEventCount: parsedSchedule.eventItems.length,
     powLifecycleLedgerDigest: recomputedLifecycleDigest,
     powLifecycleRecordCount: syntheticLifecycle.records.length,
+    ...(callerSeqCheck
+      ? {
+          callerSequenceVerified: true,
+          callerSequenceCount: callerSeqCheck.count,
+          callerSequenceDigest,
+        }
+      : {}),
     simulated: true,
     syntheticOnly: true,
     unpaidOnly: true,
@@ -10588,6 +10655,15 @@ async function handleEdgeMarsCrossContractParity(request) {
       powLifecycleInvariants: {
         pilotId,
         recordCount: syntheticLifecycle.records.length,
+        callerSequenceVerified: callerSeqCheck !== null,
+        callerSequenceCount: callerSeqCheck ? callerSeqCheck.count : 0,
+        ...(callerSeqCheck
+          ? {
+              callerSequenceClosed: callerSeqCheck.closed,
+              callerSequenceStopped: callerSeqCheck.stopped,
+              callerSequenceDigest,
+            }
+          : {}),
         isSeqVerified: true,
         allowedNextVerified: true,
         rejectFloatVerified: true,

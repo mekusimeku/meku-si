@@ -7051,3 +7051,251 @@ test("Wave 8 UI controls, GET /contract registration, zero-extra-pocket-keys, an
     );
   }
 });
+
+test("V-W8-MEKUSI MEDIUM-1: W8-14 rejects truncated/unclosed caller sequence (422 INVALID_SEQUENCE, 0 fetches) and accurately reports closed callerSequenceVerified/callerSequenceCount", async () => {
+  let rejectedFetches = 0;
+  await withMockFetch(
+    async () => {
+      rejectedFetches += 1;
+      throw new Error("Upstream fetch must never run for unclosed caller sequence");
+    },
+    async () => {
+      for (const unclosedSeq of [
+        [{ seq: 0, type: "pilot_opened" }],
+        [{ seq: 0, type: "pilot_opened" }, { seq: 1, type: "stop" }],
+        [
+          { seq: 0, type: "pilot_opened" },
+          { seq: 1, type: "developer_ready" },
+          { seq: 2, type: "request_submitted" },
+        ],
+      ]) {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", {
+          consentGranted: true,
+          sequence: unclosedSeq,
+        });
+        assert.equal(r.status, 422, "unclosed caller sequence must fail closed with 422");
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_SEQUENCE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(rejectedFetches, 0);
+
+  // Valid closed caller sequences pass with accurate callerSequenceVerified / callerSequenceCount / digest
+  const { coreRaw, powRaw } = await makeWave8MarsCrossContractFixtures();
+  await withMockFetch(
+    async (url) =>
+      new Response(url.endsWith("core-schedule-packet.json") ? coreRaw : powRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      // Default (omitted sequence): callerSequenceVerified: false, callerSequenceCount: 0
+      const rDefault = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(rDefault.status, 200);
+      const bDefault = await rDefault.json();
+      assert.equal(bDefault.powLifecycleInvariants.callerSequenceVerified, false);
+      assert.equal(bDefault.powLifecycleInvariants.callerSequenceCount, 0);
+      assert.equal(bDefault.powLifecycleInvariants.recordCount, 12);
+
+      // Valid closed STOP sequence (3 entries ending in pilot_closed)
+      const closedStopSeq = [
+        { seq: 0, type: "pilot_opened" },
+        { seq: 1, type: "stop" },
+        { seq: 2, type: "pilot_closed" },
+      ];
+      const expectedSeqDigest = await workerMod.sha256Hex(workerMod.canonicalize(closedStopSeq));
+      const rClosed = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        sequence: closedStopSeq,
+      });
+      assert.equal(rClosed.status, 200);
+      const bClosed = await rClosed.json();
+      assert.equal(bClosed.status, "VERIFIED_MARS_CROSS_CONTRACT_PARITY");
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceVerified, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceCount, 3);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceClosed, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceStopped, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceDigest, expectedSeqDigest);
+      assert.equal(bClosed.attestation.callerSequenceVerified, true);
+      assert.equal(bClosed.attestation.callerSequenceCount, 3);
+      assert.equal(bClosed.attestation.callerSequenceDigest, expectedSeqDigest);
+      assert.equal(
+        bClosed.marsCrossParityDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(bClosed.attestation)),
+      );
+      assert.notEqual(
+        bClosed.marsCrossParityDigest,
+        bDefault.marsCrossParityDigest,
+        "closed caller sequence must bind into marsCrossParityDigest",
+      );
+
+      // Valid closed rejected-review sequence (5 entries ending in pilot_closed)
+      const closedRejectedSeq = [
+        { seq: 0, type: "pilot_opened" },
+        { seq: 1, type: "developer_ready" },
+        { seq: 2, type: "request_submitted" },
+        { seq: 3, type: "request_reviewed", decision: "rejected" },
+        { seq: 4, type: "pilot_closed" },
+      ];
+      const rRej = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        sequence: closedRejectedSeq,
+      });
+      assert.equal(rRej.status, 200);
+      const bRej = await rRej.json();
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceVerified, true);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceCount, 5);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceClosed, true);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceStopped, false);
+    },
+  );
+});
+
+test("V-W8-MEKUSI LOW-1: W8-13 rejects upstream tool objects with readOnlyHint: false or destructiveHint: true (422 NON_READONLY_TOOL_REJECTED)", async () => {
+  const safeSeek = makeWave8SeekCapabilitiesFixture();
+  const safeA2ui = makeWave8A2uiHealthzFixture();
+
+  const unsafeAnnotationCases = [
+    {
+      label: "seek tools object readOnlyHint: false",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: false } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "seek tools object destructiveHint: true",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: true, destructiveHint: true } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "a2ui tools object readOnlyHint: false",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_public_stats", annotations: { readOnlyHint: false } }],
+      }),
+    },
+    {
+      label: "a2ui tools object destructiveHint: true",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_search_humans", annotations: { destructiveHint: true } }],
+      }),
+    },
+    {
+      label: "seek tools object non-boolean readOnlyHint",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: "true" } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "a2ui tools object non-object annotations",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_search_humans", annotations: "readonly" }],
+      }),
+    },
+  ];
+
+  for (const tc of unsafeAnnotationCases) {
+    await withMockFetch(
+      async (url) =>
+        new Response(JSON.stringify(url.endsWith("/healthz") ? tc.a2ui : tc.seek), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+        assert.equal(r.status, 422, `LOW-1 case "${tc.label}" must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "NON_READONLY_TOOL_REJECTED");
+        assert.equal(b.readonlyOnly, false);
+      },
+    );
+  }
+
+  // Positive control: allowlisted tool object with readOnlyHint: true & destructiveHint: false passes
+  await withMockFetch(
+    async (url) =>
+      new Response(
+        JSON.stringify(
+          url.endsWith("/healthz")
+            ? makeWave8A2uiHealthzFixture({
+                tools: [{ name: "meku_public_stats", annotations: { readOnlyHint: true, destructiveHint: false } }],
+              })
+            : makeWave8SeekCapabilitiesFixture({
+                tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: true, destructiveHint: false } }],
+              }),
+        ),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      ),
+    async () => {
+      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+      assert.equal(r.status, 200);
+      assert.equal((await r.json()).status, "VERIFIED_MCP_PUBLIC_READONLY_SMOKE");
+    },
+  );
+});
+
+test("V-W8-MEKUSI LOW-2: W8-14 enforces e.step <= corePacket.step for all events and fails closed 502 UPSTREAM_PROVENANCE_MISMATCH", async () => {
+  // Case 1: both packets carry a future event with step 4 > corePacket.step (3) even with matching recomputed digests
+  const futureBoth = await makeWave8MarsCrossContractFixtures({
+    mutatePow: async (p) => {
+      p.events[0].step = 4;
+      p.sourceEvidenceDigest = await workerMod.sha256Hex(workerMod.canonicalize(p.events));
+    },
+    mutateCore: (c) => {
+      const evItem = c.scheduleItems.find((item) => item.sourceKind === "simulation-event");
+      evItem.step = 4;
+      evItem.dedupKey = `event:${evItem.eventId}:${evItem.settlement}:step:4`;
+    },
+  });
+
+  // Case 2: only powEvents has an event with step 5 > corePacket.step (3)
+  const futurePowOnly = await makeWave8MarsCrossContractFixtures({
+    mutatePow: async (p) => {
+      p.events[0].step = 5;
+      p.sourceEvidenceDigest = await workerMod.sha256Hex(workerMod.canonicalize(p.events));
+    },
+  });
+
+  for (const fx of [futureBoth, futurePowOnly]) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("core-schedule-packet.json") ? fx.coreRaw : fx.powRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 502, "event with e.step > corePacket.step must fail closed 502");
+        const b = await r.json();
+        assert.equal(b.code, "UPSTREAM_PROVENANCE_MISMATCH");
+        assert.equal(b.packetStep, 3);
+      },
+    );
+  }
+
+  // Positive control: valid seed-7 packets report checks.allEventStepsBoundedByPacketStep === true
+  const validFx = await makeWave8MarsCrossContractFixtures();
+  await withMockFetch(
+    async (url) =>
+      new Response(url.endsWith("core-schedule-packet.json") ? validFx.coreRaw : validFx.powRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(r.status, 200);
+      assert.equal((await r.json()).checks.allEventStepsBoundedByPacketStep, true);
+    },
+  );
+});

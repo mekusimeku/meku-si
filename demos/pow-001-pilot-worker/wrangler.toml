@@ -1,10 +1,15 @@
 # MEKU SI · POW-001 Isolated Zero-POCKET Pilot & Independent Verifier
-# Strictly nonfinancial: zero bindings (no KV, D1, R2, Queues, Durable Objects),
+# Strictly nonfinancial: zero storage bindings (no KV, D1, R2, Queues, Durable Objects),
 # zero secrets, zero wallets, zero POCKET, zero Node compatibility flags.
+# Single read-only Service Binding to meku-human-override-a2ui for Edge B4.
 name = "meku-pow-001-pilot"
 main = "worker.js"
 compatibility_date = "2026-11-29"
 workers_dev = true
+
+[[services]]
+binding = "A2UI_SERVICE"
+service = "meku-human-override-a2ui"
 
 [observability]
 enabled = true

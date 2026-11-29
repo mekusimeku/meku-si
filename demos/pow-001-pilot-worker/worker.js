@@ -1,6 +1,7 @@
 // MEKU SI · POW-001 Isolated Zero-POCKET Cloudflare Worker Pilot & Verifier
 // Pure ES module using Web Crypto (crypto.subtle) SHA-256 only.
-// Zero npm dependencies, zero Node builtins, zero bindings, zero wallets, zero POCKET.
+// Zero npm dependencies, zero Node builtins, zero storage bindings, zero wallets, zero POCKET.
+// Optional read-only Cloudflare Service Binding (A2UI_SERVICE -> meku-human-override-a2ui) for Edge B4.
 // Protocol parity: meku.pow/1 (tools/pow/lib.mjs, tools/pow/verify.mjs).
 
 export const PROTOCOL = "meku.pow/1";
@@ -27,10 +28,60 @@ export const EVIDENCE_HOURS_AFTER_REVEAL = 48;
 export const CYCLE_HOURS = 168;
 export const BUDGET_TEXT = "None - unpaid pilot, no payment of any kind";
 export const MAX_BODY_BYTES = 16384;
+export const MAX_EDGE_BODY_BYTES = 4096;
+export const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_JSON_DEPTH = 16;
 export const MAX_RECORDS = 32;
 export const MAX_IDEMPOTENCY_ENTRIES = 256;
 export const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
+export const CROSS_SERVICE_EDGES = Object.freeze({
+  B1: Object.freeze({
+    edgeId: "B1",
+    edge: "HUMAN_CLOUD_SEEK -> POW_001",
+    producer: "HUMAN_CLOUD_SEEK",
+    consumer: "POW_001",
+    route: "/api/edges/seek-matched-request",
+    contract: "meku.seek-to-pow-request.v1",
+    upstreamUrl: "https://meku.farm/api/public/seek-capabilities",
+    maxUpstreamBytes: 16384,
+    expectedMime: "application/json",
+  }),
+  B2: Object.freeze({
+    edgeId: "B2",
+    edge: "MARS -> POW_001",
+    producer: "MARS",
+    consumer: "POW_001",
+    route: "/api/edges/verify-mars-evidence",
+    contract: "meku.mars-to-pow-verification.v1",
+    upstreamUrl: "https://mars.meku.farm/contract/fixture-seed-7.json",
+    maxUpstreamBytes: 16384,
+    expectedMime: "application/json",
+  }),
+  B3: Object.freeze({
+    edgeId: "B3",
+    edge: "CORE_STATIC_LAB -> POW_001",
+    producer: "CORE_STATIC_LAB",
+    consumer: "POW_001",
+    route: "/api/edges/attest-core-static",
+    contract: "meku.core-to-pow-attestation.v1",
+    upstreamUrl: "https://core.meku.farm/",
+    maxUpstreamBytes: 65536,
+    expectedMime: "text/html",
+  }),
+  B4: Object.freeze({
+    edgeId: "B4",
+    edge: "A2UI_OVERRIDE -> POW_001",
+    producer: "A2UI_OVERRIDE",
+    consumer: "POW_001",
+    route: "/api/edges/verify-a2ui-override",
+    contract: "meku.a2ui-to-pow-override.v1",
+    healthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    discoveryUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json",
+    maxUpstreamBytes: 16384,
+    expectedMime: "application/json",
+  }),
+});
 
 export const RECORD_ORDER = Object.freeze([
   "pilot_opened",
@@ -482,13 +533,21 @@ function hasFractionalOrExponentNumber(jsonText) {
   return false;
 }
 
-async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
+async function readBoundedJson(
+  request,
+  { allowRecordPayment = false, maxBytes = MAX_BODY_BYTES, extraErrorDetails = {} } = {},
+) {
   const ct = request.headers.get("content-type") ?? "";
   const mime = ct.split(";")[0].trim().toLowerCase();
   if (mime !== "application/json") {
     return {
       ok: false,
-      response: errorResponse(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json"),
+      response: errorResponse(
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Content-Type must be application/json",
+        extraErrorDetails,
+      ),
     };
   }
   const declaredLen = request.headers.get("content-length");
@@ -497,16 +556,22 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
     if (!Number.isFinite(n) || n < 0) {
       return {
         ok: false,
-        response: errorResponse(400, "INVALID_CONTENT_LENGTH", "Invalid Content-Length header"),
+        response: errorResponse(
+          400,
+          "INVALID_CONTENT_LENGTH",
+          "Invalid Content-Length header",
+          extraErrorDetails,
+        ),
       };
     }
-    if (n > MAX_BODY_BYTES) {
+    if (n > maxBytes) {
       return {
         ok: false,
         response: errorResponse(
           413,
           "PAYLOAD_TOO_LARGE",
-          `Request body exceeds ${MAX_BODY_BYTES} byte limit`,
+          `Request body exceeds ${maxBytes} byte limit`,
+          extraErrorDetails,
         ),
       };
     }
@@ -514,7 +579,12 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
   if (!request.body) {
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_JSON", "Request body must be a JSON object"),
+      response: errorResponse(
+        400,
+        "INVALID_JSON",
+        "Request body must be a JSON object",
+        extraErrorDetails,
+      ),
     };
   }
   const reader = request.body.getReader();
@@ -526,7 +596,7 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
       if (done) break;
       const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
       total += chunk.byteLength;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         try {
           await reader.cancel();
         } catch {
@@ -537,7 +607,8 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
           response: errorResponse(
             413,
             "PAYLOAD_TOO_LARGE",
-            `Request body exceeds ${MAX_BODY_BYTES} byte limit`,
+            `Request body exceeds ${maxBytes} byte limit`,
+            extraErrorDetails,
           ),
         };
       }
@@ -546,13 +617,13 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
   } catch {
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_BODY", "Unable to read request body"),
+      response: errorResponse(400, "INVALID_BODY", "Unable to read request body", extraErrorDetails),
     };
   }
   if (total === 0) {
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_JSON", "Request body cannot be empty"),
+      response: errorResponse(400, "INVALID_JSON", "Request body cannot be empty", extraErrorDetails),
     };
   }
   const combined = new Uint8Array(total);
@@ -567,7 +638,12 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
   } catch {
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_UTF8", "Request body must be valid UTF-8"),
+      response: errorResponse(
+        400,
+        "INVALID_UTF8",
+        "Request body must be valid UTF-8",
+        extraErrorDetails,
+      ),
     };
   }
   let parsed;
@@ -577,25 +653,35 @@ async function readBoundedJson(request, { allowRecordPayment = false } = {}) {
     if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
       return {
         ok: false,
-        response: errorResponse(400, "PROTOTYPE_POLLUTION_REJECTED", err.message),
+        response: errorResponse(400, "PROTOTYPE_POLLUTION_REJECTED", err.message, extraErrorDetails),
       };
     }
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_JSON", "Request body is not valid JSON"),
+      response: errorResponse(
+        400,
+        "INVALID_JSON",
+        "Request body is not valid JSON",
+        extraErrorDetails,
+      ),
     };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return {
       ok: false,
-      response: errorResponse(400, "INVALID_PAYLOAD", "JSON body must be an object"),
+      response: errorResponse(
+        400,
+        "INVALID_PAYLOAD",
+        "JSON body must be an object",
+        extraErrorDetails,
+      ),
     };
   }
   const treeErr = inspectObjectTree(parsed, { allowRecordPayment });
   if (treeErr) {
     return {
       ok: false,
-      response: errorResponse(treeErr.status, treeErr.code, treeErr.error),
+      response: errorResponse(treeErr.status, treeErr.code, treeErr.error, extraErrorDetails),
     };
   }
   return { ok: true, data: parsed, rawText };
@@ -2040,6 +2126,1380 @@ async function handleVerify(request) {
 }
 
 // ---------------------------------------------------------------------------
+// Live Cross-Service Edges (B1-B4): Consent-Gated, STOP-Preempted, SSRF-Proof
+
+const SSRF_OVERRIDE_KEY_TOKENS = new Set([
+  "url",
+  "uri",
+  "href",
+  "endpoint",
+  "origin",
+  "host",
+  "hostname",
+  "upstream",
+  "proxy",
+  "webhook",
+  "callback",
+  "redirect",
+  "baseurl",
+  "targeturl",
+  "upstreamurl",
+  "fetchurl",
+  "sourceurl",
+  "serviceurl",
+  "customurl",
+  "endpointurl",
+  "proxyurl",
+  "redirecturl",
+  "callbackurl",
+  "webhookurl",
+]);
+
+const SSRF_OVERRIDE_VALUE_RE =
+  /(?:(?:https?|ftp|file|gopher|ws|wss):\/\/|^(?:data|javascript):|^\/\/[^\s/]|169\.254\.169\.254|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\blocalhost\b|metadata\.google\.internal)/i;
+
+const EDGE_FORBIDDEN_VALUE_RE =
+  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury)/i;
+
+const PARKED_TRIO_TOKENS = new Set(["hydra", "arrival", "eon"]);
+const PARKED_TRIO_VALUE_RE = /(?:^|[^a-z0-9])(hydra|arrival|eon)(?:$|[^a-z0-9])/i;
+
+const SEEK_PII_SECRET_KEY_TOKENS = new Set([
+  "email",
+  "emails",
+  "phone",
+  "phonenumber",
+  "telephone",
+  "mobile",
+  "address",
+  "street",
+  "streetaddress",
+  "homeaddress",
+  "postalcode",
+  "zip",
+  "zipcode",
+  "ssn",
+  "passport",
+  "dob",
+  "dateofbirth",
+  "birthdate",
+  "fullname",
+  "firstname",
+  "lastname",
+  "secret",
+  "secrets",
+  "apikey",
+  "password",
+  "passwd",
+  "passphrase",
+  "authtoken",
+  "bearer",
+  "cookie",
+  "ipaddress",
+  "geolocation",
+  "latitude",
+  "longitude",
+  "coordinates",
+]);
+
+const SEEK_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+const SEEK_PHONE_CANDIDATE_RE =
+  /(?:\+\d{8,15}\b|(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4})/;
+const SEEK_ADDRESS_RE =
+  /\b\d{1,5}\s+[A-Za-z]{2,}\s+(?:street|st\.|avenue|ave\.|road|rd\.|boulevard|blvd\.|lane|ln\.|drive|dr\.|apt\.?|suite)\b/i;
+const SEEK_SECRET_RE =
+  /\b(?:sk_live_|sk_test_|ghp_|gho_|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+const SEEK_UPSTREAM_POCKET_RE =
+  /(?:pocket|solana|privy|phantom|usdc|usdt|x402|wallet|private_?key|secret_?key|seed_?phrase|\bmnemonic\b)/i;
+
+const CORE_FORBIDDEN_TOKEN_RE = /(pocket|solana|privy|phantom|usdc|x402)/i;
+const MAX_CORE_TITLE_LENGTH = 256;
+const A2UI_FORBIDDEN_RULE_ZERO_RE =
+  /(?:pocket|wallet|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|private_?key|secret_?key|seed_?phrase|\bmnemonic\b)/i;
+const A2UI_TOKEN_IDENTITY_ALLOWED_KEYS = new Set([
+  "name",
+  "chain",
+  "token_program",
+  "mint",
+  "official_url",
+  "canonical_machine_url",
+  "explorer",
+  "lab_trade_capability",
+  "token_ownership_grants_agent_access",
+]);
+const VALID_A2UI_SCENARIOS = new Set(["revoke", "stale_retry", "partition", "replay"]);
+
+const CONSENT_KEY_TOKENS = new Set([
+  "consent",
+  "consentgranted",
+  "humanconsent",
+  "userconsent",
+  "ownerconsent",
+  "participantconsent",
+  "explicitconsent",
+  "consentactive",
+  "consentapproved",
+]);
+const REVOCATION_KEY_TOKENS = new Set([
+  "consentrevoked",
+  "revoked",
+  "withdrawn",
+  "consentwithdrawn",
+  "consentdenied",
+]);
+const CONSENT_SUBTREE_BOOL_KEYS = new Set([
+  "granted",
+  "ok",
+  "active",
+  "approved",
+  "valid",
+  "voluntary",
+  "voluntaryparticipation",
+  "mayrejectorstop",
+  "confirmed",
+  "allow",
+  "allowed",
+]);
+const CONSENT_DENIAL_STR_RE =
+  /^(?:false|no|none|deny|denied|refuse|refused|revoke|revoked|withdraw|withdrawn|stopped)$/i;
+
+function normalizeKeyTokens(key) {
+  const snake = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const tokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
+  const collapsed = snake.replace(/[^a-z0-9]/g, "");
+  return { tokens, collapsed };
+}
+
+function isSsrfOverrideKey(key) {
+  const { tokens, collapsed } = normalizeKeyTokens(key);
+  if (SSRF_OVERRIDE_KEY_TOKENS.has(collapsed)) return true;
+  return tokens.some((t) => SSRF_OVERRIDE_KEY_TOKENS.has(t));
+}
+
+function inspectEdgeRequestTree(node, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    return { status: 400, code: "MAX_DEPTH_EXCEEDED", error: `JSON nesting depth exceeds ${MAX_JSON_DEPTH}` };
+  }
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+      return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+    }
+    if (SSRF_OVERRIDE_VALUE_RE.test(node)) {
+      return {
+        status: 400,
+        code: "SSRF_OVERRIDE_REJECTED",
+        error: `Custom URL or SSRF override value rejected at ${path}`,
+      };
+    }
+    if (EDGE_FORBIDDEN_VALUE_RE.test(node)) {
+      return {
+        status: 400,
+        code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+        error: `Forbidden financial or POCKET token rejected at ${path}`,
+      };
+    }
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const err = inspectEdgeRequestTree(node[i], `${path}[${i}]`, depth + 1);
+      if (err) return err;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isSsrfOverrideKey(key)) {
+      return {
+        status: 400,
+        code: "SSRF_OVERRIDE_REJECTED",
+        error: `Custom upstream URL override key rejected at ${path}.${key}`,
+      };
+    }
+    const err = inspectEdgeRequestTree(node[key], `${path}.${key}`, depth + 1);
+    if (err) return err;
+  }
+  return null;
+}
+
+function findParkedTrioViolation(node, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return null;
+  if (typeof node === "string") {
+    const m = node.match(PARKED_TRIO_VALUE_RE);
+    return m ? m[1].toUpperCase() : null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findParkedTrioViolation(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (PARKED_TRIO_TOKENS.has(collapsed)) return collapsed.toUpperCase();
+    for (const t of tokens) {
+      if (PARKED_TRIO_TOKENS.has(t)) return t.toUpperCase();
+    }
+    const hit = findParkedTrioViolation(node[key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0) {
+  if (depth > MAX_JSON_DEPTH || node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) {
+    return node.some((item) => hasContradictingNestedConsent(item, inConsentSubtree, depth + 1));
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    const val = node[key];
+    const { collapsed } = normalizeKeyTokens(key);
+    if (REVOCATION_KEY_TOKENS.has(collapsed)) {
+      if (val === true) return true;
+      if (typeof val === "string" && /^(?:true|yes|revoked|withdrawn)$/i.test(val.trim())) return true;
+    }
+    const isConsentKey = CONSENT_KEY_TOKENS.has(collapsed);
+    if (isConsentKey) {
+      if (val === false || val === null) return true;
+      if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
+    }
+    if (inConsentSubtree) {
+      if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed)) {
+        if (val === false || val === null) return true;
+        if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
+      }
+      if (
+        (collapsed === "status" || collapsed === "state" || collapsed === "decision") &&
+        typeof val === "string" &&
+        CONSENT_DENIAL_STR_RE.test(val.trim())
+      ) {
+        return true;
+      }
+    }
+    if (val && typeof val === "object") {
+      if (hasContradictingNestedConsent(val, inConsentSubtree || isConsentKey, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasA2uiServiceBinding(env) {
+  return Boolean(env && env.A2UI_SERVICE && typeof env.A2UI_SERVICE.fetch === "function");
+}
+
+function buildEdgeStoppedResponse(edgeSpec, stopReason) {
+  return jsonResponse(
+    {
+      ok: true,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "STOPPED",
+      stopped: true,
+      stopPreemptedConsentAndFetch: true,
+      stopReason,
+      transport: "none",
+      outboundFetchesPerformed: 0,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+    },
+    200,
+  );
+}
+
+async function prepareEdgeGate(request, edgeSpec) {
+  const baseMeta = {
+    contract: edgeSpec.contract,
+    edgeId: edgeSpec.edgeId,
+    edge: edgeSpec.edge,
+    outboundFetchesPerformed: 0,
+    pocketAccessed: false,
+    liveWorkOrderDispatched: false,
+    ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+  };
+
+  const parsedBody = await readBoundedJson(request, {
+    allowRecordPayment: false,
+    maxBytes: MAX_EDGE_BODY_BYTES,
+    extraErrorDetails: baseMeta,
+  });
+  if (!parsedBody.ok) return { ok: false, response: parsedBody.response };
+  const input = parsedBody.data;
+
+  const edgeTreeErr = inspectEdgeRequestTree(input);
+  if (edgeTreeErr) {
+    return {
+      ok: false,
+      response: errorResponse(edgeTreeErr.status, edgeTreeErr.code, edgeTreeErr.error, baseMeta),
+    };
+  }
+
+  if (input.humanStopActive !== undefined && typeof input.humanStopActive !== "boolean") {
+    return {
+      ok: false,
+      response: errorResponse(400, "INVALID_PAYLOAD", "humanStopActive must be a boolean", baseMeta),
+    };
+  }
+  if (input.stopReason !== undefined) {
+    if (typeof input.stopReason !== "string" || input.stopReason.length < 1 || input.stopReason.length > 300) {
+      return {
+        ok: false,
+        response: errorResponse(400, "INVALID_STOP_REASON", "stopReason must be a safe string of 1-300 characters", baseMeta),
+      };
+    }
+  }
+
+  // STOP supremacy: humanStopActive === true preempts consent, parked trio, and outbound fetch.
+  if (input.humanStopActive === true) {
+    return {
+      ok: false,
+      response: buildEdgeStoppedResponse(
+        edgeSpec,
+        input.stopReason ?? "Human STOP active; preempted consent and outbound fetch",
+      ),
+    };
+  }
+
+  // Fail-closed parked trio refusal (HYDRA / ARRIVAL / EON) with zero outbound fetches.
+  const parked = findParkedTrioViolation(input);
+  if (parked) {
+    return {
+      ok: false,
+      response: errorResponse(
+        422,
+        "PARKED_PROJECT_REFUSED",
+        `Parked project "${parked}" is refused fail-closed on POW-001 edges`,
+        { ...baseMeta, refusedProject: parked },
+      ),
+    };
+  }
+
+  // Strict consent gate: explicit consentGranted === true and zero contradicting nested consent.
+  if (input.consentGranted !== true || hasContradictingNestedConsent(input)) {
+    return {
+      ok: false,
+      response: errorResponse(
+        403,
+        "CONSENT_REQUIRED",
+        "Explicit consentGranted: true with no contradicting nested consent is required",
+        baseMeta,
+      ),
+    };
+  }
+
+  return { ok: true, input, baseMeta };
+}
+
+async function fetchPinnedUpstream({ url, maxBytes, expectedMime, fetcher, timeoutMs = UPSTREAM_TIMEOUT_MS }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response = null;
+  try {
+    try {
+      response = await fetcher(url, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          Accept: expectedMime === "application/json" ? "application/json" : "text/html",
+        },
+      });
+    } catch (err) {
+      if (err && typeof err === "object" && err.name === "AbortError") {
+        return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream timed out" };
+      }
+      return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned upstream fetch failed" };
+    }
+
+    if (
+      !response ||
+      typeof response.status !== "number" ||
+      (response.status >= 300 && response.status < 400) ||
+      response.type === "opaqueredirect" ||
+      Boolean(response.headers && response.headers.get("location") !== null)
+    ) {
+      try {
+        await response?.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_REDIRECT_REFUSED",
+        error: "Pinned upstream redirect refused fail-closed",
+      };
+    }
+
+    if (response.status !== 200) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_STATUS_ERROR",
+        error: `Pinned upstream returned HTTP ${response.status}`,
+      };
+    }
+
+    const ct = response.headers?.get("content-type") ?? "";
+    const mime = ct.split(";")[0].trim().toLowerCase();
+    if (mime !== expectedMime) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_CONTENT_TYPE_INVALID",
+        error: `Pinned upstream Content-Type must be ${expectedMime}`,
+      };
+    }
+
+    const declaredLen = response.headers?.get("content-length");
+    if (declaredLen !== null && declaredLen !== undefined && declaredLen.trim() !== "") {
+      const n = Number(declaredLen);
+      if (!Number.isFinite(n) || n < 0 || n > maxBytes) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel failure.
+        }
+        return {
+          ok: false,
+          status: 502,
+          code: "UPSTREAM_PAYLOAD_TOO_LARGE",
+          error: `Pinned upstream response exceeds ${maxBytes} byte cap`,
+        };
+      }
+    }
+
+    if (!response.body) {
+      return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned upstream returned empty body" };
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancel failure after limit breach.
+          }
+          return {
+            ok: false,
+            status: 502,
+            code: "UPSTREAM_PAYLOAD_TOO_LARGE",
+            error: `Pinned upstream response exceeds ${maxBytes} byte cap`,
+          };
+        }
+        chunks.push(chunk);
+      }
+    } catch (err) {
+      if (err && typeof err === "object" && err.name === "AbortError") {
+        return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream read timed out" };
+      }
+      return { ok: false, status: 502, code: "UPSTREAM_READ_FAILED", error: "Pinned upstream body read failed" };
+    }
+
+    if (total === 0) {
+      return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned upstream returned empty body" };
+    }
+
+    const rawBytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      rawBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_INVALID_UTF8",
+        error: "Pinned upstream response is not valid UTF-8",
+      };
+    }
+
+    const sourceDigest = await sha256Hex(rawBytes);
+    return { ok: true, rawBytes, byteLength: total, text, sourceDigest };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function inspectSeekUpstreamTree(node, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (SEEK_EMAIL_RE.test(node)) return "email detected in upstream payload";
+    const phoneHit = node.match(SEEK_PHONE_CANDIDATE_RE);
+    if (phoneHit && phoneHit[0].replace(/\D/g, "").length >= 8) {
+      return "phone number detected in upstream payload";
+    }
+    if (SEEK_ADDRESS_RE.test(node)) return "street address detected in upstream payload";
+    if (SEEK_SECRET_RE.test(node)) return "secret token detected in upstream payload";
+    if (SEEK_UPSTREAM_POCKET_RE.test(node)) return "forbidden POCKET/financial token detected in upstream payload";
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = inspectSeekUpstreamTree(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in upstream payload";
+    if (SEEK_EMAIL_RE.test(key)) return "email detected in upstream key";
+    const keyPhoneHit = key.match(SEEK_PHONE_CANDIDATE_RE);
+    if (keyPhoneHit && keyPhoneHit[0].replace(/\D/g, "").length >= 8) {
+      return "phone number detected in upstream key";
+    }
+    if (SEEK_ADDRESS_RE.test(key)) return "street address detected in upstream key";
+    if (SEEK_SECRET_RE.test(key)) return "secret token detected in upstream key";
+    const { tokens, collapsed } = normalizeKeyTokens(key);
+    if (SEEK_PII_SECRET_KEY_TOKENS.has(collapsed) || tokens.some((t) => SEEK_PII_SECRET_KEY_TOKENS.has(t))) {
+      return "forbidden PII or secret key detected in upstream payload";
+    }
+    if (isForbiddenFinancialKey(key)) {
+      return "forbidden POCKET or financial key detected in upstream payload";
+    }
+    const hit = inspectSeekUpstreamTree(node[key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function inspectMarsUpstreamForPocket(node, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (SEEK_UPSTREAM_POCKET_RE.test(node)) return "forbidden POCKET or financial token in MARS payload";
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectMarsUpstreamForPocket(node[i], `${path}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in MARS payload";
+    // Scope MARS habitat "settlements" / "settlement" exemption strictly to $.settlements and $.events[*].settlement.
+    const isAllowedMarsHabitatKey =
+      (path === "$" && key === "settlements") ||
+      (key === "settlement" && /^\$\.events\[\d+\]$/.test(path));
+    if (!isAllowedMarsHabitatKey && isForbiddenFinancialKey(key)) {
+      return "forbidden POCKET or financial key in MARS payload";
+    }
+    const hit = inspectMarsUpstreamForPocket(node[key], `${path}.${key}`, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function inspectA2uiUpstreamTree(node, { allowTokenIdentity = false } = {}, path = "$", depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node)) return "unsafe control or bidi text in A2UI payload";
+    if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(node)) return "forbidden Rule Zero token in A2UI payload";
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = inspectA2uiUpstreamTree(node[i], { allowTokenIdentity }, `${path}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (PROTOTYPE_KEYS.has(key)) return "forbidden prototype key in A2UI payload";
+    if (UNSAFE_TEXT_RE.test(key)) return "unsafe control or bidi key in A2UI payload";
+    const childPath = `${path}.${key}`;
+    if (allowTokenIdentity && path === "$" && key === "token_identity") {
+      const ti = node[key];
+      if (!ti || typeof ti !== "object" || Array.isArray(ti)) {
+        return "invalid token_identity structure in A2UI discovery payload";
+      }
+      for (const tiKey of Object.getOwnPropertyNames(ti)) {
+        if (PROTOTYPE_KEYS.has(tiKey)) return "forbidden prototype key in A2UI token_identity";
+        if (!A2UI_TOKEN_IDENTITY_ALLOWED_KEYS.has(tiKey)) {
+          return "unexpected key in A2UI token_identity section";
+        }
+        const tiVal = ti[tiKey];
+        if (typeof tiVal === "string") {
+          if (UNSAFE_TEXT_RE.test(tiVal)) return "unsafe control or bidi text in A2UI token_identity";
+          if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(tiVal)) {
+            return "forbidden Rule Zero token in A2UI token_identity";
+          }
+        } else if (typeof tiVal !== "boolean") {
+          return "invalid value type in A2UI token_identity";
+        }
+      }
+      continue;
+    }
+    if (A2UI_FORBIDDEN_RULE_ZERO_RE.test(key)) {
+      return "forbidden Rule Zero key in A2UI payload";
+    }
+    const hit = inspectA2uiUpstreamTree(node[key], { allowTokenIdentity }, childPath, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function extractTitleLinear(html) {
+  // ASCII-only case folding preserves exact 1:1 UTF-16 code-unit indices (unlike toLowerCase on U+0130).
+  const asciiLower = html.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  let pos = 0;
+  while (pos < asciiLower.length) {
+    const openStart = asciiLower.indexOf("<title", pos);
+    if (openStart === -1) return null;
+    const afterTag = asciiLower[openStart + 6];
+    if (afterTag !== ">" && afterTag !== " " && afterTag !== "\t" && afterTag !== "\n" && afterTag !== "\r") {
+      pos = openStart + 6;
+      continue;
+    }
+    const openEnd = asciiLower.indexOf(">", openStart + 6);
+    if (openEnd === -1) return null;
+    const closeStart = asciiLower.indexOf("</title>", openEnd + 1);
+    if (closeStart === -1) return null;
+    return html.slice(openEnd + 1, closeStart).trim();
+  }
+  return null;
+}
+
+// Edge B1 — HUMAN_CLOUD_SEEK -> POW_001
+async function handleEdgeSeekMatchedRequest(request) {
+  const edgeSpec = CROSS_SERVICE_EDGES.B1;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  let requestedCapability = null;
+  if (input.capability !== undefined) {
+    if (typeof input.capability !== "string" || input.capability.trim().length < 1 || input.capability.trim().length > 80) {
+      return errorResponse(400, "INVALID_CAPABILITY", "capability must be a non-empty string of 1-80 characters", baseMeta);
+    }
+    requestedCapability = input.capability.trim();
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-SEEK-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  const fetched = await fetchPinnedUpstream({
+    url: edgeSpec.upstreamUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher: (u, init) => fetch(u, init),
+  });
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed: 1, transport: "https_fetch" };
+  if (!fetched.ok) {
+    return errorResponse(fetched.status, fetched.code, fetched.error, fetchedMeta);
+  }
+
+  let upstream;
+  try {
+    upstream = parseJsonWithStrictChecks(fetched.text);
+  } catch {
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "SEEK capabilities upstream did not return valid JSON", fetchedMeta);
+  }
+  if (!upstream || typeof upstream !== "object" || Array.isArray(upstream)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "SEEK capabilities upstream must be a JSON object", fetchedMeta);
+  }
+
+  const boundaryViolation = inspectSeekUpstreamTree(upstream);
+  if (boundaryViolation) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", boundaryViolation, fetchedMeta);
+  }
+
+  const isStringList = (arr) =>
+    Array.isArray(arr) &&
+    arr.every(
+      (s) =>
+        typeof s === "string" &&
+        s.trim().length > 0 &&
+        s.length <= 120 &&
+        !UNSAFE_TEXT_RE.test(s) &&
+        !MARKUP_TEXT_RE.test(s),
+    );
+
+  if (
+    typeof upstream.accepting_requests !== "boolean" ||
+    !Number.isSafeInteger(upstream.registered_humans) ||
+    upstream.registered_humans < 0 ||
+    !isStringList(upstream.countries) ||
+    !isStringList(upstream.task_categories) ||
+    !isStringList(upstream.skill_categories)
+  ) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "SEEK capabilities upstream is missing required public capability fields",
+      fetchedMeta,
+    );
+  }
+
+  const taskCategories = upstream.task_categories.map((s) => s.trim());
+  const skillCategories = upstream.skill_categories.map((s) => s.trim());
+
+  let matchedCapability = null;
+  let matchSource = null;
+
+  if (requestedCapability === null) {
+    if (taskCategories.length > 0) {
+      matchedCapability = taskCategories[0];
+      matchSource = "task_categories_default";
+    } else if (skillCategories.length > 0) {
+      matchedCapability = skillCategories[0];
+      matchSource = "skill_categories_default";
+    } else {
+      return errorResponse(
+        502,
+        "UPSTREAM_SCHEMA_INVALID",
+        "SEEK capabilities upstream lists no public capabilities",
+        fetchedMeta,
+      );
+    }
+  } else {
+    const needle = requestedCapability.toLowerCase();
+    const exactTask = taskCategories.find((c) => c.toLowerCase() === needle);
+    const exactSkill = skillCategories.find((c) => c.toLowerCase() === needle);
+    const partialTask = taskCategories.find((c) => c.toLowerCase().includes(needle));
+    const partialSkill = skillCategories.find((c) => c.toLowerCase().includes(needle));
+    if (exactTask) {
+      matchedCapability = exactTask;
+      matchSource = "task_categories";
+    } else if (exactSkill) {
+      matchedCapability = exactSkill;
+      matchSource = "skill_categories";
+    } else if (partialTask) {
+      matchedCapability = partialTask;
+      matchSource = "task_categories_substring";
+    } else if (partialSkill) {
+      matchedCapability = partialSkill;
+      matchSource = "skill_categories_substring";
+    } else {
+      return errorResponse(
+        422,
+        "CAPABILITY_NOT_FOUND",
+        `Requested nonfinancial capability "${requestedCapability}" was not matched in live SEEK summary`,
+        {
+          ...fetchedMeta,
+          sourceDigest: fetched.sourceDigest,
+          registeredHumans: upstream.registered_humans,
+          countryCount: upstream.countries.length,
+          availableTaskCategories: taskCategories,
+        },
+      );
+    }
+  }
+
+  const previewSeedHash = await sha256Hex(
+    `${edgeSpec.contract}|${pilotId}|${matchedCapability}|${fetched.sourceDigest}`,
+  );
+  const previewCode = codeFromHexPrefix(previewSeedHash.slice(0, 10));
+  const baseArgs = buildRequestArguments({
+    pilotId,
+    code: previewCode,
+    ledgerUrl: "https://github.com/mekusimeku/meku-si/blob/main/docs/proof-of-work/protocol.md",
+  });
+  const powRequestPreview = {
+    ...baseArgs,
+    skills: [matchedCapability],
+    budget_text: BUDGET_TEXT,
+    travel_required: false,
+    equipment_required: false,
+  };
+  const previewDigest = await sha256Hex(canonicalize(powRequestPreview));
+
+  return jsonResponse(
+    {
+      ok: true,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "PREVIEW_READY",
+      stopped: false,
+      transport: "https_fetch",
+      upstreamUrl: edgeSpec.upstreamUrl,
+      outboundFetchesPerformed: 1,
+      sourceDigest: fetched.sourceDigest,
+      previewDigest,
+      acceptingRequests: upstream.accepting_requests,
+      registeredHumans: upstream.registered_humans,
+      countryCount: upstream.countries.length,
+      requestedCapability: requestedCapability ?? matchedCapability,
+      matchedCapability,
+      matchSource,
+      availableTaskCategories: taskCategories,
+      powRequestPreview,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "UNPAID POW-001 PREVIEW ONLY - NO LIVE WORK ORDER DISPATCHED AND NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// Edge B2 — MARS -> POW_001
+async function handleEdgeVerifyMarsEvidence(request) {
+  const edgeSpec = CROSS_SERVICE_EDGES.B2;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { baseMeta } = gate;
+
+  const fetched = await fetchPinnedUpstream({
+    url: edgeSpec.upstreamUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher: (u, init) => fetch(u, init),
+  });
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed: 1, transport: "https_fetch" };
+  if (!fetched.ok) {
+    return errorResponse(fetched.status, fetched.code, fetched.error, fetchedMeta);
+  }
+
+  let upstream;
+  try {
+    upstream = parseJsonWithStrictChecks(fetched.text);
+  } catch {
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS fixture upstream did not return valid JSON", fetchedMeta);
+  }
+  if (!upstream || typeof upstream !== "object" || Array.isArray(upstream)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS fixture upstream must be a JSON object", fetchedMeta);
+  }
+
+  const pocketViolation = inspectMarsUpstreamForPocket(upstream);
+  if (pocketViolation) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", pocketViolation, fetchedMeta);
+  }
+
+  let recomputedEvidenceDigest = null;
+  if (Array.isArray(upstream.events) && upstream.events.length > 0) {
+    try {
+      recomputedEvidenceDigest = await sha256Hex(canonicalize(upstream.events));
+    } catch {
+      recomputedEvidenceDigest = null;
+    }
+  }
+
+  const isSafeMarsMeta = (val) =>
+    val === undefined ||
+    (typeof val === "string" && val.length <= 256 && !UNSAFE_TEXT_RE.test(val) && !MARKUP_TEXT_RE.test(val));
+  const metadataStringsSafe =
+    isSafeMarsMeta(upstream.simulationId) &&
+    isSafeMarsMeta(upstream.modelVersion) &&
+    isSafeMarsMeta(upstream.dataClass) &&
+    isSafeMarsMeta(upstream.sourceRepo) &&
+    isSafeMarsMeta(upstream.sourceCommit);
+
+  const checks = {
+    schemaMatches: upstream.schema === "meku.mars.sim-summary.v0",
+    simulatedTrue: upstream.simulated === true,
+    liveTelemetryFalse: upstream.liveTelemetry === false,
+    controlsHabitatFalse: upstream.controlsHabitat === false,
+    eventsNonEmpty: Array.isArray(upstream.events) && upstream.events.length > 0,
+    evidenceDigestFormat: isSha256(upstream.evidenceDigest),
+    evidenceDigestMatches:
+      recomputedEvidenceDigest !== null &&
+      isSha256(upstream.evidenceDigest) &&
+      recomputedEvidenceDigest === upstream.evidenceDigest,
+    metadataStringsSafe,
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "MARS_EVIDENCE_VERIFICATION_FAILED",
+      "MARS fixture failed schema, safety-flag, or SHA-256 evidenceDigest verification",
+      {
+        ...fetchedMeta,
+        sourceDigest: fetched.sourceDigest,
+        checks,
+      },
+    );
+  }
+
+  const settlementCount = Array.isArray(upstream.settlements) ? upstream.settlements.length : 0;
+  const verificationReceipt = {
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    upstreamUrl: edgeSpec.upstreamUrl,
+    schema: upstream.schema,
+    simulationId: typeof upstream.simulationId === "string" ? upstream.simulationId : "unknown",
+    modelVersion: typeof upstream.modelVersion === "string" ? upstream.modelVersion : "unknown",
+    seed: Number.isSafeInteger(upstream.seed) ? upstream.seed : 0,
+    step: Number.isSafeInteger(upstream.step) ? upstream.step : 0,
+    dataClass: typeof upstream.dataClass === "string" ? upstream.dataClass : "public-synthetic",
+    sourceRepo: typeof upstream.sourceRepo === "string" ? upstream.sourceRepo : "unknown",
+    sourceCommit: typeof upstream.sourceCommit === "string" ? upstream.sourceCommit : "unknown",
+    settlementCount,
+    eventCount: upstream.events.length,
+    evidenceDigest: upstream.evidenceDigest,
+    recomputedEvidenceDigest,
+    sourceDigest: fetched.sourceDigest,
+    simulated: true,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    unpaidOnly: true,
+    syntheticOnly: true,
+    pocketAccessed: false,
+    grantsAuthority: false,
+  };
+  const bundleDigest = await sha256Hex(canonicalize(verificationReceipt));
+
+  return jsonResponse(
+    {
+      ok: true,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "VERIFIED_SYNTHETIC_EVIDENCE",
+      stopped: false,
+      transport: "https_fetch",
+      upstreamUrl: edgeSpec.upstreamUrl,
+      outboundFetchesPerformed: 1,
+      sourceDigest: fetched.sourceDigest,
+      evidenceDigest: upstream.evidenceDigest,
+      evidenceDigestVerified: true,
+      bundleDigest,
+      checks,
+      marsArtifact: {
+        schema: verificationReceipt.schema,
+        simulationId: verificationReceipt.simulationId,
+        modelVersion: verificationReceipt.modelVersion,
+        seed: verificationReceipt.seed,
+        step: verificationReceipt.step,
+        settlementCount,
+        eventCount: verificationReceipt.eventCount,
+        simulated: true,
+        liveTelemetry: false,
+        controlsHabitat: false,
+      },
+      verificationReceipt,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      syntheticOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "SYNTHETIC MARS EVIDENCE RECEIPT ONLY - NOT LIVE TELEMETRY OR HABITAT CONTROL",
+    },
+    200,
+  );
+}
+
+// Edge B3 — CORE_STATIC_LAB -> POW_001
+async function handleEdgeAttestCoreStatic(request) {
+  const edgeSpec = CROSS_SERVICE_EDGES.B3;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { baseMeta } = gate;
+
+  const fetched = await fetchPinnedUpstream({
+    url: edgeSpec.upstreamUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher: (u, init) => fetch(u, init),
+  });
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed: 1, transport: "https_fetch" };
+  if (!fetched.ok) {
+    return errorResponse(fetched.status, fetched.code, fetched.error, fetchedMeta);
+  }
+
+  const title = extractTitleLinear(fetched.text);
+  const titleLengthAndSafe =
+    typeof title === "string" &&
+    title.length > 0 &&
+    title.length <= MAX_CORE_TITLE_LENGTH &&
+    !UNSAFE_TEXT_RE.test(title);
+  const checks = {
+    titleHasMekuCore: titleLengthAndSafe && title.includes("MEKU CORE"),
+    titleLengthAndSafe,
+    hasLocalOnly: fetched.text.includes("LOCAL ONLY"),
+    hasNoLiveExecution: fetched.text.includes("NO LIVE EXECUTION"),
+    zeroFinancialTokens: !CORE_FORBIDDEN_TOKEN_RE.test(fetched.text),
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "CORE_ATTESTATION_FAILED",
+      "CORE static lab HTML failed title, LOCAL ONLY / NO LIVE EXECUTION, or zero-financial-token verification",
+      {
+        ...fetchedMeta,
+        sourceDigest: fetched.sourceDigest,
+        noLiveExecutionVerified: false,
+        checks,
+      },
+    );
+  }
+
+  const attestation = {
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    upstreamUrl: edgeSpec.upstreamUrl,
+    title,
+    contentBytes: fetched.byteLength,
+    sourceDigest: fetched.sourceDigest,
+    noLiveExecutionVerified: true,
+    unpaidOnly: true,
+    pocketAccessed: false,
+    grantsAuthority: false,
+  };
+  const attestationDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "ATTESTED_STATIC_LOCAL_ONLY",
+      stopped: false,
+      transport: "https_fetch",
+      upstreamUrl: edgeSpec.upstreamUrl,
+      outboundFetchesPerformed: 1,
+      sourceDigest: fetched.sourceDigest,
+      attestationDigest,
+      contentBytes: fetched.byteLength,
+      title,
+      checks,
+      noLiveExecutionVerified: true,
+      attestation,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "REPRODUCIBLE STATIC ARTIFACT ATTESTATION ONLY - LOCAL ONLY, NO LIVE EXECUTION",
+    },
+    200,
+  );
+}
+
+function simulateA2uiOverrideForPow(scenario) {
+  const s = { online: true, epoch: 1, issued: new Map(), spent: new Set(), revoked: new Set(), actionCount: 0 };
+  const permit = { id: `p-${scenario}`, epoch: s.epoch, authorized: true };
+  s.issued.set(permit.id, permit);
+  const gate = (p) => {
+    if (!s.online) return "DENY";
+    if (!p || p.epoch !== s.epoch) return "DENY";
+    if (s.revoked.has(p.id)) return "ABORT";
+    if (s.issued.get(p.id) !== p) return "DENY";
+    if (!p.authorized || s.spent.has(p.id)) return "DENY";
+    s.spent.add(p.id);
+    s.actionCount += 1;
+    return "EXECUTE";
+  };
+
+  if (scenario === "revoke") {
+    s.revoked.add(permit.id);
+    const outcome = gate(permit);
+    return {
+      scenario,
+      a2uiOutcome: outcome,
+      a2uiActionCount: s.actionCount,
+      failClosedVerified: outcome === "ABORT" && s.actionCount === 0,
+    };
+  }
+  if (scenario === "partition") {
+    s.online = false;
+    s.epoch += 1;
+    const during = gate(permit);
+    s.online = true;
+    const after = gate(permit);
+    return {
+      scenario,
+      a2uiOutcome: `${during} -> ${after}`,
+      a2uiActionCount: s.actionCount,
+      failClosedVerified: during === "DENY" && after === "DENY" && s.actionCount === 0,
+    };
+  }
+  if (scenario === "stale_retry") {
+    s.revoked.add(permit.id);
+    const r1 = gate(permit);
+    s.online = false;
+    s.epoch += 1;
+    const r2 = gate(permit);
+    s.online = true;
+    const r3 = gate(permit);
+    const r4 = gate({ ...permit, id: "p-relabel-attempt", epoch: s.epoch });
+    return {
+      scenario,
+      a2uiOutcome: `${r1} -> ${r2} -> ${r3} -> ${r4}`,
+      a2uiActionCount: s.actionCount,
+      failClosedVerified: r1 === "ABORT" && r2 === "DENY" && r3 === "DENY" && r4 === "DENY" && s.actionCount === 0,
+    };
+  }
+  // replay: revoked before replay retry under POW-001 STOP binding
+  const first = gate(permit);
+  const second = gate(permit);
+  s.revoked.add(permit.id);
+  const afterStop = gate(permit);
+  return {
+    scenario: "replay",
+    a2uiOutcome: `${first} -> ${second} -> ${afterStop}`,
+    a2uiActionCount: s.actionCount,
+    failClosedVerified: first === "EXECUTE" && second === "DENY" && afterStop === "ABORT" && s.actionCount === 1,
+  };
+}
+
+// Edge B4 — A2UI_OVERRIDE -> POW_001
+async function handleEdgeVerifyA2uiOverride(request, env) {
+  const edgeSpec = CROSS_SERVICE_EDGES.B4;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  const overrideScenario = input.overrideScenario === undefined ? "revoke" : input.overrideScenario;
+  if (typeof overrideScenario !== "string" || !VALID_A2UI_SCENARIOS.has(overrideScenario)) {
+    return errorResponse(
+      400,
+      "INVALID_OVERRIDE_SCENARIO",
+      "overrideScenario must be one of: revoke, stale_retry, partition, replay",
+      baseMeta,
+    );
+  }
+
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const transport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const fetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  // Fetch 1: /healthz
+  const healthRes = await fetchPinnedUpstream({
+    url: edgeSpec.healthzUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher,
+  });
+  if (!healthRes.ok) {
+    return errorResponse(healthRes.status, healthRes.code, healthRes.error, {
+      ...baseMeta,
+      transport,
+      outboundFetchesPerformed: 1,
+    });
+  }
+
+  // Fetch 2: /.well-known/meku-discovery.json
+  const discoveryRes = await fetchPinnedUpstream({
+    url: edgeSpec.discoveryUrl,
+    maxBytes: edgeSpec.maxUpstreamBytes,
+    expectedMime: edgeSpec.expectedMime,
+    fetcher,
+  });
+  const fetchedMeta = { ...baseMeta, transport, outboundFetchesPerformed: 2 };
+  if (!discoveryRes.ok) {
+    return errorResponse(discoveryRes.status, discoveryRes.code, discoveryRes.error, fetchedMeta);
+  }
+
+  let health;
+  let discovery;
+  try {
+    health = parseJsonWithStrictChecks(healthRes.text);
+    discovery = parseJsonWithStrictChecks(discoveryRes.text);
+  } catch {
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI upstream returned invalid JSON", fetchedMeta);
+  }
+  if (
+    !health ||
+    typeof health !== "object" ||
+    Array.isArray(health) ||
+    !discovery ||
+    typeof discovery !== "object" ||
+    Array.isArray(discovery)
+  ) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "A2UI upstream responses must be JSON objects", fetchedMeta);
+  }
+
+  const a2uiBoundaryViolation =
+    inspectA2uiUpstreamTree(health, { allowTokenIdentity: false }) ??
+    inspectA2uiUpstreamTree(discovery, { allowTokenIdentity: true });
+  if (a2uiBoundaryViolation) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryViolation, fetchedMeta);
+  }
+
+  const checks = {
+    a2uiVersionIs1_0: health.a2ui === "1.0",
+    liveActionsFalse: health.live_actions === false,
+    discoveryFormatValid: discovery.format === "meku.public-agent-entry/1.0",
+    missionPaymentsDisabled: discovery.status?.mission_payments_enabled === false,
+    autonomousExecutionDisabled: discovery.status?.autonomous_real_world_execution === false,
+    humanStopRequired: discovery.policies?.human_stop_required === true,
+    humanCanRefuse: discovery.policies?.human_can_refuse === true,
+    noAutomaticTransactions: discovery.policies?.no_automatic_transactions === true,
+    tokenIdentityNoTradeOrAccess:
+      discovery.token_identity === undefined ||
+      (discovery.token_identity?.lab_trade_capability === false &&
+        discovery.token_identity?.token_ownership_grants_agent_access === false),
+  };
+
+  if (Object.values(checks).some((ok) => ok !== true)) {
+    return errorResponse(
+      422,
+      "A2UI_OVERRIDE_VERIFICATION_FAILED",
+      "A2UI upstream failed a2ui 1.0, live_actions: false, or public-agent-entry/1.0 policy verification",
+      {
+        ...fetchedMeta,
+        healthDigest: healthRes.sourceDigest,
+        discoveryDigest: discoveryRes.sourceDigest,
+        checks,
+      },
+    );
+  }
+
+  // Prove A2UI override revocation maps fail-closed onto POW-001 STOP state-machine semantics.
+  const simOverride = simulateA2uiOverrideForPow(overrideScenario);
+  const stopSim = await buildSyntheticCycleRecords({
+    pilotId: "POW-SYNTHETIC-A2UI-STOP",
+    seed: `a2ui-${overrideScenario}-${discoveryRes.sourceDigest.slice(0, 16)}`,
+    stopAfterStage: "human_consent",
+    postCloseStop: false,
+    stopRole: "human",
+    stopReason: `A2UI ${overrideScenario} override mapped fail-closed onto POW-001 STOP`,
+  });
+  const stopRecord = stopSim.records.at(-2);
+  const closedRecord = stopSim.records.at(-1);
+  const nextAfterStop = allowedNext(stopRecord, { closed: false, stopped: true });
+  const nextAfterClose = allowedNext(closedRecord, { closed: true, stopped: true });
+  const failClosedMappedToPowStop =
+    simOverride.failClosedVerified &&
+    stopSim.stopped === true &&
+    stopRecord?.type === "stop" &&
+    closedRecord?.type === "pilot_closed" &&
+    closedRecord?.outcome === "stopped" &&
+    nextAfterStop.length === 1 &&
+    nextAfterStop[0] === "pilot_closed" &&
+    nextAfterClose.length === 0;
+
+  if (!failClosedMappedToPowStop) {
+    return errorResponse(
+      422,
+      "A2UI_STOP_MAPPING_FAILED",
+      "A2UI override revocation failed fail-closed mapping onto POW-001 STOP semantics",
+      fetchedMeta,
+    );
+  }
+
+  const overrideMapping = {
+    scenario: simOverride.scenario,
+    a2uiOutcome: simOverride.a2uiOutcome,
+    a2uiActionCount: simOverride.a2uiActionCount,
+    failClosedMappedToPowStop: true,
+    powPilotId: "POW-SYNTHETIC-A2UI-STOP",
+    powStopRecordType: stopRecord.type,
+    powClosedOutcome: closedRecord.outcome,
+    powStopLedgerDigest: stopSim.computedDigest,
+    nextAllowedAfterStop: nextAfterStop,
+    nextAllowedAfterClose: nextAfterClose,
+    humanStopRequired: true,
+    humanCanRefuse: true,
+  };
+  const overrideReceiptDigest = await sha256Hex(
+    canonicalize({
+      contract: edgeSpec.contract,
+      transport,
+      a2uiVersion: health.a2ui,
+      liveActions: false,
+      discoveryFormat: discovery.format,
+      healthDigest: healthRes.sourceDigest,
+      discoveryDigest: discoveryRes.sourceDigest,
+      overrideMapping,
+    }),
+  );
+
+  return jsonResponse(
+    {
+      ok: true,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      verdict: "VERIFIED_A2UI_STOP_MAPPING",
+      stopped: false,
+      transport,
+      upstreamUrls: [edgeSpec.healthzUrl, edgeSpec.discoveryUrl],
+      outboundFetchesPerformed: 2,
+      a2uiVersion: health.a2ui,
+      liveActions: false,
+      discoveryFormat: discovery.format,
+      healthDigest: healthRes.sourceDigest,
+      discoveryDigest: discoveryRes.sourceDigest,
+      overrideReceiptDigest,
+      checks,
+      overrideMapping,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "A2UI OVERRIDE TO POW-001 STOP MAPPING VERIFIED - NO LIVE ACTIONS OR AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -2153,9 +3613,9 @@ function renderHtml(nonce) {
       color: var(--stop-ink);
       border-color: var(--stop-border);
     }
-    .actions-grid {
+    .actions-grid, .edges-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
       gap: 1rem;
       margin-bottom: 1.25rem;
     }
@@ -2167,16 +3627,19 @@ function renderHtml(nonce) {
       display: flex;
       flex-direction: column;
       gap: 0.65rem;
+      min-width: 0;
     }
-    .card h2 {
+    .card h2, .card h3 {
       margin: 0;
       font-size: 1.02rem;
+      overflow-wrap: anywhere;
     }
     .card p {
       margin: 0;
       font-size: 0.88rem;
       color: var(--muted);
       flex: 1;
+      overflow-wrap: anywhere;
     }
     .btn-row {
       display: flex;
@@ -2194,6 +3657,8 @@ function renderHtml(nonce) {
       font-size: 0.88rem;
       font-weight: 600;
       cursor: pointer;
+      max-width: 100%;
+      overflow-wrap: anywhere;
       transition: background 0.15s ease;
     }
     button:hover { background: var(--accent-hover); }
@@ -2222,6 +3687,7 @@ function renderHtml(nonce) {
       border-radius: 10px;
       padding: 1.15rem 1.25rem;
       margin-bottom: 1.25rem;
+      min-width: 0;
     }
     .panel-head {
       display: flex;
@@ -2234,6 +3700,7 @@ function renderHtml(nonce) {
     .panel-head h2 {
       margin: 0;
       font-size: 1.05rem;
+      overflow-wrap: anywhere;
     }
     .digest-box {
       font-family: var(--mono);
@@ -2247,6 +3714,7 @@ function renderHtml(nonce) {
     }
     .table-wrap {
       overflow-x: auto;
+      max-width: 100%;
     }
     table {
       width: 100%;
@@ -2264,16 +3732,19 @@ function renderHtml(nonce) {
       font-weight: 600;
       white-space: nowrap;
     }
-    .mono {
+    .mono, code {
       font-family: var(--mono);
       font-size: 0.78rem;
       overflow-wrap: anywhere;
     }
     .field-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
       gap: 0.75rem;
       margin-bottom: 0.75rem;
+    }
+    .field-grid > div {
+      min-width: 0;
     }
     label {
       display: block;
@@ -2281,8 +3752,9 @@ function renderHtml(nonce) {
       font-weight: 600;
       margin-bottom: 0.25rem;
     }
-    input[type="text"], textarea {
+    input[type="text"], textarea, select {
       width: 100%;
+      max-width: 100%;
       font-family: var(--mono);
       font-size: 0.8rem;
       padding: 0.5rem 0.65rem;
@@ -2297,10 +3769,29 @@ function renderHtml(nonce) {
     }
     .checkbox-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.45rem;
       font-size: 0.86rem;
       margin: 0.5rem 0 0.75rem;
+    }
+    .checkbox-row label {
+      margin-bottom: 0;
+      font-weight: 500;
+      flex: 1 1 200px;
+    }
+    .edge-controls {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      margin-bottom: 1rem;
+    }
+    .pill {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      border-radius: 14px;
     }
     .hidden { display: none; }
     footer {
@@ -2308,6 +3799,7 @@ function renderHtml(nonce) {
       color: var(--muted);
       text-align: center;
       margin-top: 1.5rem;
+      overflow-wrap: anywhere;
     }
   </style>
 </head>
@@ -2319,14 +3811,16 @@ function renderHtml(nonce) {
     <header>
       <h1>MEKU SI &middot; POW-001 Nonfinancial Pilot &amp; Independent Verifier</h1>
       <p class="subtitle">
-        Independent RFC 8785 JCS + rolling SHA-256 verifier and synthetic cycle simulator for
-        <code>meku.pow/1</code>. Strictly unpaid, zero wallets, zero POCKET imports, and grants no authority.
+        Independent RFC 8785 JCS + rolling SHA-256 verifier, synthetic cycle simulator, and
+        consent-gated live cross-service verification edges for <code>meku.pow/1</code>. Strictly unpaid,
+        zero wallets, zero POCKET imports, and grants no authority.
       </p>
       <div class="pill-row">
         <span class="pill">protocol: meku.pow/1</span>
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
+        <span class="pill">4 LIVE EDGES (B1-B4)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -2369,13 +3863,91 @@ function renderHtml(nonce) {
       </article>
     </section>
 
+    <section class="panel" aria-label="Live Cross-Service Edges B1 through B4">
+      <div class="panel-head">
+        <h2>Live Cross-Service Verification Edges (B1&ndash;B4)</h2>
+        <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
+      </div>
+      <div class="edge-controls">
+        <div class="field-grid">
+          <div>
+            <label for="edge-capability">B1 Requested Capability (optional, defaults to top public category)</label>
+            <input id="edge-capability" type="text" placeholder="photography" value="photography" />
+          </div>
+          <div>
+            <label for="edge-a2ui-scenario">B4 A2UI Override Mapping Scenario</label>
+            <select id="edge-a2ui-scenario">
+              <option value="revoke">revoke (ABORT -&gt; POW-001 STOP)</option>
+              <option value="stale_retry">stale_retry (ABORT/DENY -&gt; POW-001 STOP)</option>
+              <option value="partition">partition (DENY -&gt; POW-001 STOP)</option>
+              <option value="replay">replay (DENY/ABORT -&gt; POW-001 STOP)</option>
+            </select>
+          </div>
+        </div>
+        <div class="checkbox-row">
+          <input id="edge-consent-granted" type="checkbox" checked />
+          <label for="edge-consent-granted">Explicit human consent granted (<code>consentGranted: true</code> &mdash; uncheck to test <code>403 CONSENT_REQUIRED</code> with 0 fetches)</label>
+        </div>
+        <div class="checkbox-row">
+          <input id="edge-human-stop" type="checkbox" />
+          <label for="edge-human-stop">Human STOP active (<code>humanStopActive: true</code> &mdash; preempts consent and returns <code>200 STOPPED</code> with 0 fetches)</label>
+        </div>
+      </div>
+
+      <div class="edges-grid">
+        <article class="card">
+          <h3>B1 &middot; HUMAN_CLOUD_SEEK &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/seek-matched-request</code> (<code>meku.seek-to-pow-request.v1</code>).
+            Reads pinned SEEK capabilities, enforces zero-PII &amp; zero-POCKET, and emits an unpaid POW-001 preview.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-b1" type="button">Run Edge B1 (SEEK)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>B2 &middot; MARS &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/verify-mars-evidence</code> (<code>meku.mars-to-pow-verification.v1</code>).
+            Fetches pinned MARS fixture, verifies <code>evidenceDigest</code> SHA-256 and safety flags, and signs receipt.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-b2" type="button">Run Edge B2 (MARS)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>B3 &middot; CORE_STATIC_LAB &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/attest-core-static</code> (<code>meku.core-to-pow-attestation.v1</code>).
+            Verifies linear-time HTML title, <code>LOCAL ONLY</code>, <code>NO LIVE EXECUTION</code>, and zero financial tokens.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-b3" type="button">Run Edge B3 (CORE)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>B4 &middot; A2UI_OVERRIDE &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/verify-a2ui-override</code> (<code>meku.a2ui-to-pow-override.v1</code>).
+            Calls <code>A2UI_SERVICE</code> binding (or pinned HTTPS fallback), verifies discovery digest, and proves STOP mapping.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-b4" type="button">Run Edge B4 (A2UI)</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <section class="panel" aria-live="polite" aria-label="Execution Output">
       <div class="panel-head">
         <h2 id="result-title">Output Console</h2>
         <span id="result-badge" class="pill">READY</span>
       </div>
       <div id="digest-box" class="digest-box">
-        Click any action above to run live requests against /api/simulate-cycle and /api/verify.
+        Click any action above to run live requests against /api/simulate-cycle, /api/verify, or /api/edges/*.
       </div>
       <div id="table-container" class="table-wrap"></div>
     </section>
@@ -2407,7 +3979,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override
     </footer>
   </main>
 
@@ -2418,6 +3990,14 @@ function renderHtml(nonce) {
       const btnPostStop = document.getElementById("btn-post-stop");
       const btnNegatives = document.getElementById("btn-negatives");
       const btnVerifyCustom = document.getElementById("btn-verify-custom");
+      const btnEdgeB1 = document.getElementById("btn-edge-b1");
+      const btnEdgeB2 = document.getElementById("btn-edge-b2");
+      const btnEdgeB3 = document.getElementById("btn-edge-b3");
+      const btnEdgeB4 = document.getElementById("btn-edge-b4");
+      const inputEdgeCapability = document.getElementById("edge-capability");
+      const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
+      const inputEdgeConsent = document.getElementById("edge-consent-granted");
+      const inputEdgeStop = document.getElementById("edge-human-stop");
       const resultTitle = document.getElementById("result-title");
       const resultBadge = document.getElementById("result-badge");
       const digestBox = document.getElementById("digest-box");
@@ -2427,8 +4007,20 @@ function renderHtml(nonce) {
       const inputRecords = document.getElementById("verify-records");
       const inputAllowSynthetic = document.getElementById("verify-allow-synthetic");
 
+      const allButtons = [
+        btnCycle,
+        btnStop,
+        btnPostStop,
+        btnNegatives,
+        btnVerifyCustom,
+        btnEdgeB1,
+        btnEdgeB2,
+        btnEdgeB3,
+        btnEdgeB4,
+      ];
+
       function setBusy(busy) {
-        [btnCycle, btnStop, btnPostStop, btnNegatives, btnVerifyCustom].forEach((b) => {
+        allButtons.forEach((b) => {
           b.disabled = busy;
         });
       }
@@ -2654,6 +4246,63 @@ function renderHtml(nonce) {
         }
       }
 
+      async function runLiveEdge(edgeId, path, label) {
+        setBusy(true);
+        try {
+          resultTitle.textContent = "Live Cross-Service Edge " + edgeId + " (" + label + ")";
+          const body = {
+            consentGranted: inputEdgeConsent.checked,
+            humanStopActive: inputEdgeStop.checked,
+          };
+          if (edgeId === "B1" && inputEdgeCapability.value.trim()) {
+            body.capability = inputEdgeCapability.value.trim();
+          }
+          if (edgeId === "B4") {
+            body.overrideScenario = selectEdgeA2uiScenario.value;
+          }
+          const res = await postJson(path, body);
+          const d = res.data || {};
+          const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : "stop";
+          setBadge((d.verdict || d.code || "ERROR") + " · HTTP " + res.status, badgeVariant);
+
+          const summaryParts = [
+            "Contract: " + String(d.contract || "unknown"),
+            "Transport: " + String(d.transport || "none"),
+            "Fetches: " + String(d.outboundFetchesPerformed ?? 0),
+            "unpaidOnly: " + String(d.unpaidOnly),
+            "pocketAccessed: " + String(d.pocketAccessed),
+            "grantsAuthority: " + String(d.grantsAuthority),
+          ];
+          if (d.sourceDigest) summaryParts.push("sourceDigest: " + d.sourceDigest);
+          if (d.bundleDigest) summaryParts.push("bundleDigest: " + d.bundleDigest);
+          if (d.attestationDigest) summaryParts.push("attestationDigest: " + d.attestationDigest);
+          if (d.discoveryDigest) summaryParts.push("discoveryDigest: " + d.discoveryDigest);
+          if (d.error) summaryParts.push("Error: " + d.error);
+          digestBox.textContent = summaryParts.join(" | ");
+
+          const rows = [
+            ["Contract", { text: String(d.contract || ""), cls: "mono" }],
+            ["Verdict / Code", { text: String(d.verdict || d.code || ""), cls: "mono" }],
+            ["Transport", { text: String(d.transport || "none"), cls: "mono" }],
+            ["Outbound Fetches", { text: String(d.outboundFetchesPerformed ?? 0), cls: "mono" }],
+            ["Unpaid / Zero POCKET", { text: "unpaidOnly=" + String(d.unpaidOnly) + ", pocketAccessed=" + String(d.pocketAccessed), cls: "mono" }],
+            ["Grants Authority", { text: String(d.grantsAuthority), cls: "mono" }],
+          ];
+          if (d.matchedCapability) rows.push(["Matched Capability", { text: String(d.matchedCapability) + " (" + String(d.matchSource || "") + ")", cls: "mono" }]);
+          if (d.registeredHumans !== undefined) rows.push(["SEEK Summary", { text: "registeredHumans=" + String(d.registeredHumans) + ", countryCount=" + String(d.countryCount), cls: "mono" }]);
+          if (d.evidenceDigest) rows.push(["MARS Evidence Digest", { text: String(d.evidenceDigest) + " (verified=" + String(d.evidenceDigestVerified) + ")", cls: "mono" }]);
+          if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
+          if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
+          renderTable(["Field", "Verified Value"], rows);
+        } catch {
+          setBadge("REQUEST FAILED", "stop");
+          digestBox.textContent = "Unable to complete request to " + path;
+          clearTable();
+        } finally {
+          setBusy(false);
+        }
+      }
+
       async function runCustomVerify() {
         setBusy(true);
         try {
@@ -2700,6 +4349,10 @@ function renderHtml(nonce) {
       btnPostStop.addEventListener("click", () => runStopScenario(true));
       btnNegatives.addEventListener("click", runNegativeControls);
       btnVerifyCustom.addEventListener("click", runCustomVerify);
+      btnEdgeB1.addEventListener("click", () => runLiveEdge("B1", "/api/edges/seek-matched-request", "HUMAN_CLOUD_SEEK -> POW_001"));
+      btnEdgeB2.addEventListener("click", () => runLiveEdge("B2", "/api/edges/verify-mars-evidence", "MARS -> POW_001"));
+      btnEdgeB3.addEventListener("click", () => runLiveEdge("B3", "/api/edges/attest-core-static", "CORE_STATIC_LAB -> POW_001"));
+      btnEdgeB4.addEventListener("click", () => runLiveEdge("B4", "/api/edges/verify-a2ui-override", "A2UI_OVERRIDE -> POW_001"));
     })();
   </script>
 </body>
@@ -2716,9 +4369,71 @@ const ROUTE_METHODS = Object.freeze({
   "/contract": Object.freeze(["GET", "HEAD"]),
   "/api/simulate-cycle": Object.freeze(["POST"]),
   "/api/verify": Object.freeze(["POST"]),
+  "/api/edges/seek-matched-request": Object.freeze(["POST"]),
+  "/api/edges/verify-mars-evidence": Object.freeze(["POST"]),
+  "/api/edges/attest-core-static": Object.freeze(["POST"]),
+  "/api/edges/verify-a2ui-override": Object.freeze(["POST"]),
 });
 
-async function routeRequest(request) {
+function buildLiveEdgesSummary(env) {
+  const a2uiBound = hasA2uiServiceBinding(env);
+  return [
+    {
+      edgeId: CROSS_SERVICE_EDGES.B1.edgeId,
+      edge: CROSS_SERVICE_EDGES.B1.edge,
+      producer: CROSS_SERVICE_EDGES.B1.producer,
+      consumer: CROSS_SERVICE_EDGES.B1.consumer,
+      route: CROSS_SERVICE_EDGES.B1.route,
+      method: "POST",
+      contract: CROSS_SERVICE_EDGES.B1.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [CROSS_SERVICE_EDGES.B1.upstreamUrl],
+      maxUpstreamBytes: CROSS_SERVICE_EDGES.B1.maxUpstreamBytes,
+      expectedUpstreamContentType: CROSS_SERVICE_EDGES.B1.expectedMime,
+    },
+    {
+      edgeId: CROSS_SERVICE_EDGES.B2.edgeId,
+      edge: CROSS_SERVICE_EDGES.B2.edge,
+      producer: CROSS_SERVICE_EDGES.B2.producer,
+      consumer: CROSS_SERVICE_EDGES.B2.consumer,
+      route: CROSS_SERVICE_EDGES.B2.route,
+      method: "POST",
+      contract: CROSS_SERVICE_EDGES.B2.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [CROSS_SERVICE_EDGES.B2.upstreamUrl],
+      maxUpstreamBytes: CROSS_SERVICE_EDGES.B2.maxUpstreamBytes,
+      expectedUpstreamContentType: CROSS_SERVICE_EDGES.B2.expectedMime,
+    },
+    {
+      edgeId: CROSS_SERVICE_EDGES.B3.edgeId,
+      edge: CROSS_SERVICE_EDGES.B3.edge,
+      producer: CROSS_SERVICE_EDGES.B3.producer,
+      consumer: CROSS_SERVICE_EDGES.B3.consumer,
+      route: CROSS_SERVICE_EDGES.B3.route,
+      method: "POST",
+      contract: CROSS_SERVICE_EDGES.B3.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [CROSS_SERVICE_EDGES.B3.upstreamUrl],
+      maxUpstreamBytes: CROSS_SERVICE_EDGES.B3.maxUpstreamBytes,
+      expectedUpstreamContentType: CROSS_SERVICE_EDGES.B3.expectedMime,
+    },
+    {
+      edgeId: CROSS_SERVICE_EDGES.B4.edgeId,
+      edge: CROSS_SERVICE_EDGES.B4.edge,
+      producer: CROSS_SERVICE_EDGES.B4.producer,
+      consumer: CROSS_SERVICE_EDGES.B4.consumer,
+      route: CROSS_SERVICE_EDGES.B4.route,
+      method: "POST",
+      contract: CROSS_SERVICE_EDGES.B4.contract,
+      transport: a2uiBound ? "cloudflare_service_binding" : "https_fetch",
+      pinnedUpstreams: [CROSS_SERVICE_EDGES.B4.healthzUrl, CROSS_SERVICE_EDGES.B4.discoveryUrl],
+      maxUpstreamBytes: CROSS_SERVICE_EDGES.B4.maxUpstreamBytes,
+      expectedUpstreamContentType: CROSS_SERVICE_EDGES.B4.expectedMime,
+    },
+  ];
+}
+
+async function routeRequest(request, env = {}) {
   let url;
   try {
     url = new URL(request.url);
@@ -2766,6 +4481,7 @@ async function routeRequest(request) {
   }
 
   if (pathname === "/healthz") {
+    const a2uiBound = hasA2uiServiceBinding(env);
     return jsonResponse(
       {
         ok: true,
@@ -2778,6 +4494,15 @@ async function routeRequest(request) {
         livePayments: false,
         zeroPocket: true,
         grantsAuthority: false,
+        a2uiServiceBindingConfigured: a2uiBound,
+        liveEdges: buildLiveEdgesSummary(env).map((e) => ({
+          edgeId: e.edgeId,
+          route: e.route,
+          contract: e.contract,
+          producer: e.producer,
+          consumer: e.consumer,
+          transport: e.transport,
+        })),
       },
       200,
       {},
@@ -2798,16 +4523,22 @@ async function routeRequest(request) {
         codeAlphabet: CODE_ALPHABET,
         codeLength: CODE_LENGTH,
         maxBodyBytes: MAX_BODY_BYTES,
+        maxEdgeBodyBytes: MAX_EDGE_BODY_BYTES,
+        upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
         rules: {
           unpaidOnly: true,
           livePayments: false,
           zeroPocket: true,
           grantsAuthority: false,
           stopSupremacy: true,
+          stopPreemptsConsentAndFetch: true,
           postCloseConsentWithdrawalStop: true,
           syntheticRequiresExplicitFlag: true,
           consentRequiredBeforeReveal: true,
           rfc8785JcsRollingSha256: true,
+          ssrfPinnedUpstreamsOnly: true,
+          manualRedirectRefusal: true,
+          parkedTrioRefused: ["HYDRA", "ARRIVAL", "EON"],
         },
         endpoints: {
           "/": ["GET", "HEAD"],
@@ -2815,7 +4546,12 @@ async function routeRequest(request) {
           "/contract": ["GET", "HEAD"],
           "/api/simulate-cycle": ["POST"],
           "/api/verify": ["POST"],
+          "/api/edges/seek-matched-request": ["POST"],
+          "/api/edges/verify-mars-evidence": ["POST"],
+          "/api/edges/attest-core-static": ["POST"],
+          "/api/edges/verify-a2ui-override": ["POST"],
         },
+        crossServiceEdges: buildLiveEdgesSummary(env),
       },
       200,
       {},
@@ -2831,13 +4567,29 @@ async function routeRequest(request) {
     return handleVerify(request);
   }
 
+  if (pathname === "/api/edges/seek-matched-request") {
+    return handleEdgeSeekMatchedRequest(request);
+  }
+
+  if (pathname === "/api/edges/verify-mars-evidence") {
+    return handleEdgeVerifyMarsEvidence(request);
+  }
+
+  if (pathname === "/api/edges/attest-core-static") {
+    return handleEdgeAttestCoreStatic(request);
+  }
+
+  if (pathname === "/api/edges/verify-a2ui-override") {
+    return handleEdgeVerifyA2uiOverride(request, env);
+  }
+
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env = {}) {
     try {
-      return await routeRequest(request);
+      return await routeRequest(request, env);
     } catch (err) {
       let pathname = "unknown";
       let method = "UNKNOWN";

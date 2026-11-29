@@ -29,11 +29,57 @@ export const CYCLE_HOURS = 168;
 export const BUDGET_TEXT = "None - unpaid pilot, no payment of any kind";
 export const MAX_BODY_BYTES = 16384;
 export const MAX_EDGE_BODY_BYTES = 4096;
+export const MAX_AUDIT_IMAGE_BYTES = 16384;
+export const MAX_IMAGE_AUDIT_BODY_BYTES = 24576;
 export const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_JSON_DEPTH = 16;
 export const MAX_RECORDS = 32;
 export const MAX_IDEMPOTENCY_ENTRIES = 256;
 export const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
+export const MCP_REGISTRY_BASELINE = Object.freeze({
+  registryName: "farm.meku/human-cloud",
+  registryTitle: "MEKU Human Cloud",
+  registryVersion: "1.0.0",
+  websiteUrl: "https://meku.farm",
+  remoteType: "streamable-http",
+  remoteUrl: "https://meku.farm/api/public/mcp",
+  expectedServerName: "meku-human-cloud",
+  expectedProtocolVersion: "2025-06-18",
+  requiredReadOnlyTool: "meku_search_humans",
+  allowedPublicReadOnlyTools: Object.freeze(["meku_search_humans", "meku_public_stats"]),
+  simulatorTools: Object.freeze([
+    "meku_search_humans",
+    "meku_request_human",
+    "meku_get_request_status",
+  ]),
+  paymentStatus: "not_simulated",
+});
+
+export const WAVE4_EDGES = Object.freeze({
+  W4_15: Object.freeze({
+    edgeId: "W4-15",
+    edge: "POW_CLEAN_IMAGE -> POW_001",
+    producer: "POW_CLEAN_IMAGE",
+    consumer: "POW_001",
+    route: "/api/edges/audit-evidence-image",
+    contract: "meku.pow-clean-image-audit.v1",
+    transport: "local_binary_audit",
+    maxBodyBytes: MAX_IMAGE_AUDIT_BODY_BYTES,
+    maxImageBytes: MAX_AUDIT_IMAGE_BYTES,
+  }),
+  W4_16: Object.freeze({
+    edgeId: "W4-16",
+    edge: "MEKU_SI_MCP -> POW_001",
+    producer: "MEKU_SI_MCP",
+    consumer: "POW_001",
+    route: "/api/edges/mcp-registry-parity",
+    contract: "meku.mcp-registry-pow-parity.v1",
+    upstreamUrl: "https://meku.farm/api/public/mcp",
+    maxUpstreamBytes: 16384,
+    expectedMime: "application/json",
+  }),
+});
 
 export const CROSS_SERVICE_EDGES = Object.freeze({
   B1: Object.freeze({
@@ -145,6 +191,17 @@ const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u20
 const MARKUP_TEXT_RE = /<!--|-->|```|~~~/;
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+// Strictly O(N): NFKD decomposition + single-pass removal of Unicode format chars (\p{Cf}),
+// combining marks (\p{Mn}, \p{Me}, \p{Mc}), and Hangul/Mongolian invisible fillers.
+const POLICY_STRIP_RE = /[\p{Cf}\p{Mn}\p{Me}\p{Mc}\u115F\u1160\u3164\uFFA0\u180E]+/gu;
+
+export function canonicalizeForPolicy(text) {
+  return String(text).normalize("NFKD").replace(POLICY_STRIP_RE, "");
+}
+
+function isPrototypeKey(key) {
+  return PROTOTYPE_KEYS.has(key) || PROTOTYPE_KEYS.has(canonicalizeForPolicy(key));
+}
 
 const FORBIDDEN_FINANCIAL_TOKENS = new Set([
   "pocket",
@@ -189,10 +246,13 @@ const FORBIDDEN_FINANCIAL_TOKENS = new Set([
   "privatekey",
   "secretkey",
   "spl",
+  "refund",
+  "refunds",
+  "realityengine",
 ]);
 
 const FORBIDDEN_FINANCIAL_SUBSTRING_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|reality_?engine)/i;
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -426,8 +486,11 @@ function errorResponse(status, code, error, details = {}) {
 }
 
 function isForbiddenFinancialKey(key) {
-  if (FORBIDDEN_FINANCIAL_SUBSTRING_RE.test(key)) return true;
-  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const canon = canonicalizeForPolicy(key);
+  if (FORBIDDEN_FINANCIAL_SUBSTRING_RE.test(canon)) return true;
+  const normalized = canon.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const collapsed = normalized.replace(/[^a-z0-9]+/g, "");
+  if (collapsed.includes("realityengine")) return true;
   const tokens = normalized.split(/[^a-z0-9]+/).filter(Boolean);
   for (const token of tokens) {
     if (FORBIDDEN_FINANCIAL_TOKENS.has(token)) return true;
@@ -449,11 +512,11 @@ function inspectObjectTree(node, options, path = "$", depth = 0) {
   }
   const ownKeys = Object.getOwnPropertyNames(node);
   for (const key of ownKeys) {
-    if (PROTOTYPE_KEYS.has(key)) {
+    if (isPrototypeKey(key)) {
       return {
         status: 400,
         code: "PROTOTYPE_POLLUTION_REJECTED",
-        error: `Forbidden prototype key rejected at ${path}.${key}`,
+        error: `Forbidden prototype key rejected at ${path}`,
       };
     }
     const isRecordRootPayment =
@@ -462,7 +525,7 @@ function inspectObjectTree(node, options, path = "$", depth = 0) {
       return {
         status: 400,
         code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
-        error: `Forbidden financial or POCKET field rejected at ${path}.${key}`,
+        error: `Forbidden financial or POCKET field rejected at ${path}`,
       };
     }
     const err = inspectObjectTree(node[key], options, `${path}.${key}`, depth + 1);
@@ -496,15 +559,15 @@ function hasUnsafeTextDeep(value, depth = 0) {
 
 function parseJsonWithStrictChecks(rawText) {
   // Reject duplicate or prototype keys during JSON.parse reviver traversal.
-  let prototypeViolation = null;
+  let prototypeViolation = false;
   const parsed = JSON.parse(rawText, (key, value) => {
-    if (PROTOTYPE_KEYS.has(key)) {
-      prototypeViolation = key;
+    if (isPrototypeKey(key)) {
+      prototypeViolation = true;
     }
     return value;
   });
-  if (prototypeViolation !== null) {
-    const err = new Error(`Forbidden prototype key: ${prototypeViolation}`);
+  if (prototypeViolation) {
+    const err = new Error("Forbidden prototype key rejected");
     err.code = "PROTOTYPE_POLLUTION_REJECTED";
     throw err;
   }
@@ -2159,10 +2222,52 @@ const SSRF_OVERRIDE_VALUE_RE =
   /(?:(?:https?|ftp|file|gopher|ws|wss):\/\/|^(?:data|javascript):|^\/\/[^\s/]|169\.254\.169\.254|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\blocalhost\b|metadata\.google\.internal)/i;
 
 const EDGE_FORBIDDEN_VALUE_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|reality[\s._-]?engine)/i;
 
 const PARKED_TRIO_TOKENS = new Set(["hydra", "arrival", "eon"]);
 const PARKED_TRIO_VALUE_RE = /(?:^|[^a-z0-9])(hydra|arrival|eon)(?:$|[^a-z0-9])/i;
+
+const BASE64_LUT = (() => {
+  const lut = new Int8Array(128).fill(-1);
+  for (let i = 0; i < 26; i += 1) {
+    lut[65 + i] = i;
+    lut[97 + i] = 26 + i;
+  }
+  for (let i = 0; i < 10; i += 1) lut[48 + i] = 52 + i;
+  lut[43] = 62;
+  lut[47] = 63;
+  return lut;
+})();
+
+function isStrictImageBase64Candidate(str) {
+  if (typeof str !== "string" || str.length < 16 || str.length % 4 !== 0) return false;
+  if (!str.startsWith("iVBORw0KGg") && !str.startsWith("/9j/")) return false;
+  let pad = 0;
+  if (str.charCodeAt(str.length - 1) === 61) pad += 1;
+  if (pad === 1 && str.charCodeAt(str.length - 2) === 61) pad += 1;
+  const dataEnd = str.length - pad;
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 128 || BASE64_LUT[code] === -1) return false;
+  }
+  return true;
+}
+
+function containsRuleZeroValue(raw) {
+  const canon = canonicalizeForPolicy(raw);
+  if (EDGE_FORBIDDEN_VALUE_RE.test(canon)) return true;
+  const compact = canon.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return (
+    compact.includes("realityengine") ||
+    compact.includes("privatekey") ||
+    compact.includes("secretkey") ||
+    compact.includes("seedphrase")
+  );
+}
+
+function containsSsrfOverrideValue(raw) {
+  return SSRF_OVERRIDE_VALUE_RE.test(canonicalizeForPolicy(raw));
+}
 
 const SEEK_PII_SECRET_KEY_TOKENS = new Set([
   "email",
@@ -2264,9 +2369,10 @@ const CONSENT_DENIAL_STR_RE =
   /^(?:false|no|none|deny|denied|refuse|refused|revoke|revoked|withdraw|withdrawn|stopped)$/i;
 
 function normalizeKeyTokens(key) {
-  const snake = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const canon = canonicalizeForPolicy(key);
+  const snake = canon.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
   const tokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
-  const collapsed = snake.replace(/[^a-z0-9]/g, "");
+  const collapsed = snake.replace(/[^a-z0-9]+/g, "");
   return { tokens, collapsed };
 }
 
@@ -2276,34 +2382,41 @@ function isSsrfOverrideKey(key) {
   return tokens.some((t) => SSRF_OVERRIDE_KEY_TOKENS.has(t));
 }
 
-function inspectEdgeRequestTree(node, path = "$", depth = 0) {
+function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
   if (depth > MAX_JSON_DEPTH) {
     return { status: 400, code: "MAX_DEPTH_EXCEEDED", error: `JSON nesting depth exceeds ${MAX_JSON_DEPTH}` };
   }
   if (typeof node === "string") {
-    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
-      return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+    if (
+      options.allowOpaqueBase64AtImageField === true &&
+      path === "$.imageBase64" &&
+      isStrictImageBase64Candidate(node)
+    ) {
+      return null;
     }
-    if (SSRF_OVERRIDE_VALUE_RE.test(node)) {
+    if (containsSsrfOverrideValue(node)) {
       return {
         status: 400,
         code: "SSRF_OVERRIDE_REJECTED",
         error: `Custom URL or SSRF override value rejected at ${path}`,
       };
     }
-    if (EDGE_FORBIDDEN_VALUE_RE.test(node)) {
+    if (containsRuleZeroValue(node)) {
       return {
         status: 400,
         code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
         error: `Forbidden financial or POCKET token rejected at ${path}`,
       };
     }
+    if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+      return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+    }
     return null;
   }
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
-      const err = inspectEdgeRequestTree(node[i], `${path}[${i}]`, depth + 1);
+      const err = inspectEdgeRequestTree(node[i], options, `${path}[${i}]`, depth + 1);
       if (err) return err;
     }
     return null;
@@ -2313,25 +2426,32 @@ function inspectEdgeRequestTree(node, path = "$", depth = 0) {
       return {
         status: 400,
         code: "SSRF_OVERRIDE_REJECTED",
-        error: `Custom upstream URL override key rejected at ${path}.${key}`,
+        error: `Custom upstream URL override key rejected at ${path}`,
       };
     }
-    const err = inspectEdgeRequestTree(node[key], `${path}.${key}`, depth + 1);
+    const err = inspectEdgeRequestTree(node[key], options, `${path}.${key}`, depth + 1);
     if (err) return err;
   }
   return null;
 }
 
-function findParkedTrioViolation(node, depth = 0) {
+function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
   if (depth > MAX_JSON_DEPTH) return null;
   if (typeof node === "string") {
-    const m = node.match(PARKED_TRIO_VALUE_RE);
+    if (
+      options.allowOpaqueBase64AtImageField === true &&
+      path === "$.imageBase64" &&
+      isStrictImageBase64Candidate(node)
+    ) {
+      return null;
+    }
+    const m = canonicalizeForPolicy(node).match(PARKED_TRIO_VALUE_RE);
     return m ? m[1].toUpperCase() : null;
   }
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
-    for (const item of node) {
-      const hit = findParkedTrioViolation(item, depth + 1);
+    for (let i = 0; i < node.length; i += 1) {
+      const hit = findParkedTrioViolation(node[i], options, `${path}[${i}]`, depth + 1);
       if (hit) return hit;
     }
     return null;
@@ -2342,7 +2462,7 @@ function findParkedTrioViolation(node, depth = 0) {
     for (const t of tokens) {
       if (PARKED_TRIO_TOKENS.has(t)) return t.toUpperCase();
     }
-    const hit = findParkedTrioViolation(node[key], depth + 1);
+    const hit = findParkedTrioViolation(node[key], options, `${path}.${key}`, depth + 1);
     if (hit) return hit;
   }
   return null;
@@ -2358,22 +2478,24 @@ function hasContradictingNestedConsent(node, inConsentSubtree = false, depth = 0
     const { collapsed } = normalizeKeyTokens(key);
     if (REVOCATION_KEY_TOKENS.has(collapsed)) {
       if (val === true) return true;
-      if (typeof val === "string" && /^(?:true|yes|revoked|withdrawn)$/i.test(val.trim())) return true;
+      if (typeof val === "string" && /^(?:true|yes|revoked|withdrawn)$/i.test(canonicalizeForPolicy(val).trim())) {
+        return true;
+      }
     }
     const isConsentKey = CONSENT_KEY_TOKENS.has(collapsed);
     if (isConsentKey) {
       if (val === false || val === null) return true;
-      if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
+      if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())) return true;
     }
     if (inConsentSubtree) {
       if (CONSENT_SUBTREE_BOOL_KEYS.has(collapsed)) {
         if (val === false || val === null) return true;
-        if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(val.trim())) return true;
+        if (typeof val === "string" && CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())) return true;
       }
       if (
         (collapsed === "status" || collapsed === "state" || collapsed === "decision") &&
         typeof val === "string" &&
-        CONSENT_DENIAL_STR_RE.test(val.trim())
+        CONSENT_DENIAL_STR_RE.test(canonicalizeForPolicy(val).trim())
       ) {
         return true;
       }
@@ -2409,6 +2531,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       mode: MODE,
       unpaidOnly: true,
       ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+      ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
       livePayments: false,
       liveWorkOrderDispatched: false,
       grantsAuthority: false,
@@ -2419,7 +2542,9 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   );
 }
 
-async function prepareEdgeGate(request, edgeSpec) {
+async function prepareEdgeGate(request, edgeSpec, options = {}) {
+  const maxBodyBytes = options.maxBodyBytes ?? MAX_EDGE_BODY_BYTES;
+  const allowOpaqueBase64AtImageField = options.allowOpaqueBase64AtImageField === true;
   const baseMeta = {
     contract: edgeSpec.contract,
     edgeId: edgeSpec.edgeId,
@@ -2428,17 +2553,18 @@ async function prepareEdgeGate(request, edgeSpec) {
     pocketAccessed: false,
     liveWorkOrderDispatched: false,
     ...(edgeSpec.edgeId === "B2" ? { syntheticOnly: true } : {}),
+    ...(edgeSpec.edgeId === "W4-16" ? { paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus } : {}),
   };
 
   const parsedBody = await readBoundedJson(request, {
     allowRecordPayment: false,
-    maxBytes: MAX_EDGE_BODY_BYTES,
+    maxBytes: maxBodyBytes,
     extraErrorDetails: baseMeta,
   });
   if (!parsedBody.ok) return { ok: false, response: parsedBody.response };
   const input = parsedBody.data;
 
-  const edgeTreeErr = inspectEdgeRequestTree(input);
+  const edgeTreeErr = inspectEdgeRequestTree(input, { allowOpaqueBase64AtImageField });
   if (edgeTreeErr) {
     return {
       ok: false,
@@ -2473,7 +2599,7 @@ async function prepareEdgeGate(request, edgeSpec) {
   }
 
   // Fail-closed parked trio refusal (HYDRA / ARRIVAL / EON) with zero outbound fetches.
-  const parked = findParkedTrioViolation(input);
+  const parked = findParkedTrioViolation(input, { allowOpaqueBase64AtImageField });
   if (parked) {
     return {
       ok: false,
@@ -3500,6 +3626,1230 @@ async function handleEdgeVerifyA2uiOverride(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 4 Edge W4-15 (POW_CLEAN_IMAGE -> POW_001): Pure Zero-Dep Binary PNG/JPEG Audit
+// Ported directly from tools/pow/clean-image-core.mjs + tools/pow/lib.mjs GPS IFD check.
+// Strictly O(N), zero npm deps, zero Node builtins, zero external fetches, zero raw PII echo.
+
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+export function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) c = PNG_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+const PNG_SIGNATURE_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_PIXEL_CHUNKS = new Set(["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
+const JPEG_SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+const JPEG_TABLE_MARKERS = new Set([0xc4, 0xcc, 0xdb, 0xdd]);
+
+const PNG_HIDDEN_NAMES = Object.freeze({
+  eXIf: "EXIF data",
+  zxIf: "EXIF data",
+  iCCP: "colour profile",
+  sRGB: "colour tag",
+  gAMA: "colour tag",
+  cHRM: "colour tag",
+  cICP: "colour tag",
+  mDCv: "colour tag",
+  cLLi: "colour tag",
+  sBIT: "colour tag",
+  pHYs: "pixel density",
+  tIME: "time stamp",
+  tEXt: "text notes",
+  zTXt: "text notes",
+  iTXt: "text notes",
+  iDOT: "Apple layout data",
+  bKGD: "background colour",
+  acTL: "animation",
+  fcTL: "animation",
+  fdAT: "animation",
+});
+
+function bytesDataView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function shortLatin1(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) out += String.fromCharCode(bytes[i]);
+  return out;
+}
+
+function safeChunkTypeLabel(type) {
+  if (typeof type === "string" && type.length === 4 && /^[\x20-\x7e]{4}$/.test(type)) {
+    return type;
+  }
+  let hex = "0x";
+  for (let i = 0; i < type.length; i += 1) {
+    hex += (type.charCodeAt(i) & 0xff).toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export function isPng(bytes) {
+  return bytes instanceof Uint8Array && bytes.length >= 8 && PNG_SIGNATURE_BYTES.every((b, i) => bytes[i] === b);
+}
+
+export function isJpeg(bytes) {
+  return bytes instanceof Uint8Array && bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+export function readPngChunks(bytes) {
+  if (!isPng(bytes)) throw new Error("not a PNG file");
+  const view = bytesDataView(bytes);
+  const chunks = [];
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset);
+    const end = offset + 12 + length;
+    if (length > 0x7fffffff || end > bytes.length) throw new Error("a chunk runs past the end of the file");
+    const type = shortLatin1(bytes.subarray(offset + 4, offset + 8));
+    const crcOk = crc32(bytes.subarray(offset + 4, end - 4)) === view.getUint32(end - 4);
+    chunks.push({ type, start: offset, end, data: bytes.subarray(offset + 8, end - 4), crcOk });
+    offset = end;
+    if (type === "IEND") return { chunks, trailing: bytes.length - offset };
+  }
+  throw new Error("the file has no IEND chunk");
+}
+
+export function pngChunkTypes(bytes) {
+  return readPngChunks(bytes).chunks.map((c) => c.type);
+}
+
+export function tiffHasGps(tiff) {
+  if (!(tiff instanceof Uint8Array) || tiff.length < 8) return false;
+  const little = tiff[0] === 0x49 && tiff[1] === 0x49;
+  if (!little && !(tiff[0] === 0x4d && tiff[1] === 0x4d)) return false;
+  const view = bytesDataView(tiff);
+  if (view.getUint16(2, little) !== 42) return false;
+  const ifd0 = view.getUint32(4, little);
+  if (ifd0 < 8 || ifd0 + 2 > tiff.length) return false;
+  const count = view.getUint16(ifd0, little);
+  for (let i = 0; i < count; i += 1) {
+    const entry = ifd0 + 2 + i * 12;
+    if (entry + 12 > tiff.length) break;
+    if (view.getUint16(entry, little) === 0x8825) return true;
+  }
+  return false;
+}
+
+export function describeHiddenData(bytes) {
+  const found = [];
+  const add = (what) => {
+    if (!found.includes(what)) found.push(what);
+  };
+  if (isPng(bytes)) {
+    try {
+      const { chunks, trailing } = readPngChunks(bytes);
+      for (const c of chunks) {
+        if (PNG_PIXEL_CHUNKS.has(c.type)) continue;
+        if (c.type === "iTXt" && shortLatin1(c.data.subarray(0, 18)) === "XML:com.adobe.xmp\0") add("XMP data");
+        else add(PNG_HIDDEN_NAMES[c.type] ?? `chunk ${safeChunkTypeLabel(c.type)}`);
+      }
+      if (trailing > 0) add("data after the end of the image");
+    } catch {
+      add("a damaged or unusual file structure");
+    }
+    return found;
+  }
+  if (isJpeg(bytes)) {
+    let offset = 2;
+    let ended = false;
+    while (offset + 2 <= bytes.length && bytes[offset] === 0xff) {
+      const marker = bytes[offset + 1];
+      if (marker === 0xff) {
+        offset += 1;
+        continue;
+      }
+      if (marker === 0xd9) {
+        offset += 2;
+        ended = true;
+        break;
+      }
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      if (offset + 4 > bytes.length) break;
+      const length = (bytes[offset + 2] << 8) | bytes[offset + 3];
+      if (length < 2 || offset + 2 + length > bytes.length) break;
+      const seg = bytes.subarray(offset + 4, offset + 2 + length);
+      const head = (n) => shortLatin1(seg.subarray(0, n));
+      if (marker === 0xe0) add(head(5) === "JFIF\0" ? "JFIF header" : head(5) === "JFXX\0" ? "thumbnail" : "segment APP0");
+      else if (marker === 0xe1) add(head(6) === "Exif\0\0" ? "EXIF data" : head(4) === "http" ? "XMP data" : "segment APP1");
+      else if (marker === 0xe2) add(head(12) === "ICC_PROFILE\0" ? "colour profile" : head(4) === "MPF\0" ? "extra images (MPF)" : "segment APP2");
+      else if (marker === 0xed) add(head(14) === "Photoshop 3.0\0" ? "Photoshop data" : "segment APP13");
+      else if (marker === 0xee) add("Adobe colour flag");
+      else if (marker === 0xfe) add("comment");
+      else if (marker >= 0xe3 && marker <= 0xef) add(`segment APP${marker - 0xe0}`);
+      if (marker === 0xda) {
+        let i = offset + 2 + length;
+        while (i + 1 < bytes.length && !(bytes[i] === 0xff && bytes[i + 1] !== 0x00 && !(bytes[i + 1] >= 0xd0 && bytes[i + 1] <= 0xd7))) {
+          i += 1;
+        }
+        offset = i;
+        continue;
+      }
+      offset += 2 + length;
+    }
+    if (!ended) add("a damaged or unusual file structure");
+    else if (offset < bytes.length) add("data after the end of the image");
+    return found;
+  }
+  const head = shortLatin1(bytes.subarray(0, 12));
+  if (head.slice(4, 8) === "ftyp") add("a HEIC or HEIF file, with its EXIF data");
+  else if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") add("a WebP file, with any data it holds");
+  else if (head.startsWith("GIF8")) add("a GIF file, with any data it holds");
+  else add("a file in another format, with any data it holds");
+  return found;
+}
+
+export function decodeStrictBase64(value, maxDecodedBytes = MAX_AUDIT_IMAGE_BYTES) {
+  if (typeof value !== "string" || value.length === 0 || value.length % 4 !== 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_IMAGE_BASE64",
+      error: "imageBase64 must be a non-empty strict RFC 4648 base64 string",
+    };
+  }
+  const len = value.length;
+  let pad = 0;
+  if (value.charCodeAt(len - 1) === 61) pad += 1;
+  if (pad === 1 && value.charCodeAt(len - 2) === 61) pad += 1;
+  const dataEnd = len - pad;
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 128 || BASE64_LUT[code] === -1) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_IMAGE_BASE64",
+        error: "imageBase64 contains invalid base64 characters",
+      };
+    }
+  }
+  if (pad === 1) {
+    const c2 = BASE64_LUT[value.charCodeAt(len - 2)];
+    if ((c2 & 0x03) !== 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_IMAGE_BASE64",
+        error: "imageBase64 has non-canonical trailing padding bits",
+      };
+    }
+  } else if (pad === 2) {
+    const c1 = BASE64_LUT[value.charCodeAt(len - 3)];
+    if ((c1 & 0x0f) !== 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_IMAGE_BASE64",
+        error: "imageBase64 has non-canonical trailing padding bits",
+      };
+    }
+  }
+  const decodedLen = (len / 4) * 3 - pad;
+  if (decodedLen <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_IMAGE_BASE64",
+      error: "imageBase64 decoded to zero bytes",
+    };
+  }
+  if (decodedLen > maxDecodedBytes) {
+    return {
+      ok: false,
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      error: `Decoded imageBase64 exceeds ${maxDecodedBytes} byte limit`,
+    };
+  }
+  const out = new Uint8Array(decodedLen);
+  let outIdx = 0;
+  for (let i = 0; i < len; i += 4) {
+    const a = BASE64_LUT[value.charCodeAt(i)];
+    const b = BASE64_LUT[value.charCodeAt(i + 1)];
+    const c = i + 2 < dataEnd ? BASE64_LUT[value.charCodeAt(i + 2)] : 0;
+    const d = i + 3 < dataEnd ? BASE64_LUT[value.charCodeAt(i + 3)] : 0;
+    const triple = (a << 18) | (b << 12) | (c << 6) | d;
+    out[outIdx++] = (triple >>> 16) & 0xff;
+    if (outIdx < decodedLen) out[outIdx++] = (triple >>> 8) & 0xff;
+    if (outIdx < decodedLen) out[outIdx++] = triple & 0xff;
+  }
+  return { ok: true, bytes: out };
+}
+
+export function auditImageBytes(bytes) {
+  const hiddenDataDescriptions = describeHiddenData(bytes);
+  const forbiddenMarkers = [];
+  const addMarker = (m) => {
+    if (!forbiddenMarkers.includes(m)) forbiddenMarkers.push(m);
+  };
+  let gpsDetected = false;
+  let exifDetected = false;
+  let xmpDetected = false;
+  let iccDetected = false;
+  let textOrCommentDetected = false;
+
+  if (isPng(bytes)) {
+    let parsed;
+    try {
+      parsed = readPngChunks(bytes);
+    } catch {
+      return {
+        clean: false,
+        code: "INVALID_IMAGE_STRUCTURE",
+        format: "png",
+        byteLength: bytes.byteLength,
+        width: null,
+        height: null,
+        damagedStructure: true,
+        chunkTypes: null,
+        forbiddenMarkers: [],
+        hiddenDataDescriptions,
+        gpsDetected: false,
+        exifDetected: false,
+        xmpDetected: false,
+        iccDetected: false,
+        textOrCommentDetected: false,
+      };
+    }
+    const { chunks, trailing } = parsed;
+    const ihdrCount = chunks.filter((c) => c.type === "IHDR").length;
+    const hasIdat = chunks.some((c) => c.type === "IDAT");
+    const pixelCrcsOk = chunks.filter((c) => PNG_PIXEL_CHUNKS.has(c.type)).every((c) => c.crcOk);
+    if (chunks.length === 0 || chunks[0].type !== "IHDR" || chunks[0].data.length !== 13 || ihdrCount !== 1 || !hasIdat || !pixelCrcsOk) {
+      return {
+        clean: false,
+        code: "INVALID_IMAGE_STRUCTURE",
+        format: "png",
+        byteLength: bytes.byteLength,
+        width: null,
+        height: null,
+        damagedStructure: true,
+        chunkTypes: chunks.map((c) => safeChunkTypeLabel(c.type)),
+        forbiddenMarkers: [],
+        hiddenDataDescriptions: hiddenDataDescriptions.length ? hiddenDataDescriptions : ["a damaged or unusual file structure"],
+        gpsDetected: false,
+        exifDetected: false,
+        xmpDetected: false,
+        iccDetected: false,
+        textOrCommentDetected: false,
+      };
+    }
+    const ihdrView = bytesDataView(chunks[0].data);
+    const width = ihdrView.getUint32(0);
+    const height = ihdrView.getUint32(4);
+    if (width < 1 || height < 1) {
+      return {
+        clean: false,
+        code: "INVALID_IMAGE_STRUCTURE",
+        format: "png",
+        byteLength: bytes.byteLength,
+        width,
+        height,
+        damagedStructure: true,
+        chunkTypes: chunks.map((c) => safeChunkTypeLabel(c.type)),
+        forbiddenMarkers: [],
+        hiddenDataDescriptions: ["a damaged or unusual file structure"],
+        gpsDetected: false,
+        exifDetected: false,
+        xmpDetected: false,
+        iccDetected: false,
+        textOrCommentDetected: false,
+      };
+    }
+
+    for (const c of chunks) {
+      if (PNG_PIXEL_CHUNKS.has(c.type)) continue;
+      const safeType = safeChunkTypeLabel(c.type);
+      if (c.type === "eXIf" || c.type === "zxIf") {
+        exifDetected = true;
+        addMarker(c.type);
+        if (tiffHasGps(c.data)) {
+          gpsDetected = true;
+          addMarker(`${c.type}:GPS`);
+        }
+      } else if (c.type === "iTXt" && shortLatin1(c.data.subarray(0, 18)) === "XML:com.adobe.xmp\0") {
+        xmpDetected = true;
+        textOrCommentDetected = true;
+        addMarker("iTXt:XMP");
+      } else if (c.type === "iCCP") {
+        iccDetected = true;
+        addMarker("iCCP");
+      } else if (c.type === "tEXt" || c.type === "zTXt" || c.type === "iTXt") {
+        textOrCommentDetected = true;
+        addMarker(c.type);
+      } else if (c.type === "tIME") {
+        addMarker("tIME");
+      } else {
+        addMarker(safeType);
+      }
+    }
+    if (trailing > 0) addMarker("TRAILING_DATA_AFTER_IEND");
+
+    const clean = forbiddenMarkers.length === 0 && hiddenDataDescriptions.length === 0;
+    return {
+      clean,
+      code: clean ? "EVIDENCE_IMAGE_CLEAN" : "EVIDENCE_HIDDEN_METADATA_FOUND",
+      format: "png",
+      byteLength: bytes.byteLength,
+      width,
+      height,
+      damagedStructure: false,
+      chunkTypes: chunks.map((c) => safeChunkTypeLabel(c.type)),
+      forbiddenMarkers,
+      hiddenDataDescriptions,
+      gpsDetected,
+      exifDetected,
+      xmpDetected,
+      iccDetected,
+      textOrCommentDetected,
+    };
+  }
+
+  if (isJpeg(bytes)) {
+    let offset = 2;
+    let ended = false;
+    let damaged = false;
+    let width = null;
+    let height = null;
+    const view = bytesDataView(bytes);
+    while (offset + 2 <= bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        damaged = true;
+        break;
+      }
+      const marker = bytes[offset + 1];
+      if (marker === 0xff) {
+        offset += 1;
+        continue;
+      }
+      if (marker === 0xd9) {
+        offset += 2;
+        ended = true;
+        break;
+      }
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      if (offset + 4 > bytes.length) {
+        damaged = true;
+        break;
+      }
+      const length = view.getUint16(offset + 2);
+      const segEnd = offset + 2 + length;
+      if (length < 2 || segEnd > bytes.length) {
+        damaged = true;
+        break;
+      }
+      const seg = bytes.subarray(offset + 4, segEnd);
+      const head = (n) => shortLatin1(seg.subarray(0, n));
+      if (JPEG_SOF_MARKERS.has(marker)) {
+        if (seg.length >= 5) {
+          height = (seg[1] << 8) | seg[2];
+          width = (seg[3] << 8) | seg[4];
+        }
+      } else if (JPEG_TABLE_MARKERS.has(marker)) {
+        // Allowed pixel coding tables.
+      } else if (marker === 0xda) {
+        let i = segEnd;
+        while (i + 1 < bytes.length && !(bytes[i] === 0xff && bytes[i + 1] !== 0x00 && !(bytes[i + 1] >= 0xd0 && bytes[i + 1] <= 0xd7))) {
+          i += 1;
+        }
+        offset = i;
+        continue;
+      } else if (marker === 0xe0) {
+        addMarker(head(5) === "JFIF\0" ? "APP0:JFIF" : head(5) === "JFXX\0" ? "APP0:JFXX" : "APP0");
+      } else if (marker === 0xe1) {
+        if (head(6) === "Exif\0\0") {
+          exifDetected = true;
+          addMarker("APP1:EXIF");
+          if (tiffHasGps(seg.subarray(6))) {
+            gpsDetected = true;
+            addMarker("APP1:EXIF_GPS");
+          }
+        } else if (head(4) === "http") {
+          xmpDetected = true;
+          addMarker("APP1:XMP");
+        } else {
+          addMarker("APP1");
+        }
+      } else if (marker === 0xe2) {
+        if (head(12) === "ICC_PROFILE\0") {
+          iccDetected = true;
+          addMarker("APP2:ICC_PROFILE");
+        } else if (head(4) === "MPF\0") {
+          addMarker("APP2:MPF");
+        } else {
+          addMarker("APP2");
+        }
+      } else if (marker === 0xed) {
+        addMarker(head(14) === "Photoshop 3.0\0" ? "APP13:PHOTOSHOP" : "APP13");
+      } else if (marker === 0xee) {
+        addMarker("APP14:ADOBE");
+      } else if (marker === 0xfe) {
+        textOrCommentDetected = true;
+        addMarker("COM");
+      } else if (marker >= 0xe3 && marker <= 0xef) {
+        addMarker(`APP${marker - 0xe0}`);
+      } else {
+        addMarker(`MARKER_0x${marker.toString(16).toUpperCase().padStart(2, "0")}`);
+      }
+      offset = segEnd;
+    }
+
+    if (damaged || !ended || !width || !height) {
+      return {
+        clean: false,
+        code: "INVALID_IMAGE_STRUCTURE",
+        format: "jpeg",
+        byteLength: bytes.byteLength,
+        width,
+        height,
+        damagedStructure: true,
+        chunkTypes: null,
+        forbiddenMarkers,
+        hiddenDataDescriptions: hiddenDataDescriptions.length ? hiddenDataDescriptions : ["a damaged or unusual file structure"],
+        gpsDetected,
+        exifDetected,
+        xmpDetected,
+        iccDetected,
+        textOrCommentDetected,
+      };
+    }
+
+    if (offset < bytes.length) addMarker("TRAILING_DATA_AFTER_EOI");
+    const clean = forbiddenMarkers.length === 0 && hiddenDataDescriptions.length === 0;
+    return {
+      clean,
+      code: clean ? "EVIDENCE_IMAGE_CLEAN" : "EVIDENCE_HIDDEN_METADATA_FOUND",
+      format: "jpeg",
+      byteLength: bytes.byteLength,
+      width,
+      height,
+      damagedStructure: false,
+      chunkTypes: null,
+      forbiddenMarkers,
+      hiddenDataDescriptions,
+      gpsDetected,
+      exifDetected,
+      xmpDetected,
+      iccDetected,
+      textOrCommentDetected,
+    };
+  }
+
+  return {
+    clean: false,
+    code: "UNSUPPORTED_IMAGE_FORMAT",
+    format: "unsupported",
+    byteLength: bytes.byteLength,
+    width: null,
+    height: null,
+    damagedStructure: false,
+    chunkTypes: null,
+    forbiddenMarkers: [],
+    hiddenDataDescriptions,
+    gpsDetected: false,
+    exifDetected: false,
+    xmpDetected: false,
+    iccDetected: false,
+    textOrCommentDetected: false,
+  };
+}
+
+// Edge W4-15 — POW_CLEAN_IMAGE -> POW_001
+async function handleEdgeAuditEvidenceImage(request) {
+  const edgeSpec = WAVE4_EDGES.W4_15;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowOpaqueBase64AtImageField: true,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-IMAGE-AUDIT-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      { ...baseMeta, transport: edgeSpec.transport },
+    );
+  }
+
+  const decoded = decodeStrictBase64(input.imageBase64, edgeSpec.maxImageBytes);
+  if (!decoded.ok) {
+    return errorResponse(decoded.status, decoded.code, decoded.error, {
+      ...baseMeta,
+      transport: edgeSpec.transport,
+    });
+  }
+
+  const imageBytes = decoded.bytes;
+  const imageSha256 = await sha256Hex(imageBytes);
+  const audit = auditImageBytes(imageBytes);
+
+  if (!audit.clean) {
+    const errorMessage =
+      audit.code === "UNSUPPORTED_IMAGE_FORMAT"
+        ? "Only binary PNG and JPEG evidence images are supported"
+        : audit.code === "INVALID_IMAGE_STRUCTURE"
+          ? "Image failed structural integrity checks (truncated, bad CRC, or missing header/end marker)"
+          : "Forbidden hidden metadata chunks or markers found in evidence image";
+    return errorResponse(422, audit.code, errorMessage, {
+      ...baseMeta,
+      transport: edgeSpec.transport,
+      pilotId,
+      clean: false,
+      format: audit.format,
+      byteLength: audit.byteLength,
+      width: audit.width,
+      height: audit.height,
+      imageSha256,
+      damagedStructure: audit.damagedStructure,
+      chunkTypes: audit.chunkTypes,
+      forbiddenMarkers: audit.forbiddenMarkers,
+      hiddenDataDescriptions: audit.hiddenDataDescriptions,
+      gpsDetected: audit.gpsDetected,
+      exifDetected: audit.exifDetected,
+      xmpDetected: audit.xmpDetected,
+      iccDetected: audit.iccDetected,
+      textOrCommentDetected: audit.textOrCommentDetected,
+    });
+  }
+
+  const auditReceipt = {
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    format: audit.format,
+    byteLength: audit.byteLength,
+    width: audit.width,
+    height: audit.height,
+    imageSha256,
+    clean: true,
+    chunkTypes: audit.chunkTypes,
+    unpaidOnly: true,
+    pocketAccessed: false,
+    grantsAuthority: false,
+  };
+  const auditDigest = await sha256Hex(canonicalize(auditReceipt));
+
+  return jsonResponse(
+    {
+      ok: true,
+      code: "EVIDENCE_IMAGE_CLEAN",
+      verdict: "EVIDENCE_IMAGE_CLEAN",
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      stopped: false,
+      transport: edgeSpec.transport,
+      outboundFetchesPerformed: 0,
+      pilotId,
+      clean: true,
+      format: audit.format,
+      byteLength: audit.byteLength,
+      width: audit.width,
+      height: audit.height,
+      imageSha256,
+      chunkTypes: audit.chunkTypes,
+      forbiddenMarkers: [],
+      hiddenDataDescriptions: [],
+      gpsDetected: false,
+      exifDetected: false,
+      xmpDetected: false,
+      iccDetected: false,
+      textOrCommentDetected: false,
+      auditDigest,
+      auditReceipt,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      livePayments: false,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice: "SYNTHETIC EVIDENCE IMAGE METADATA AUDIT ONLY - ZERO EXTERNAL FETCHES AND NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Wave 4 Edge W4-16 (MEKU_SI_MCP -> POW_001): Live Keyless MCP Registry Parity
+// Pinned POST https://meku.farm/api/public/mcp with shared 5s deadline across
+// fetch + stream, 16 KiB cap each, strict application/json + Cache-Control: no-store,
+// manifest parity against registry/server.json + examples/human-cloud-simulator/simulate.mjs,
+// and fail-closed keyless tools/call guard (401 or JSON-RPC -32001).
+
+const MCP_UPSTREAM_SECRET_RE =
+  /\b(?:meku_[A-Za-z0-9_-]{15,}|sk_live_|sk_test_|ghp_|gho_|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]{0,24}PRIVATE KEY-----)/;
+
+const MCP_DISALLOWED_PUBLIC_TOOLS = new Set(["meku_request_human", "meku_get_request_status", "meku_operator"]);
+
+function isPlainJsonObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasNoStoreCacheControl(header) {
+  if (typeof header !== "string") return false;
+  return header
+    .split(",")
+    .some((directive) => directive.trim().toLowerCase() === "no-store");
+}
+
+function isBearerAuthChallenge(header) {
+  if (typeof header !== "string") return false;
+  const trimmed = header.trim().toLowerCase();
+  return trimmed === "bearer" || trimmed.startsWith("bearer ") || trimmed.startsWith("bearer\t");
+}
+
+function inspectMcpUpstreamTree(node, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "upstream nesting depth exceeded";
+  if (typeof node === "string") {
+    if (UNSAFE_TEXT_RE.test(node)) return "unsafe control or bidi text in MCP payload";
+    if (MCP_UPSTREAM_SECRET_RE.test(node)) return "credential or secret token detected in MCP payload";
+    if (containsRuleZeroValue(node)) return "forbidden Rule Zero token detected in MCP payload";
+    return null;
+  }
+  if (node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = inspectMcpUpstreamTree(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (isPrototypeKey(key)) return "forbidden prototype key in MCP payload";
+    if (UNSAFE_TEXT_RE.test(key)) return "unsafe control or bidi key in MCP payload";
+    if (MCP_UPSTREAM_SECRET_RE.test(key)) return "credential or secret key in MCP payload";
+    if (isForbiddenFinancialKey(key)) return "forbidden Rule Zero key in MCP payload";
+    const hit = inspectMcpUpstreamTree(node[key], depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function readStreamBoundedWithSignal(body, maxBytes, signal) {
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  let onAbort = null;
+  const abortPromise = new Promise((_, reject) => {
+    const makeAbortErr = () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      return err;
+    };
+    if (signal.aborted) {
+      reject(makeAbortErr());
+      return;
+    }
+    onAbort = () => reject(makeAbortErr());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  abortPromise.catch(() => {});
+
+  try {
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), abortPromise]);
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel error after limit breach.
+        }
+        return {
+          ok: false,
+          status: 502,
+          code: "UPSTREAM_PAYLOAD_TOO_LARGE",
+          error: `Pinned upstream response exceeds ${maxBytes} byte cap`,
+        };
+      }
+      chunks.push(chunk);
+    }
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore cancel error after abort/read failure.
+    }
+    if (err && typeof err === "object" && err.name === "AbortError") {
+      return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream read timed out" };
+    }
+    return { ok: false, status: 502, code: "UPSTREAM_READ_FAILED", error: "Pinned upstream body read failed" };
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore releaseLock failure.
+    }
+  }
+
+  if (total === 0) {
+    return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned upstream returned empty body" };
+  }
+  const rawBytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    rawBytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, rawBytes, byteLength: total };
+}
+
+async function postPinnedMcpRpc({ url, payload, maxBytes, signal, allowedStatuses, fetcher }) {
+  if (signal.aborted) {
+    return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream shared deadline exceeded" };
+  }
+  let response;
+  try {
+    response = await fetcher(url, {
+      method: "POST",
+      redirect: "manual",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "MCP-Protocol-Version": MCP_REGISTRY_BASELINE.expectedProtocolVersion,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    if (signal.aborted || (err && typeof err === "object" && err.name === "AbortError")) {
+      return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned MCP upstream timed out" };
+    }
+    return { ok: false, status: 502, code: "UPSTREAM_FETCH_FAILED", error: "Pinned MCP upstream fetch failed" };
+  }
+
+  if (
+    !response ||
+    typeof response.status !== "number" ||
+    (response.status >= 300 && response.status < 400) ||
+    response.type === "opaqueredirect" ||
+    Boolean(response.headers && response.headers.get("location") !== null)
+  ) {
+    try {
+      await response?.body?.cancel();
+    } catch {
+      // Ignore cancel failure.
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_REDIRECT_REFUSED",
+      error: "Pinned MCP upstream redirect refused fail-closed",
+    };
+  }
+
+  if (!allowedStatuses.includes(response.status)) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Ignore cancel failure.
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_STATUS_ERROR",
+      error: `Pinned MCP upstream returned unexpected HTTP ${response.status}`,
+    };
+  }
+
+  const ct = response.headers?.get("content-type") ?? "";
+  const mime = ct.split(";")[0].trim().toLowerCase();
+  if (mime !== "application/json") {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Ignore cancel failure.
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_CONTENT_TYPE_INVALID",
+      error: "Pinned MCP upstream Content-Type must be application/json",
+    };
+  }
+
+  const cacheControl = response.headers?.get("cache-control") ?? "";
+  if (!hasNoStoreCacheControl(cacheControl)) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Ignore cancel failure.
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_CACHE_CONTROL_INVALID",
+      error: "Pinned MCP upstream response must include Cache-Control: no-store",
+    };
+  }
+
+  const declaredLen = response.headers?.get("content-length");
+  if (declaredLen !== null && declaredLen !== undefined && declaredLen.trim() !== "") {
+    const n = Number(declaredLen);
+    if (!Number.isFinite(n) || n < 0 || n > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel failure.
+      }
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_PAYLOAD_TOO_LARGE",
+        error: `Pinned MCP upstream response exceeds ${maxBytes} byte cap`,
+      };
+    }
+  }
+
+  if (!response.body) {
+    return { ok: false, status: 502, code: "UPSTREAM_EMPTY_BODY", error: "Pinned MCP upstream returned empty body" };
+  }
+
+  const streamed = await readStreamBoundedWithSignal(response.body, maxBytes, signal);
+  if (!streamed.ok) return streamed;
+
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(streamed.rawBytes);
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_INVALID_UTF8",
+      error: "Pinned MCP upstream response is not valid UTF-8",
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = parseJsonWithStrictChecks(text);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED") {
+      return {
+        ok: false,
+        status: 502,
+        code: "UPSTREAM_BOUNDARY_VIOLATION",
+        error: "Forbidden prototype key detected in MCP payload",
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_INVALID_JSON",
+      error: "Pinned MCP upstream did not return valid JSON",
+    };
+  }
+
+  if (!isPlainJsonObject(parsed)) {
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_SCHEMA_INVALID",
+      error: "Pinned MCP upstream JSON-RPC envelope must be a plain object",
+    };
+  }
+
+  const boundaryErr = inspectMcpUpstreamTree(parsed);
+  if (boundaryErr) {
+    return { ok: false, status: 502, code: "UPSTREAM_BOUNDARY_VIOLATION", error: boundaryErr };
+  }
+
+  const sourceDigest = await sha256Hex(streamed.rawBytes);
+  return {
+    ok: true,
+    httpStatus: response.status,
+    bearerChallengePresent: isBearerAuthChallenge(response.headers?.get("www-authenticate")),
+    json: parsed,
+    byteLength: streamed.byteLength,
+    sourceDigest,
+  };
+}
+
+// Edge W4-16 — MEKU_SI_MCP -> POW_001
+async function handleEdgeMcpRegistryParity(request) {
+  const edgeSpec = WAVE4_EDGES.W4_16;
+  const gate = await prepareEdgeGate(request, edgeSpec);
+  if (!gate.ok) return gate.response;
+  const { baseMeta } = gate;
+
+  // One shared 5s deadline governing ALL upstream JSON-RPC fetches AND response stream reads.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const fetcher = (u, init) => fetch(u, init);
+  let outboundFetchesPerformed = 0;
+
+  try {
+    // 1. Keyless initialize
+    outboundFetchesPerformed += 1;
+    const initRes = await postPinnedMcpRpc({
+      url: edgeSpec.upstreamUrl,
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_REGISTRY_BASELINE.expectedProtocolVersion,
+          capabilities: {},
+          clientInfo: { name: SERVICE_NAME, version: MCP_REGISTRY_BASELINE.registryVersion },
+        },
+      },
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      signal: controller.signal,
+      allowedStatuses: [200],
+      fetcher,
+    });
+    if (!initRes.ok) {
+      return errorResponse(initRes.status, initRes.code, initRes.error, {
+        ...baseMeta,
+        transport: "https_fetch",
+        outboundFetchesPerformed,
+      });
+    }
+
+    // 2. Keyless tools/list
+    outboundFetchesPerformed += 1;
+    const listRes = await postPinnedMcpRpc({
+      url: edgeSpec.upstreamUrl,
+      payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      signal: controller.signal,
+      allowedStatuses: [200],
+      fetcher,
+    });
+    if (!listRes.ok) {
+      return errorResponse(listRes.status, listRes.code, listRes.error, {
+        ...baseMeta,
+        transport: "https_fetch",
+        outboundFetchesPerformed,
+      });
+    }
+
+    // 3. Keyless negative check: tools/call MUST fail closed (HTTP 401 or JSON-RPC -32001) with zero credentials sent
+    outboundFetchesPerformed += 1;
+    const callRes = await postPinnedMcpRpc({
+      url: edgeSpec.upstreamUrl,
+      payload: {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: MCP_REGISTRY_BASELINE.requiredReadOnlyTool, arguments: {} },
+      },
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      signal: controller.signal,
+      allowedStatuses: [200, 401],
+      fetcher,
+    });
+    const fetchedMeta = {
+      ...baseMeta,
+      transport: "https_fetch",
+      outboundFetchesPerformed,
+    };
+    if (!callRes.ok) {
+      return errorResponse(callRes.status, callRes.code, callRes.error, fetchedMeta);
+    }
+
+    const initJson = initRes.json;
+    const listJson = listRes.json;
+    const callJson = callRes.json;
+
+    const initResult = isPlainJsonObject(initJson.result) ? initJson.result : null;
+    const serverInfo = isPlainJsonObject(initResult?.serverInfo) ? initResult.serverInfo : null;
+    const toolsList = Array.isArray(listJson.result?.tools) ? listJson.result.tools : null;
+
+    const discoveredTools = [];
+    const seenToolNames = new Set();
+    let allToolsWellFormed = Boolean(toolsList && toolsList.length >= 1 && toolsList.length <= 20);
+    let keylessManifestReadOnlySafe = allToolsWellFormed;
+    let searchTool = null;
+
+    if (toolsList) {
+      for (const tool of toolsList) {
+        if (
+          !isPlainJsonObject(tool) ||
+          typeof tool.name !== "string" ||
+          !/^[a-z][a-z0-9_]{2,63}$/.test(tool.name) ||
+          seenToolNames.has(tool.name) ||
+          !isPlainJsonObject(tool.inputSchema) ||
+          tool.inputSchema.type !== "object"
+        ) {
+          allToolsWellFormed = false;
+          keylessManifestReadOnlySafe = false;
+          break;
+        }
+        seenToolNames.add(tool.name);
+        discoveredTools.push(tool.name);
+        if (tool.name === MCP_REGISTRY_BASELINE.requiredReadOnlyTool) {
+          searchTool = tool;
+        }
+        const isAllowedKnownReadOnly = MCP_REGISTRY_BASELINE.allowedPublicReadOnlyTools.includes(tool.name);
+        const explicitlyReadOnly = tool.annotations?.readOnlyHint === true;
+        const explicitlyNotReadOnly = tool.annotations?.readOnlyHint === false;
+        if (MCP_DISALLOWED_PUBLIC_TOOLS.has(tool.name) || explicitlyNotReadOnly || (!isAllowedKnownReadOnly && !explicitlyReadOnly)) {
+          keylessManifestReadOnlySafe = false;
+        }
+      }
+    }
+
+    const rpcErrorCode =
+      isPlainJsonObject(callJson.error) && Number.isSafeInteger(callJson.error.code)
+        ? callJson.error.code
+        : null;
+    const keylessToolCallFailClosed =
+      callJson.jsonrpc === "2.0" &&
+      !Object.hasOwn(callJson, "result") &&
+      isPlainJsonObject(callJson.error) &&
+      ((callRes.httpStatus === 401 && rpcErrorCode !== null) || rpcErrorCode === -32001);
+
+    const checks = {
+      initializeEnvelopeValid: initJson.jsonrpc === "2.0" && initJson.id === 1 && initResult !== null,
+      protocolVersionMatches: initResult?.protocolVersion === MCP_REGISTRY_BASELINE.expectedProtocolVersion,
+      serverNameMatches: serverInfo?.name === MCP_REGISTRY_BASELINE.expectedServerName,
+      serverVersionMatchesRegistry: serverInfo?.version === MCP_REGISTRY_BASELINE.registryVersion,
+      toolsCapabilityDeclared: isPlainJsonObject(initResult?.capabilities?.tools),
+      toolsListEnvelopeValid: listJson.jsonrpc === "2.0" && listJson.id === 2 && allToolsWellFormed,
+      searchHumansToolPresent: Boolean(searchTool && searchTool.annotations?.readOnlyHint !== false),
+      keylessManifestReadOnlySafe,
+      registryRemoteUrlPinned: MCP_REGISTRY_BASELINE.remoteUrl === edgeSpec.upstreamUrl,
+      simulatorReadOnlyAligned:
+        Boolean(searchTool) &&
+        MCP_REGISTRY_BASELINE.simulatorTools.includes(searchTool.name) &&
+        MCP_REGISTRY_BASELINE.paymentStatus === "not_simulated",
+      keylessToolCallFailClosed,
+      noStoreHeadersVerified: true,
+    };
+
+    if (Object.values(checks).some((ok) => ok !== true)) {
+      return errorResponse(
+        422,
+        "MCP_REGISTRY_PARITY_FAILED",
+        "Live MCP endpoint failed registry manifest parity, read-only scope, or keyless tools/call fail-closed verification",
+        {
+          ...fetchedMeta,
+          discoveredTools,
+          keylessToolCallHttpStatus: callRes.httpStatus,
+          keylessToolCallRpcErrorCode: rpcErrorCode,
+          checks,
+        },
+      );
+    }
+
+    const sortedTools = [...discoveredTools].sort();
+    const parityManifest = {
+      contract: edgeSpec.contract,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      registryName: MCP_REGISTRY_BASELINE.registryName,
+      registryVersion: MCP_REGISTRY_BASELINE.registryVersion,
+      upstreamUrl: edgeSpec.upstreamUrl,
+      serverName: serverInfo.name,
+      serverVersion: serverInfo.version,
+      protocolVersion: initResult.protocolVersion,
+      discoveredTools: sortedTools,
+      simulatorTools: [...MCP_REGISTRY_BASELINE.simulatorTools],
+      keylessToolCallFailClosed: true,
+      keylessToolCallHttpStatus: callRes.httpStatus,
+      keylessToolCallRpcErrorCode: rpcErrorCode,
+      paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus,
+      unpaidOnly: true,
+      pocketAccessed: false,
+      grantsAuthority: false,
+    };
+    const mcpParityDigest = await sha256Hex(canonicalize(parityManifest));
+
+    return jsonResponse(
+      {
+        ok: true,
+        contract: edgeSpec.contract,
+        edgeId: edgeSpec.edgeId,
+        edge: edgeSpec.edge,
+        verdict: "VERIFIED_MCP_REGISTRY_PARITY",
+        stopped: false,
+        transport: "https_fetch",
+        upstreamUrl: edgeSpec.upstreamUrl,
+        outboundFetchesPerformed,
+        registry: {
+          name: MCP_REGISTRY_BASELINE.registryName,
+          title: MCP_REGISTRY_BASELINE.registryTitle,
+          version: MCP_REGISTRY_BASELINE.registryVersion,
+          remoteType: MCP_REGISTRY_BASELINE.remoteType,
+          remoteUrl: MCP_REGISTRY_BASELINE.remoteUrl,
+        },
+        serverInfo: {
+          name: serverInfo.name,
+          version: serverInfo.version,
+          protocolVersion: initResult.protocolVersion,
+        },
+        discoveredTools: sortedTools,
+        simulatorReadOnlyContract: {
+          requiredTool: MCP_REGISTRY_BASELINE.requiredReadOnlyTool,
+          simulatorTools: [...MCP_REGISTRY_BASELINE.simulatorTools],
+          paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus,
+        },
+        keylessToolCallGuard: {
+          failClosed: true,
+          httpStatus: callRes.httpStatus,
+          rpcErrorCode,
+          bearerChallengePresent: callRes.bearerChallengePresent,
+          credentialsSent: false,
+        },
+        digests: {
+          initializeDigest: initRes.sourceDigest,
+          toolsListDigest: listRes.sourceDigest,
+          keylessCallDigest: callRes.sourceDigest,
+          mcpParityDigest,
+        },
+        mcpParityDigest,
+        checks,
+        paymentStatus: MCP_REGISTRY_BASELINE.paymentStatus,
+        protocol: PROTOCOL,
+        verifierVersion: VERIFIER_VERSION,
+        mode: MODE,
+        unpaidOnly: true,
+        livePayments: false,
+        liveWorkOrderDispatched: false,
+        grantsAuthority: false,
+        zeroPocket: true,
+        pocketAccessed: false,
+        notice: "KEYLESS MCP REGISTRY PARITY CHECK ONLY - NO CREDENTIALS SENT, NO TOOL EXECUTED, NO PAYMENT SIMULATED",
+      },
+      200,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -3820,7 +5170,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">4 LIVE EDGES (B1-B4)</span>
+        <span class="pill">6 EDGES (B1-B4, W4-15, W4-16)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -3938,6 +5288,29 @@ function renderHtml(nonce) {
             <button id="btn-edge-b4" type="button">Run Edge B4 (A2UI)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W4-15 &middot; POW_CLEAN_IMAGE &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/audit-evidence-image</code> (<code>meku.pow-clean-image-audit.v1</code>).
+            Pure binary PNG/JPEG inspection for EXIF, GPS, XMP, ICC, text/comment chunks, and trailing bytes with 0 external fetches.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w4-15-clean" type="button">Audit Clean PNG (200)</button>
+            <button id="btn-edge-w4-15-dirty" class="btn-secondary" type="button">Audit Dirty GPS PNG (422)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W4-16 &middot; MEKU_SI_MCP &rarr; POW_001</h3>
+          <p>
+            <code>POST /api/edges/mcp-registry-parity</code> (<code>meku.mcp-registry-pow-parity.v1</code>).
+            Probes pinned <code>meku.farm/api/public/mcp</code> (keyless <code>initialize</code>, <code>tools/list</code>, and fail-closed <code>tools/call</code>) against <code>farm.meku/human-cloud</code> v1.0.0.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w4-16" type="button">Run Edge W4-16 (MCP Parity)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -3979,12 +5352,17 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity
     </footer>
   </main>
 
   <script nonce="${nonce}">
     (function () {
+      const SYNTHETIC_CLEAN_PNG_B64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AJAAkgCRoh8BdgAAAABJRU5ErkJggg==";
+      const SYNTHETIC_DIRTY_GPS_PNG_B64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AJAAkgCRoh8BdgAAACBlWElmSUkqAAgAAAABACWIBAABAAAAGgAAAAAAAAAAAAAAAAAzeSlzAAAAFnRFWHRTb2Z0d2FyZQBTeW50aGV0aWNUZXN0ide/mQAAAABJRU5ErkJggg==";
+
       const btnCycle = document.getElementById("btn-cycle");
       const btnStop = document.getElementById("btn-stop");
       const btnPostStop = document.getElementById("btn-post-stop");
@@ -3994,6 +5372,9 @@ function renderHtml(nonce) {
       const btnEdgeB2 = document.getElementById("btn-edge-b2");
       const btnEdgeB3 = document.getElementById("btn-edge-b3");
       const btnEdgeB4 = document.getElementById("btn-edge-b4");
+      const btnEdgeW415Clean = document.getElementById("btn-edge-w4-15-clean");
+      const btnEdgeW415Dirty = document.getElementById("btn-edge-w4-15-dirty");
+      const btnEdgeW416 = document.getElementById("btn-edge-w4-16");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const inputEdgeConsent = document.getElementById("edge-consent-granted");
@@ -4017,6 +5398,9 @@ function renderHtml(nonce) {
         btnEdgeB2,
         btnEdgeB3,
         btnEdgeB4,
+        btnEdgeW415Clean,
+        btnEdgeW415Dirty,
+        btnEdgeW416,
       ];
 
       function setBusy(busy) {
@@ -4246,13 +5630,14 @@ function renderHtml(nonce) {
         }
       }
 
-      async function runLiveEdge(edgeId, path, label) {
+      async function runLiveEdge(edgeId, path, label, extraBody) {
         setBusy(true);
         try {
-          resultTitle.textContent = "Live Cross-Service Edge " + edgeId + " (" + label + ")";
+          resultTitle.textContent = "Edge " + edgeId + " (" + label + ")";
           const body = {
             consentGranted: inputEdgeConsent.checked,
             humanStopActive: inputEdgeStop.checked,
+            ...(extraBody || {}),
           };
           if (edgeId === "B1" && inputEdgeCapability.value.trim()) {
             body.capability = inputEdgeCapability.value.trim();
@@ -4277,6 +5662,9 @@ function renderHtml(nonce) {
           if (d.bundleDigest) summaryParts.push("bundleDigest: " + d.bundleDigest);
           if (d.attestationDigest) summaryParts.push("attestationDigest: " + d.attestationDigest);
           if (d.discoveryDigest) summaryParts.push("discoveryDigest: " + d.discoveryDigest);
+          if (d.imageSha256) summaryParts.push("imageSha256: " + d.imageSha256);
+          if (d.auditDigest) summaryParts.push("auditDigest: " + d.auditDigest);
+          if (d.mcpParityDigest) summaryParts.push("mcpParityDigest: " + d.mcpParityDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -4293,6 +5681,11 @@ function renderHtml(nonce) {
           if (d.evidenceDigest) rows.push(["MARS Evidence Digest", { text: String(d.evidenceDigest) + " (verified=" + String(d.evidenceDigestVerified) + ")", cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
+          if (d.clean !== undefined) rows.push(["Image Clean Audit", { text: "clean=" + String(d.clean) + ", format=" + String(d.format || "") + ", bytes=" + String(d.byteLength ?? 0), cls: "mono" }]);
+          if (Array.isArray(d.forbiddenMarkers) && d.forbiddenMarkers.length > 0) rows.push(["Forbidden Markers", { text: d.forbiddenMarkers.join(", "), cls: "mono" }]);
+          if (Array.isArray(d.discoveredTools)) rows.push(["Discovered MCP Tools", { text: d.discoveredTools.join(", "), cls: "mono" }]);
+          if (d.keylessToolCallGuard) rows.push(["Keyless tools/call Guard", { text: "failClosed=" + String(d.keylessToolCallGuard.failClosed) + ", http=" + String(d.keylessToolCallGuard.httpStatus) + ", rpc=" + String(d.keylessToolCallGuard.rpcErrorCode), cls: "mono" }]);
+          if (d.paymentStatus) rows.push(["Payment Status", { text: String(d.paymentStatus), cls: "mono" }]);
           renderTable(["Field", "Verified Value"], rows);
         } catch {
           setBadge("REQUEST FAILED", "stop");
@@ -4353,6 +5746,19 @@ function renderHtml(nonce) {
       btnEdgeB2.addEventListener("click", () => runLiveEdge("B2", "/api/edges/verify-mars-evidence", "MARS -> POW_001"));
       btnEdgeB3.addEventListener("click", () => runLiveEdge("B3", "/api/edges/attest-core-static", "CORE_STATIC_LAB -> POW_001"));
       btnEdgeB4.addEventListener("click", () => runLiveEdge("B4", "/api/edges/verify-a2ui-override", "A2UI_OVERRIDE -> POW_001"));
+      btnEdgeW415Clean.addEventListener("click", () =>
+        runLiveEdge("W4-15", "/api/edges/audit-evidence-image", "POW_CLEAN_IMAGE -> POW_001 (Clean PNG)", {
+          imageBase64: SYNTHETIC_CLEAN_PNG_B64,
+        }),
+      );
+      btnEdgeW415Dirty.addEventListener("click", () =>
+        runLiveEdge("W4-15", "/api/edges/audit-evidence-image", "POW_CLEAN_IMAGE -> POW_001 (Dirty GPS/tEXt PNG)", {
+          imageBase64: SYNTHETIC_DIRTY_GPS_PNG_B64,
+        }),
+      );
+      btnEdgeW416.addEventListener("click", () =>
+        runLiveEdge("W4-16", "/api/edges/mcp-registry-parity", "MEKU_SI_MCP -> POW_001"),
+      );
     })();
   </script>
 </body>
@@ -4373,7 +5779,42 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/verify-mars-evidence": Object.freeze(["POST"]),
   "/api/edges/attest-core-static": Object.freeze(["POST"]),
   "/api/edges/verify-a2ui-override": Object.freeze(["POST"]),
+  "/api/edges/audit-evidence-image": Object.freeze(["POST"]),
+  "/api/edges/mcp-registry-parity": Object.freeze(["POST"]),
 });
+
+function buildWave4EdgesSummary() {
+  return [
+    {
+      edgeId: WAVE4_EDGES.W4_15.edgeId,
+      edge: WAVE4_EDGES.W4_15.edge,
+      producer: WAVE4_EDGES.W4_15.producer,
+      consumer: WAVE4_EDGES.W4_15.consumer,
+      route: WAVE4_EDGES.W4_15.route,
+      method: "POST",
+      contract: WAVE4_EDGES.W4_15.contract,
+      transport: WAVE4_EDGES.W4_15.transport,
+      pinnedUpstreams: [],
+      maxBodyBytes: WAVE4_EDGES.W4_15.maxBodyBytes,
+      maxImageBytes: WAVE4_EDGES.W4_15.maxImageBytes,
+    },
+    {
+      edgeId: WAVE4_EDGES.W4_16.edgeId,
+      edge: WAVE4_EDGES.W4_16.edge,
+      producer: WAVE4_EDGES.W4_16.producer,
+      consumer: WAVE4_EDGES.W4_16.consumer,
+      route: WAVE4_EDGES.W4_16.route,
+      method: "POST",
+      contract: WAVE4_EDGES.W4_16.contract,
+      transport: "https_fetch",
+      pinnedUpstreams: [WAVE4_EDGES.W4_16.upstreamUrl],
+      maxUpstreamBytes: WAVE4_EDGES.W4_16.maxUpstreamBytes,
+      expectedUpstreamContentType: WAVE4_EDGES.W4_16.expectedMime,
+      registryName: MCP_REGISTRY_BASELINE.registryName,
+      registryVersion: MCP_REGISTRY_BASELINE.registryVersion,
+    },
+  ];
+}
 
 function buildLiveEdgesSummary(env) {
   const a2uiBound = hasA2uiServiceBinding(env);
@@ -4524,6 +5965,8 @@ async function routeRequest(request, env = {}) {
         codeLength: CODE_LENGTH,
         maxBodyBytes: MAX_BODY_BYTES,
         maxEdgeBodyBytes: MAX_EDGE_BODY_BYTES,
+        maxImageAuditBodyBytes: MAX_IMAGE_AUDIT_BODY_BYTES,
+        maxAuditImageBytes: MAX_AUDIT_IMAGE_BYTES,
         upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
         rules: {
           unpaidOnly: true,
@@ -4550,8 +5993,11 @@ async function routeRequest(request, env = {}) {
           "/api/edges/verify-mars-evidence": ["POST"],
           "/api/edges/attest-core-static": ["POST"],
           "/api/edges/verify-a2ui-override": ["POST"],
+          "/api/edges/audit-evidence-image": ["POST"],
+          "/api/edges/mcp-registry-parity": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
+        wave4Edges: buildWave4EdgesSummary(),
       },
       200,
       {},
@@ -4581,6 +6027,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/verify-a2ui-override") {
     return handleEdgeVerifyA2uiOverride(request, env);
+  }
+
+  if (pathname === "/api/edges/audit-evidence-image") {
+    return handleEdgeAuditEvidenceImage(request);
+  }
+
+  if (pathname === "/api/edges/mcp-registry-parity") {
+    return handleEdgeMcpRegistryParity(request);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

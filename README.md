@@ -33,7 +33,8 @@ MEKU SI connects AI agents to people who can carry out real-world work. This rep
 - [Independent pilot guide](docs/first-pilot.md)
 - **[Proof-of-work pilot POW-001](docs/proof-of-work/protocol.md)**: MEKU's first attempt at an independently verifiable agent-to-human work cycle. Unpaid and coordinated by hand (not an automated network operation), with a fixed safe task, a public ledger, an [offline verifier](tools/pow/README.md), and an isolated synthetic/bundle verifier Worker at [meku-pow-001-pilot.mekusi-team.workers.dev](https://meku-pow-001-pilot.mekusi-team.workers.dev/) ([source](demos/pow-001-pilot-worker/README.md)). Ready for review; first live human pilot not yet run.
 - **[MEKU MARS Genesis Research Demo](https://mars.meku.farm/)**: browser-only synthetic settlement simulation with public `meku.mars.sim-summary.v0` contract ([source](https://github.com/mekusimeku/meku-mars-demo)); no live telemetry, equipment control, or payments.
-- **[MEKU CORE Static Lab](https://core.meku.farm/)**: local-only static demonstration of the CORE architecture; no live execution or persistence.
+- **[MEKU CORE Static Lab](https://core.meku.farm/)**: local-only static demonstration of the CORE architecture (`LOCAL ONLY · NO LIVE EXECUTION`, browser-only static HTML, zero external calls or persistence; [provenance and verification guide](docs/core-static-lab.md)).
+- **[MEKU NEURA BLT-01 Read-Only Preview](https://meku-neura-blt01-preview.mekusi-team.workers.dev/)**: `PREVIEW_ONLY · READ-ONLY · ZERO WRITES` scientific pilot preview (cell BLT-01; zero database writes, paid calls blocked, proposal-only human safety boundary).
 - [Human Cloud showcase](docs/showcase.md)
 - [STARGATE neural-intent research + public simulator](docs/stargate-neural-intent-simulator.md)
 - [Roadmap](ROADMAP.md)

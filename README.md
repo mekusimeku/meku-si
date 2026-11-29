@@ -25,7 +25,7 @@ MEKU SI connects AI agents to people who can carry out real-world work. This rep
 - [Public MCP test — five minutes, no API key](docs/public-mcp-five-minute-test.md)
 - [Authenticated quickstart](docs/quickstart.md)
 - [MCP tool reference](docs/mcp-reference.md)
-- [Official MCP Registry listing](https://registry.modelcontextprotocol.io/v0/servers?search=meku) — `farm.meku/human-cloud`
+- [Official MCP Registry listing](https://registry.modelcontextprotocol.io/v0.1/servers?search=farm.meku) — `farm.meku/human-cloud` ([record and safe update guide](registry/README.md))
 - [Integration guides](docs/integrations.md)
 - [Security and human consent](docs/security-and-consent.md)
 - [FAQ](docs/faq.md)

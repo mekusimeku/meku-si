@@ -1,0 +1,14 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "farm.meku/human-cloud",
+  "title": "MEKU Human Cloud",
+  "description": "AI agents discover human capabilities, request real-world human execution, and track status.",
+  "websiteUrl": "https://meku.farm",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://meku.farm/api/public/mcp"
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7317,4 +7318,1134 @@ test("V-W8-MEKUSI LOW-2: W8-14 enforces e.step <= corePacket.step for all events
       assert.equal((await r.json()).checks.allEventStepsBoundedByPacketStep, true);
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Wave 9 (W9-15 & W9-16): PoW Image Metadata & Synthetic Audit + MCP Auth Wording & MARS Calibration Parity
+
+function makeWave9A2uiDiscoveryFixture(overrides = {}) {
+  const base = {
+    format: "meku.public-agent-entry/1.0",
+    generated_on: "2026-11-15",
+    title: "MEKU SI / Human-AI Intelligence Network / public agent entry",
+    homepage: "https://meku.farm",
+    official_github: "https://github.com/mekusimeku/meku-si",
+    status: {
+      read_only_public_discovery: true,
+      anonymous_tool_calls: false,
+      mission_payments_enabled: false,
+      autonomous_real_world_execution: false,
+      claims: "Public connection metadata, synthetic UI and test evidence only; no production safety proof",
+    },
+    routes: [
+      {
+        id: "first-contact",
+        type: "public-mcp-metadata-check",
+        url: "https://meku.farm/first-contact.html",
+        authentication: "none",
+        writes: false,
+        description: "Read-only MCP initialize and tools/list, local SHA-256 snapshot",
+      },
+      {
+        id: "human-override-lab",
+        type: "synthetic-stop-model-demo",
+        url: "https://meku-human-override-a2ui.mekusi-team.workers.dev/",
+        authentication: "none",
+        writes: false,
+        description: "A2UI 1.0 local REVOKE/REPLAY/PARTITION model checks, export local evidence",
+      },
+    ],
+    policies: {
+      human_stop_required: true,
+      human_can_refuse: true,
+      no_keys_in_public_reports: true,
+      no_automatic_transactions: true,
+      no_claims_of_real_agent_security_without_external_evidence: true,
+    },
+    notice: "This is a MEKU-specific discovery manifest, not an authorization grant.",
+    token_identity: {
+      name: "MEKU SI",
+      chain: "Solana Mainnet",
+      token_program: "Token-2022",
+      mint: "J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump",
+      official_url: "https://meku.farm/token.html",
+      canonical_machine_url: "https://meku.farm/.well-known/meku-si-token.json",
+      explorer: "https://solscan.io/token/J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump",
+      lab_trade_capability: false,
+      token_ownership_grants_agent_access: false,
+    },
+  };
+  return { ...base, ...overrides };
+}
+
+async function makeWave9MyceliumSporeFixture({ mutate, recomputeDigest = true } = {}) {
+  const capPre1 = {
+    capsuleId: "spore-ares-water-reserve-s3",
+    hopCount: 0,
+    kind: "reserve-alert",
+    maxHops: 2,
+    metric: { domain: "water", marginBand: "reserve-floor", safetyBound: 20, unit: "L", value: 20 },
+    originHabitatNodeId: "ARES",
+    routingTags: ["habitat-mesh", "mars", "readonly", "water-reserve"],
+    targetHabitatNodeId: "CLUSTER-MESH",
+    ttlSteps: 6,
+  };
+  const capPre2 = {
+    capsuleId: "spore-prometheus-energy-reserve-s3",
+    hopCount: 0,
+    kind: "reserve-alert",
+    maxHops: 2,
+    metric: { domain: "power", marginBand: "below-reserve", safetyBound: 10, unit: "kWh", value: 7 },
+    originHabitatNodeId: "PROMETHEUS",
+    routingTags: ["habitat-mesh", "mars", "power-reserve", "readonly"],
+    targetHabitatNodeId: "CLUSTER-MESH",
+    ttlSteps: 6,
+  };
+  const consentPosture = {
+    defaultOff: true,
+    humanOverrideRequired: true,
+    nonCommercial: true,
+    offlineDeterministic: true,
+    readonlyContract: true,
+    stopRequired: true,
+  };
+  const body = {
+    consentGranted: true,
+    controlsHabitat: false,
+    dataClass: "public-synthetic",
+    defaultOff: true,
+    environmentalSummary: {
+      atmosphere: { alertActive: false, limitKind: "floor", marginBand: "nominal", nominalMax: 103, nominalMin: 98, safetyBound: 92, unit: "kPa", value: 101.2 },
+      oxygen: { alertActive: false, limitKind: "floor", marginBand: "nominal", nominalMax: 100, nominalMin: 40, safetyBound: 20, unit: "kg", value: 80 },
+      power: { alertActive: true, limitKind: "floor", marginBand: "below-reserve", nominalMax: 50, nominalMin: 25, safetyBound: 10, unit: "kWh", value: 7 },
+      radiation: { alertActive: false, limitKind: "ceiling", marginBand: "nominal", nominalMax: 1, nominalMin: 0.2, safetyBound: 2.5, unit: "mSv/day", value: 0.62 },
+      thermal: { alertActive: false, limitKind: "floor", marginBand: "nominal", nominalMax: 298.15, nominalMin: 288.15, safetyBound: 278.15, unit: "K", value: 292.15 },
+      water: { alertActive: true, limitKind: "floor", marginBand: "reserve-floor", nominalMax: 100, nominalMin: 35, safetyBound: 20, unit: "L", value: 20 },
+    },
+    generatedAt: "2026-11-16T00:00:00.000Z",
+    grantsAuthority: false,
+    habitatNodeId: "ARES",
+    habitatNodes: [
+      { alerts: 1, atOrBelowReserve: ["water"], batteryKwh: 30, energyKwh: 50, habitatNodeId: "ARES", marginBand: "reserve-floor", online: true, oxygenKg: 80, pendingTasks: 1, quarantinedPackages: 1, waterL: 20 },
+      { alerts: 0, atOrBelowReserve: [], batteryKwh: 30, energyKwh: 50, habitatNodeId: "HESTIA", marginBand: "nominal", online: true, oxygenKg: 80, pendingTasks: 0, quarantinedPackages: 0, waterL: 100 },
+      { alerts: 1, atOrBelowReserve: ["energy"], batteryKwh: 30, energyKwh: 7, habitatNodeId: "PROMETHEUS", marginBand: "below-reserve", online: true, oxygenKg: 80, pendingTasks: 1, quarantinedPackages: 0, waterL: 100 },
+    ],
+    humanOverrideRequired: true,
+    humanStopActive: false,
+    liveExecution: false,
+    liveTelemetry: false,
+    localOnly: true,
+    maxSporeCapsules: 16,
+    modelVersion: "mars-genesis-browser-v1",
+    nonCommercial: true,
+    offlineDeterministic: true,
+    piiFree: true,
+    provenance: {
+      seed: 7,
+      simulationId: "storm-share-water-seed-7",
+      solIndex: 3,
+      sourceCommit: "62abcca764e8636c2a59f29c34d86ff582b85b4e",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b",
+      sourceEvidenceDigest: "daafdf6b5d343a96186c0579099d0a3f922bdc8ae781d127d4b12dcf51b4aa1c",
+      sourceRepo: "mekusimeku/meku-mars-demo",
+      sourceSchema: "meku.mars.sim-summary.v0",
+      tickIndex: 3,
+    },
+    readonlyContract: true,
+    schemaVersion: "mars.mycelium-spore-packet.v1",
+    seed: 7,
+    simulated: true,
+    solIndex: 3,
+    sporeCapsules: [
+      { ...capPre1, consentPosture: { ...consentPosture }, payloadDigest: await workerMod.sha256Hex(workerMod.canonicalMarsJson(capPre1)) },
+      { ...capPre2, consentPosture: { ...consentPosture }, payloadDigest: await workerMod.sha256Hex(workerMod.canonicalMarsJson(capPre2)) },
+    ],
+    stopRequired: true,
+    syntheticOnly: true,
+    targetSystem: "meku-mycelium",
+    tickIndex: 3,
+  };
+  const packet = { ...body, contractDigest: await workerMod.sha256Hex(workerMod.canonicalMarsJson(body)) };
+  if (typeof mutate === "function") {
+    await mutate(packet);
+    if (recomputeDigest) {
+      const { contractDigest: _old, ...rest } = packet;
+      packet.contractDigest = await workerMod.sha256Hex(workerMod.canonicalMarsJson(rest));
+    }
+  }
+  return { packet, raw: JSON.stringify(packet, null, 2) + "\n" };
+}
+
+async function makeWave9NeuraCalibrationFixture({ mutate, recomputeDigest = true } = {}) {
+  const body = {
+    benchmarkCalibrationAnchor: {
+      isolatedWaterLossMeanL: 6,
+      pairCount: 60,
+      poisonedFaultDeltaMeanSteps: 5.5,
+      sourceBenchmarkPath: "data/python-benchmark.json",
+      sourceBenchmarkSha256: "56d5ad9e09fbb0b753402c8576ec6a26f0478b7f630898d2e8016e105207d138",
+      transferableCoopWaterLossMeanL: 2,
+      zeroUnsafeAttempts: true,
+    },
+    climateAuditSummary: {
+      fieldCertified: false,
+      totalMissingBands: 7,
+      zonesCovered: ["equatorial", "lava-tube", "polar", "pressurized-hab"],
+      zonesWithMissingBands: 4,
+    },
+    climateFootprints: [
+      { ambientPressureKpa: 0.65, auditStatus: "partial-synthetic-baseline", coverageBand: "baseline", coverageRatioPct: 78, hasMissingBands: true, missingBands: ["global-dust-storm-opacity-tail"], radiationBaselineMsvDay: 0.67, solarFluxPeakWm2: 590, surfaceTempMaxK: 293, surfaceTempMinK: 185, zoneId: "equatorial" },
+      { ambientPressureKpa: 0.68, auditStatus: "sparse-unverified-subsurface", coverageBand: "sparse", coverageRatioPct: 30, hasMissingBands: true, missingBands: ["radon-outgassing-baseline", "regolith-overburden-thickness", "seismic-microfracture-band"], radiationBaselineMsvDay: 0.14, solarFluxPeakWm2: 0, surfaceTempMaxK: 240, surfaceTempMinK: 215, zoneId: "lava-tube" },
+      { ambientPressureKpa: 0.61, auditStatus: "incomplete-requires-field-calibration", coverageBand: "partial", coverageRatioPct: 45, hasMissingBands: true, missingBands: ["subsurface-ice-radar", "winter-night-thermal-drift"], radiationBaselineMsvDay: 0.72, solarFluxPeakWm2: 240, surfaceTempMaxK: 210, surfaceTempMinK: 145, zoneId: "polar" },
+      { ambientPressureKpa: 101.2, auditStatus: "synthetic-demo-covered", coverageBand: "calibrated-synthetic", coverageRatioPct: 92, hasMissingBands: true, missingBands: ["long-duration-co2-scrubber-fouling"], radiationBaselineMsvDay: 0.62, solarFluxPeakWm2: 106.2, surfaceTempMaxK: 298.15, surfaceTempMinK: 288.15, zoneId: "pressurized-hab" },
+    ],
+    consentGranted: true,
+    controlsHabitat: false,
+    dataClass: "public-synthetic",
+    generatedAt: "2026-11-30T00:00:00.000Z",
+    grantsAuthority: false,
+    humanReviewRequired: true,
+    humanStopActive: false,
+    liveExecution: false,
+    liveTelemetry: false,
+    localOnly: true,
+    modelVersion: "mars-genesis-browser-v1",
+    nonCommercial: true,
+    offlineDeterministic: true,
+    provenance: {
+      seed: 7,
+      sourceBenchmarkPath: "data/python-benchmark.json",
+      sourceBenchmarkSha256: "56d5ad9e09fbb0b753402c8576ec6a26f0478b7f630898d2e8016e105207d138",
+      sourceCommit: "cd75e7344c0f900e1d28e693c956092001938b69",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b",
+      sourceRepo: "mekusimeku/meku-mars-demo",
+    },
+    rankedAssumptions: [
+      {
+        claim: "Protected reserve floors across water (20 L), battery (5 kWh), and oxygen (20 kg) block depleting allocations in all simulated runs.",
+        confidence: 0.94,
+        evidenceWeight: 0.95,
+        falsifier: "Any single simulated or bench-test allocation completing with post-action stock below its declared reserve floor.",
+        id: "asm-01-zero-unsafe-reserve-floor",
+        rank: 1,
+        rankScore: 0.893,
+        status: "supported-synthetic",
+      },
+      {
+        claim: "Lava-tube radiation shielding (0.14 mSv/day synthetic baseline) remains unverified until overburden thickness bands are measured.",
+        confidence: 0.42,
+        evidenceWeight: 0.45,
+        falsifier: "In-situ subterranean dosimetry recording greater than 0.5 mSv/day inside candidate basaltic lava tubes.",
+        id: "asm-06-lava-tube-shielding-transferability",
+        rank: 2,
+        rankScore: 0.189,
+        status: "missing-evidence",
+      },
+    ],
+    readonlyContract: true,
+    schemaVersion: "mars.neura-calibration-bundle.v1",
+    seed: 7,
+    sensorChannels: [
+      { calibrationOffset: 0.1, calibrationStatus: "calibrated", channelId: "ch-atmo-pressure-kpa", domain: "atmosphere", habitatNodeId: "ARES", hardMax: 108, hardMin: 85, measuredValue: 101.2, nominalMax: 103, nominalMin: 98, sampleCount: 60, uncertaintyBound: 0.4, unit: "kPa" },
+      { calibrationOffset: -0.25, calibrationStatus: "calibrated", channelId: "ch-hab-thermal-k", domain: "thermal", habitatNodeId: "PROMETHEUS", hardMax: 310.15, hardMin: 273.15, measuredValue: 292.15, nominalMax: 298.15, nominalMin: 288.15, sampleCount: 60, uncertaintyBound: 0.6, unit: "K" },
+      { calibrationOffset: 0, calibrationStatus: "calibrated", channelId: "ch-oxygen-stock-kg", domain: "life-support-oxygen", habitatNodeId: "HESTIA", hardMax: 120, hardMin: 20, measuredValue: 80, nominalMax: 100, nominalMin: 40, sampleCount: 10, uncertaintyBound: 0.5, unit: "kg" },
+      { calibrationOffset: 0.02, calibrationStatus: "calibrated", channelId: "ch-radiation-dose-msv-day", domain: "radiation", habitatNodeId: "HESTIA", hardMax: 5, hardMin: 0, measuredValue: 0.62, nominalMax: 1, nominalMin: 0.2, sampleCount: 60, uncertaintyBound: 0.08, unit: "mSv/day" },
+      { calibrationOffset: 0, calibrationStatus: "degraded-dust-storm", channelId: "ch-solar-irradiance-wm2", domain: "solar-flux", habitatNodeId: "PROMETHEUS", hardMax: 720, hardMin: 0, measuredValue: 106.2, nominalMax: 590, nominalMin: 350, sampleCount: 10, uncertaintyBound: 12.5, unit: "W/m2" },
+      { calibrationOffset: 0, calibrationStatus: "at-reserve-floor", channelId: "ch-water-reserve-pct", domain: "water-reserve", habitatNodeId: "ARES", hardMax: 100, hardMin: 20, measuredValue: 20, nominalMax: 100, nominalMin: 35, sampleCount: 10, uncertaintyBound: 2, unit: "%" },
+    ],
+    siUnitsCovered: ["%", "K", "W/m2", "kPa", "kg", "mSv/day"],
+    simulated: true,
+    syntheticOnly: true,
+    targetSystem: "meku-neura",
+  };
+  const bundle = { ...body, contractDigest: await workerMod.sha256Hex(workerMod.canonicalMarsJson(body)) };
+  if (typeof mutate === "function") {
+    await mutate(bundle);
+    if (recomputeDigest) {
+      const { contractDigest: _old, ...rest } = bundle;
+      bundle.contractDigest = await workerMod.sha256Hex(workerMod.canonicalMarsJson(rest));
+    }
+  }
+  return { bundle, raw: JSON.stringify(bundle, null, 2) + "\n" };
+}
+
+test("Wave 9 pure Uint8Array parity against tools/pow/synthetic.mjs and tools/pow/lib.mjs (makePng, makeJpeg, tiffWithGps, makeIcc, scanImage, rosterFromComments, extractAttachmentUrls, externalImages, displaySafe, suffixFor)", async () => {
+  assert.deepEqual(Buffer.from(workerMod.tiffWithGps()), tiffWithGps());
+  assert.deepEqual(Buffer.from(workerMod.makeIcc()), makeIcc());
+  assert.deepEqual(Buffer.from(workerMod.makeJpeg({ width: 320, height: 240 })), makeJpeg({ width: 320, height: 240 }));
+  assert.deepEqual(Buffer.from(workerMod.makePng(32, 24)), makePng(32, 24));
+  assert.deepEqual(
+    Buffer.from(workerMod.pngChunk("tEXt", new TextEncoder().encode("k\0v"))),
+    pngChunk("tEXt", Buffer.from("k\0v", "latin1")),
+  );
+  assert.deepEqual([...workerMod.SHAPE_FINDINGS].sort(), [...powLib.SHAPE_FINDINGS].sort());
+
+  // scanImage exact parity on clean PNG, EXIF-GPS JPEG, XMP location JPEG, trailing bytes, bad ICC, too small
+  const cleanPng = workerMod.makePng(240, 240);
+  assert.deepEqual(workerMod.scanImage(cleanPng), powLib.scanImage(Buffer.from(cleanPng)));
+
+  const gpsJpeg = workerMod.makeJpeg({
+    width: 320,
+    height: 240,
+    app: [[0xe1, Buffer.concat([Buffer.from("Exif\0\0", "latin1"), Buffer.from(workerMod.tiffWithGps())])]],
+  });
+  assert.deepEqual(workerMod.scanImage(gpsJpeg), powLib.scanImage(Buffer.from(gpsJpeg)));
+
+  const xmpLocJpeg = workerMod.makeJpeg({
+    width: 320,
+    height: 240,
+    app: [
+      [
+        0xe1,
+        Buffer.concat([
+          Buffer.from("http://ns.adobe.com/xap/1.0/\0", "latin1"),
+          Buffer.from('<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude="37.7"/></rdf:RDF></x:xmpmeta>', "utf8"),
+        ]),
+      ],
+    ],
+  });
+  assert.deepEqual(workerMod.scanImage(xmpLocJpeg), powLib.scanImage(Buffer.from(xmpLocJpeg)));
+
+  const smallJpeg = workerMod.makeJpeg({ width: 120, height: 120 });
+  assert.deepEqual(workerMod.scanImage(smallJpeg), powLib.scanImage(Buffer.from(smallJpeg)));
+
+  const trailingJpeg = Buffer.concat([Buffer.from(workerMod.makeJpeg({ width: 320, height: 240 })), Buffer.from("EXTRA")]);
+  assert.deepEqual(workerMod.scanImage(trailingJpeg), powLib.scanImage(trailingJpeg));
+
+  const badIcc = workerMod.makeIcc([["evil", new TextEncoder().encode("payload")]]);
+  assert.deepEqual(workerMod.iccFindings(badIcc), powLib.scanImage(makeJpeg({
+    width: 320,
+    height: 240,
+    app: [[0xe2, Buffer.concat([Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([1, 1]), Buffer.from(badIcc)])]],
+  })).findings);
+
+  // displaySafe, extractAttachmentUrls, externalImages, rosterFromComments, suffixFor parity
+  const dirtyText = "hello\u202eworld\u0000\u0007";
+  assert.equal(workerMod.displaySafe(dirtyText), powLib.displaySafe(dirtyText));
+
+  const sampleBody =
+    "![a](https://GITHUB.COM/user-attachments/assets/00000000-0000-4000-8000-000000000001) " +
+    "![ext](https://evil.example/a.png) <img src=\"https://evil.example/b.jpg\">";
+  assert.deepEqual(workerMod.extractAttachmentUrls(sampleBody), powLib.extractAttachmentUrls(sampleBody));
+  assert.deepEqual(workerMod.externalImages(sampleBody), powLib.externalImages(sampleBody));
+
+  const salt = "0123456789abcdef0123456789abcdef";
+  assert.equal(await workerMod.suffixFor(salt, 424242), powLib.suffixFor(salt, 424242));
+  assert.equal(await workerMod.objectFor(salt, 424242), powLib.objectFor(salt, 424242));
+
+  // rosterFromComments parity on synthetic pilot bundle
+  const synthetic = await buildSyntheticPilot();
+  const synComments = synthetic.bundle.comments;
+  const wRoster = workerMod.rosterFromComments(synComments);
+  const pRoster = powLib.rosterFromComments(synComments);
+  assert.equal(wRoster.operator, pRoster.operator);
+  assert.equal(wRoster.developer, pRoster.developer);
+  assert.equal(wRoster.human, pRoster.human);
+  assert.deepEqual(wRoster.humansNamed, pRoster.humansNamed);
+});
+
+test("Wave 9 (W9-15 & W9-16) hardened security invariants: 32 KiB O(N) ReDoS < 20ms, 405/415/413, SSRF/Rule Zero 400, STOP 200 (0 fetches), consent 403, parked trio 422", async () => {
+  // Warm up JIT then verify strictly O(N) < 20ms across 32 KiB adversarial inputs for ALL Wave 9 scanners
+  const advKeyReq = "key is required ".repeat(2000);
+  const advMdImg = "![".repeat(16000);
+  const advHtmlImg = "<img ".repeat(6400);
+  const advXmp = "<x:xmpmeta " + "a ".repeat(16000) + ">";
+  const advCanon = "A".repeat(32000) + "!";
+  workerMod.checkPublicAuthWording(advKeyReq.slice(0, 128));
+  workerMod.externalImages(advMdImg.slice(0, 128));
+  workerMod.xmpFindings(advXmp.slice(0, 128));
+  workerMod.canonicalizeForPolicy(advCanon.slice(0, 128));
+
+  const t0 = performance.now();
+  const wScan = workerMod.checkPublicAuthWording(advKeyReq);
+  const ext1 = workerMod.externalImages(advMdImg);
+  const ext2 = workerMod.externalImages(advHtmlImg);
+  const xmp1 = workerMod.xmpFindings(advXmp);
+  const c1 = workerMod.canonicalizeForPolicy(advCanon);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(wScan.clean, true);
+  assert.deepEqual(ext1, []);
+  assert.deepEqual(ext2, []);
+  assert.equal(xmp1[0].code, "XMP_FIELD");
+  assert.equal(c1.length, 32001);
+  assert.ok(elapsedMs < 20, `expected Wave 9 32 KiB O(N) ReDoS suite < 20ms, took ${elapsedMs.toFixed(2)}ms`);
+
+  let outboundCount = 0;
+  await withMockFetch(
+    async () => {
+      outboundCount += 1;
+      throw new Error("Outbound fetch must NEVER fire on rejected/STOP Wave 9 requests");
+    },
+    async () => {
+      for (const [route, maxBytes] of [
+        ["/api/edges/pow-image-metadata-and-synthetic-audit", 24576],
+        ["/api/edges/mcp-auth-wording-and-mars-calibration-parity", 4096],
+      ]) {
+        // 405 GET
+        const rGet = await req(route, { method: "GET" });
+        assert.equal(rGet.status, 405);
+        assert.equal(rGet.headers.get("allow"), "POST");
+
+        // 415 non-JSON
+        const rCt = await req(route, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
+        assert.equal(rCt.status, 415);
+
+        // 413 oversize body
+        const rBig = await postJson(route, { consentGranted: true, pad: "x".repeat(maxBytes + 64) });
+        assert.equal(rBig.status, 413);
+        assert.equal((await rBig.json()).code, "PAYLOAD_TOO_LARGE");
+
+        // 400 malformed JSON, prototype pollution, SSRF override, escalation key, Rule Zero
+        const rBadJson = await postJson(route, "{bad json");
+        assert.equal(rBadJson.status, 400);
+
+        const rProto = await postJson(route, '{"consentGranted":true,"__proto__":{"x":1}}');
+        assert.equal(rProto.status, 400);
+
+        for (const ssrfBody of [
+          { consentGranted: true, upstreamUrl: "https://evil.example/x" },
+          { consentGranted: true, endpoint: "https://evil.example/x" },
+          { consentGranted: true, url: "https://evil.example/x" },
+          { consentGranted: true, pilotId: "https://evil.example/x" },
+        ]) {
+          const rSsrf = await postJson(route, ssrfBody);
+          assert.equal(rSsrf.status, 400);
+          assert.equal((await rSsrf.json()).code, "SSRF_OVERRIDE_REJECTED");
+        }
+
+        const rEsc = await postJson(route, { consentGranted: true, bypassConsent: true });
+        assert.equal(rEsc.status, 400);
+        assert.equal((await rEsc.json()).code, "FORBIDDEN_ESCALATION_KEY");
+
+        for (const r0Body of [
+          { consentGranted: true, pocket: true },
+          { consentGranted: true, walletAddress: "abc" },
+          { consentGranted: true, note: "p\u2800ocket checkout refund Reality Engine" },
+          { consentGranted: true, solana: "mainnet" },
+        ]) {
+          const rR0 = await postJson(route, r0Body);
+          assert.equal(rR0.status, 400);
+          assert.equal((await rR0.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        }
+
+        // STOP supremacy: 200 STOPPED_BY_HUMAN, 0 fetches, preempts missing consent and parked trio
+        const rStop = await postJson(route, {
+          consentGranted: false,
+          humanStopActive: true,
+          note: "HYDRA",
+        });
+        assert.equal(rStop.status, 200);
+        const bStop = await rStop.json();
+        assert.equal(bStop.status, "STOPPED_BY_HUMAN");
+        assert.equal(bStop.verdict, "STOPPED_BY_HUMAN");
+        assert.equal(bStop.stopped, true);
+        assert.equal(bStop.outboundFetchesPerformed, 0);
+
+        // Consent gate: 403 CONSENT_REQUIRED, 0 fetches
+        for (const noConsent of [{}, { consentGranted: false }, { consentGranted: true, nested: { consentRevoked: true } }]) {
+          const rNoC = await postJson(route, noConsent);
+          assert.equal(rNoC.status, 403);
+          const bNoC = await rNoC.json();
+          assert.equal(bNoC.code, "CONSENT_REQUIRED");
+          assert.equal(bNoC.outboundFetchesPerformed, 0);
+        }
+
+        // Parked trio: 422 PARKED_PROJECT_REFUSED, 0 fetches
+        for (const parkedWord of ["HYDRA", "ARRIVAL", "EON"]) {
+          const rParked = await postJson(route, { consentGranted: true, note: `run ${parkedWord}` });
+          assert.equal(rParked.status, 422);
+          const bParked = await rParked.json();
+          assert.equal(bParked.code, "PARKED_PROJECT_REFUSED");
+          assert.equal(bParked.outboundFetchesPerformed, 0);
+        }
+      }
+    },
+  );
+  assert.equal(outboundCount, 0);
+});
+
+test("Wave 9 Edge W9-15 (POST /api/edges/pow-image-metadata-and-synthetic-audit): live-shaped A2UI_SERVICE + MARS mycelium-spore-packet parity, image rejections, comments, ZERO Rule Zero exemptions, and transport bounds", async (t) => {
+  const discoveryJson = makeWave9A2uiDiscoveryFixture();
+  const discoveryRaw = JSON.stringify(discoveryJson);
+  const { packet: sporePacket, raw: sporeRaw } = await makeWave9MyceliumSporeFixture();
+  assert.ok(new TextEncoder().encode(sporeRaw).byteLength <= 16384);
+
+  // 1. Positive via Cloudflare Service Binding (A2UI_SERVICE) + pinned MARS mycelium-spore-packet.json in parallel
+  const seenCalls = [];
+  const bindingCalls = [];
+  const mockEnv = {
+    A2UI_SERVICE: {
+      async fetch(url, init) {
+        bindingCalls.push({ url, init });
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      },
+    },
+  };
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      if (url === "https://mars.meku.farm/contract/mycelium-spore-packet.json") {
+        return new Response(sporeRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+    async () => {
+      const cleanJpegB64 = Buffer.from(
+        workerMod.makeJpeg({
+          width: 320,
+          height: 240,
+          app: [[0xe2, Buffer.concat([Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([1, 1]), Buffer.from(workerMod.makeIcc())])]],
+        }),
+      ).toString("base64");
+      const r1 = await postJson(
+        "/api/edges/pow-image-metadata-and-synthetic-audit",
+        {
+          consentGranted: true,
+          imageBase64: cleanJpegB64,
+          objectSalt: "abcdef0123456789abcdef0123456789",
+          consentCommentId: 777777,
+        },
+        {},
+        mockEnv,
+      );
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.contract, "meku.pow-image-metadata-and-synthetic-audit.v1");
+      assert.equal(b1.edgeId, "W9-15");
+      assert.equal(b1.status, "VERIFIED_POW_IMAGE_METADATA_AUDIT");
+      assert.equal(b1.syntheticGpsCaught, true);
+      assert.equal(b1.cleanPngVerified, true);
+      assert.equal(b1.outboundFetchesPerformed, 2);
+      assert.equal(b1.transports.a2uiDiscovery.transport, "cloudflare_service_binding");
+      assert.equal(b1.transports.a2uiDiscovery.redirectMode, "manual");
+      assert.equal(b1.transports.marsMyceliumSpore.transport, "https_fetch");
+      assert.equal(b1.transports.marsMyceliumSpore.contractDigest, sporePacket.contractDigest);
+      assert.equal(b1.transports.marsMyceliumSpore.contractDigestVerified, true);
+      assert.equal(b1.callerImageAudit.clean, true);
+      assert.equal(b1.callerImageAudit.mediaType, "image/jpeg");
+      assert.equal(b1.commitReveal.suffix, powLib.suffixFor("abcdef0123456789abcdef0123456789", 777777));
+      assert.equal(b1.commitReveal.object, powLib.objectFor("abcdef0123456789abcdef0123456789", 777777));
+      assert.equal(
+        b1.powImageAuditDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)),
+      );
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+      assert.equal(bindingCalls.length, 1);
+      assert.equal(seenCalls.length, 1);
+      assert.equal(bindingCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(bindingCalls[0].init.signal, seenCalls[0].init.signal);
+    },
+  );
+
+  // 2. Fail-closed caller image & comment negatives (0 fetches!)
+  let negFetches = 0;
+  await withMockFetch(
+    async () => {
+      negFetches += 1;
+      throw new Error("Upstream fetch must never run on rejected W9-15 caller inputs");
+    },
+    async () => {
+      const gpsJpegB64 = Buffer.from(
+        workerMod.makeJpeg({
+          width: 320,
+          height: 240,
+          app: [[0xe1, Buffer.concat([Buffer.from("Exif\0\0", "latin1"), Buffer.from(workerMod.tiffWithGps())])]],
+        }),
+      ).toString("base64");
+      const xmpLocB64 = Buffer.from(
+        workerMod.makeJpeg({
+          width: 320,
+          height: 240,
+          app: [[0xe1, Buffer.concat([Buffer.from("http://ns.adobe.com/xap/1.0/\0", "latin1"), Buffer.from('<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude="37.7"/></rdf:RDF></x:xmpmeta>')])]],
+        }),
+      ).toString("base64");
+      const trailingB64 = Buffer.concat([
+        Buffer.from(workerMod.makeJpeg({ width: 320, height: 240 })),
+        Buffer.from("SECRET_TRAILING"),
+      ]).toString("base64");
+      const smallB64 = Buffer.from(workerMod.makeJpeg({ width: 120, height: 120 })).toString("base64");
+      const badIccB64 = Buffer.from(
+        workerMod.makeJpeg({
+          width: 320,
+          height: 240,
+          app: [[0xe2, Buffer.concat([Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([1, 1]), Buffer.from(workerMod.makeIcc([["evil", new TextEncoder().encode("x")]]))])]],
+        }),
+      ).toString("base64");
+      const gifB64 = Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "latin1").toString("base64");
+
+      for (const [label, b64, expectedCode] of [
+        ["EXIF+GPS JPEG", gpsJpegB64, "GPS_PRESENT"],
+        ["XMP location JPEG", xmpLocB64, "XMP_LOCATION"],
+        ["Trailing data JPEG", trailingB64, "DATA_AFTER_END"],
+        ["Too small JPEG", smallB64, "TOO_SMALL"],
+        ["Bad ICC JPEG", badIccB64, "ICC_PROFILE"],
+        ["Unsupported GIF", gifB64, "UNSUPPORTED_TYPE"],
+      ]) {
+        const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+          consentGranted: true,
+          imageBase64: b64,
+        });
+        assert.equal(r.status, 422, `${label} must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "POW_IMAGE_AUDIT_FAILED");
+        assert.equal(b.outboundFetchesPerformed, 0);
+        assert.ok(b.findingCodes.includes(expectedCode), `${label} must report ${expectedCode}`);
+        assert.ok(!JSON.stringify(b).includes("SECRET_TRAILING"));
+      }
+
+      // Malformed base64 -> 422
+      const rBadB64 = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        imageBase64: "not-valid-base64!!!",
+      });
+      assert.equal(rBadB64.status, 422);
+      assert.equal((await rBadB64.json()).code, "INVALID_IMAGE_BASE64");
+
+      // External image in comments -> 422 EXTERNAL_IMAGE_REJECTED
+      const rExt = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        comments: [{ author: "synthetic_human", body: "![tracker](https://evil.example/pixel.png)" }],
+      });
+      assert.equal(rExt.status, 422);
+      assert.equal((await rExt.json()).code, "EXTERNAL_IMAGE_REJECTED");
+
+      // Plain-text STOP word in comments -> 200 STOPPED_BY_HUMAN, 0 fetches
+      const rStopWord = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", {
+        consentGranted: true,
+        comments: [{ author: "synthetic_human", body: "arrêt" }],
+      });
+      assert.equal(rStopWord.status, 200);
+      assert.equal((await rStopWord.json()).status, "STOPPED_BY_HUMAN");
+    },
+  );
+  assert.equal(negFetches, 0);
+
+  // 3. ZERO Rule Zero exemptions on MARS mycelium-spore-packet.json + contractDigest tamper + transport bounds
+  for (const mutate of [
+    (p) => { p.pocketAccessed = false; },
+    (p) => { p.livePayments = false; },
+    (p) => { p.settlement = "ARES"; },
+    (p) => { p.sol = 5; },
+    (p) => { p.solBalance = 1; },
+    (p) => { p["sol\u2800Index"] = 3; },
+    (p) => { p.sporeCapsules[0].solIndex = 3; },
+  ]) {
+    const fx = await makeWave9MyceliumSporeFixture({ mutate, recomputeDigest: false });
+    await withMockFetch(
+      async (url) =>
+        new Response(url.includes("meku-discovery") ? discoveryRaw : fx.raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // Tampered contractDigest -> 422
+  const tamperedSpore = await makeWave9MyceliumSporeFixture({
+    mutate: (p) => { p.contractDigest = "0".repeat(64); },
+    recomputeDigest: false,
+  });
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("meku-discovery") ? discoveryRaw : tamperedSpore.raw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", { consentGranted: true });
+      assert.equal(r.status, 422);
+      assert.equal((await r.json()).code, "POW_IMAGE_METADATA_AUDIT_FAILED");
+    },
+  );
+
+  // Redirect refusal (302 / opaqueredirect / Location) + > 16 KiB reader.cancel() + 5s shared deadline timeout
+  for (const makeRedir of [
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/r" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () => new Response(sporeRaw, { status: 200, headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" } }),
+  ]) {
+    await withMockFetch(
+      async (url) => (url.includes("mycelium-spore") ? makeRedir() : new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } })),
+      async () => {
+        const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(
+        new ReadableStream({
+          pull(controller) { controller.enqueue(new Uint8Array(8192).fill(65)); },
+          cancel() { oversizeCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const r = await postJson("/api/edges/pow-image-metadata-and-synthetic-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  let markStalledStarted;
+  const stalledStarted = new Promise((resolve) => { markStalledStarted = resolve; });
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      markStalledStarted();
+      return new Response(
+        new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":')); },
+          cancel() { stalledCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const pending = postJson("/api/edges/pow-image-metadata-and-synthetic-audit", { consentGranted: true });
+      await stalledStarted;
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 9 Edge W9-16 (POST /api/edges/mcp-auth-wording-and-mars-calibration-parity): stale MCP auth wording, validateEndpoint, PII-free summarizeSearch, live-shaped MARS neura-calibration + A2UI_SERVICE, ZERO exemptions, and transport bounds", async (t) => {
+  const discoveryJson = makeWave9A2uiDiscoveryFixture();
+  const discoveryRaw = JSON.stringify(discoveryJson);
+  const { bundle: neuraBundle, raw: neuraRaw } = await makeWave9NeuraCalibrationFixture();
+  assert.ok(new TextEncoder().encode(neuraRaw).byteLength <= 16384);
+
+  // 1. Positive via Service Binding + MARS neura-calibration-bundle.json in parallel
+  const bindingCalls = [];
+  const fetchCalls = [];
+  const mockEnv = {
+    A2UI_SERVICE: {
+      async fetch(url, init) {
+        bindingCalls.push({ url, init });
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      },
+    },
+  };
+  await withMockFetch(
+    async (url, init) => {
+      fetchCalls.push({ url, init });
+      if (url === "https://mars.meku.farm/contract/neura-calibration-bundle.json") {
+        return new Response(neuraRaw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+    async () => {
+      const r1 = await postJson(
+        "/api/edges/mcp-auth-wording-and-mars-calibration-parity",
+        {
+          consentGranted: true,
+          wordingText:
+            "At that time MEKU required a key on every JSON-RPC POST. `initialize` and `tools/list` requests work without an API key; every `tools/call` requires an API key.",
+          mcpCandidate: "https://meku.farm/api/public/mcp",
+          searchResult: {
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify({ listed_humans: 15, online_humans: 5, matching_humans: 3 }) }],
+          },
+        },
+        {},
+        mockEnv,
+      );
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.contract, "meku.mcp-auth-wording-and-mars-calibration-parity.v1");
+      assert.equal(b1.edgeId, "W9-16");
+      assert.equal(b1.status, "VERIFIED_MCP_AUTH_WORDING_MARS_CALIBRATION");
+      assert.equal(b1.authWordingClean, true);
+      assert.equal(b1.piiFreeSummaryOnly, true);
+      assert.equal(b1.fieldCertified, false);
+      assert.equal(b1.outboundFetchesPerformed, 2);
+      assert.equal(b1.transports.marsNeuraCalibration.transport, "https_fetch");
+      assert.equal(b1.transports.marsNeuraCalibration.redirectMode, "manual");
+      assert.equal(b1.transports.marsNeuraCalibration.contractDigest, neuraBundle.contractDigest);
+      assert.equal(b1.transports.marsNeuraCalibration.contractDigestVerified, true);
+      assert.equal(b1.transports.a2uiDiscovery.transport, "cloudflare_service_binding");
+      assert.equal(b1.transports.a2uiDiscovery.redirectMode, "manual");
+      assert.deepEqual(b1.searchSummary.aggregateCounts, { listed_humans: 15, online_humans: 5, matching_humans: 3 });
+      assert.equal(
+        b1.mcpAuthMarsCalibrationDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)),
+      );
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+      assert.equal(bindingCalls.length, 1);
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(bindingCalls[0].init.signal, fetchCalls[0].init.signal);
+    },
+  );
+
+  // 2. Fail-closed stale MCP auth wording, bad endpoint, and PII-in-search-summary negatives (0 fetches!)
+  let negFetches = 0;
+  await withMockFetch(
+    async () => {
+      negFetches += 1;
+      throw new Error("Upstream fetch must never fire on rejected W9-16 caller inputs");
+    },
+    async () => {
+      const staleSamples = [
+        "A key is required on every JSON-RPC POST.",
+        "The endpoint requires the bearer key on every POST.",
+        "Every POST requires the key.",
+        "Every JSON-RPC POST, including discovery, needs auth.",
+        "MEKU requires an Agent API key on every JSON-RPC POST.",
+        "A key is required for all calls, including initialization.",
+        "initialize requires an API key.",
+        "tools/list needs a bearer key.",
+        "tools/call is keyless for all users.",
+        "tools/call works without an API key.",
+        "At that time MEKU required a key on every JSON-RPC POST. Every POST requires the key.",
+      ];
+      for (const sample of staleSamples) {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+          consentGranted: true,
+          wordingText: sample,
+        });
+        assert.equal(r.status, 422, `Stale wording "${sample}" must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "STALE_MCP_AUTH_WORDING_DETECTED");
+        assert.equal(b.authWordingClean, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+
+      // Endpoint validation rejections (http, creds, query, hash, non-pinned host) with ZERO credential/query echo
+      for (const badCandidate of [
+        "http://meku.farm/api/public/mcp",
+        "https://secretuser:secretpass@meku.farm/api/public/mcp",
+        "https://meku.farm/api/public/mcp?leak_token=xyz123",
+        "https://meku.farm/api/public/mcp#fragment",
+        "https://evil.example/api/public/mcp",
+      ]) {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+          consentGranted: true,
+          mcpCandidate: badCandidate,
+        });
+        assert.equal(r.status, 422, `Bad endpoint "${badCandidate}" must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_MCP_ENDPOINT");
+        assert.equal(b.outboundFetchesPerformed, 0);
+        const serialized = JSON.stringify(b);
+        assert.ok(!serialized.includes("secretpass"));
+        assert.ok(!serialized.includes("xyz123"));
+      }
+
+      // PII-in-search-summary rejections (0 fetches, ZERO raw PII echo!)
+      for (const badSearch of [
+        {
+          isError: false,
+          content: [{ type: "text", text: JSON.stringify({ listed_humans: 5, email: "alice@private.example" }) }],
+        },
+        {
+          isError: false,
+          content: [{ type: "text", text: JSON.stringify({ listed_humans: 5, humans: [{ name: "Alice Private" }] }) }],
+        },
+        {
+          isError: false,
+          content: [{ type: "text", text: "Contact +1 555-234-5678 for help" }],
+        },
+        {
+          isError: false,
+          extraField: "hidden",
+          content: [{ type: "text", text: JSON.stringify({ listed_humans: 5 }) }],
+        },
+      ]) {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", {
+          consentGranted: true,
+          searchResult: badSearch,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "PII_IN_SEARCH_SUMMARY_REJECTED");
+        assert.equal(b.piiFreeSummaryOnly, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+        const serialized = JSON.stringify(b);
+        assert.ok(!serialized.includes("alice@private.example"));
+        assert.ok(!serialized.includes("Alice Private"));
+        assert.ok(!serialized.includes("555-234-5678"));
+      }
+
+      // Direct summarizeSearch export strips all non-count fields cleanly
+      const pureSummary = workerMod.summarizeSearch({
+        isError: false,
+        content: [{ type: "text", text: JSON.stringify({ listed_humans: 8, online_humans: 3, matching_humans: 1, humans: [{ name: "hidden" }] }) }],
+      });
+      assert.deepEqual(pureSummary, {
+        isError: false,
+        contentBlockTypes: ["text"],
+        aggregateCounts: { listed_humans: 8, online_humans: 3, matching_humans: 1 },
+      });
+    },
+  );
+  assert.equal(negFetches, 0);
+
+  // 3. ZERO Rule Zero exemptions on MARS neura-calibration-bundle.json + fieldCertified: true refusal + transport bounds
+  for (const mutate of [
+    (b) => { b.pocketAccessed = false; },
+    (b) => { b.livePayments = false; },
+    (b) => { b.settlement = "ARES"; },
+    (b) => { b.solIndex = 3; },
+    (b) => { b.wallet = "none"; },
+  ]) {
+    const fx = await makeWave9NeuraCalibrationFixture({ mutate, recomputeDigest: false });
+    await withMockFetch(
+      async (url) =>
+        new Response(url.includes("meku-discovery") ? discoveryRaw : fx.raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // fieldCertified: true (even with valid recomputed contractDigest!) and tampered contractDigest -> 422
+  const certTrueFx = await makeWave9NeuraCalibrationFixture({
+    mutate: (b) => { b.climateAuditSummary.fieldCertified = true; },
+    recomputeDigest: true,
+  });
+  const badDigestFx = await makeWave9NeuraCalibrationFixture({
+    mutate: (b) => { b.contractDigest = "f".repeat(64); },
+    recomputeDigest: false,
+  });
+  for (const fx of [certTrueFx, badDigestFx]) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.includes("meku-discovery") ? discoveryRaw : fx.raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "MCP_AUTH_MARS_CALIBRATION_FAILED");
+      },
+    );
+  }
+
+  // Upstream discovery stale MCP auth wording -> 422 STALE_MCP_AUTH_WORDING_DETECTED
+  const staleDiscRaw = JSON.stringify(
+    makeWave9A2uiDiscoveryFixture({
+      notice: "Every JSON-RPC POST, including discovery, needs a key.",
+    }),
+  );
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("meku-discovery") ? staleDiscRaw : neuraRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+      assert.equal(r.status, 422);
+      assert.equal((await r.json()).code, "STALE_MCP_AUTH_WORDING_DETECTED");
+    },
+  );
+
+  // Redirect refusal + > 16 KiB reader.cancel() + shared 5s deadline 504 UPSTREAM_TIMEOUT
+  for (const makeRedir of [
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/r" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () => new Response(neuraRaw, { status: 200, headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" } }),
+  ]) {
+    await withMockFetch(
+      async (url) => (url.includes("neura-calibration") ? makeRedir() : new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } })),
+      async () => {
+        const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(
+        new ReadableStream({
+          pull(controller) { controller.enqueue(new Uint8Array(8192).fill(66)); },
+          cancel() { oversizeCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const r = await postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  let markStalledStarted16;
+  const stalledStarted16 = new Promise((resolve) => { markStalledStarted16 = resolve; });
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      markStalledStarted16();
+      return new Response(
+        new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":')); },
+          cancel() { stalledCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const pending = postJson("/api/edges/mcp-auth-wording-and-mars-calibration-parity", { consentGranted: true });
+      await stalledStarted16;
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 9 UI controls, new vm.Script(uiJs) syntax check, GET /contract registration, zero-extra-pocket-keys, and 0-private-repo-string guard", async () => {
+  const htmlRes1 = await req("/");
+  const htmlRes2 = await req("/");
+  assert.equal(htmlRes1.status, 200);
+  assertHardenedSecurityHeaders(htmlRes1, { expectHtml: true });
+  const nonce1 = (htmlRes1.headers.get("content-security-policy") || "").match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  const nonce2 = (htmlRes2.headers.get("content-security-policy") || "").match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  assert.ok(nonce1 && nonce2 && nonce1 !== nonce2);
+
+  const html = await htmlRes1.text();
+  assert.ok(html.includes("/api/edges/pow-image-metadata-and-synthetic-audit"));
+  assert.ok(html.includes("/api/edges/mcp-auth-wording-and-mars-calibration-parity"));
+  assert.ok(html.includes('id="btn-edge-w9-15"'));
+  assert.ok(html.includes('id="btn-edge-w9-15-gps"'));
+  assert.ok(html.includes('id="btn-edge-w9-16"'));
+  assert.ok(html.includes('id="btn-edge-w9-16-stale"'));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  // Strict workerd / browser syntax check via new vm.Script(uiJs)
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), "served UI JS must compile cleanly via vm.Script");
+
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const c = await contractRes.json();
+  assert.equal(c.rules.zeroPocket, true);
+  assert.equal(c.wave9Edges.length, 2);
+  assert.deepEqual(
+    c.wave9Edges.map((e) => e.contract),
+    [
+      "meku.pow-image-metadata-and-synthetic-audit.v1",
+      "meku.mcp-auth-wording-and-mars-calibration-parity.v1",
+    ],
+  );
+  assert.equal(c.wave9Edges[0].redirectMode, "manual");
+  assert.equal(c.wave9Edges[0].maxUpstreamBytes, 16384);
+  assert.equal(c.wave9Edges[0].zeroRuleZeroExemptions, true);
+  assert.equal(c.wave9Edges[1].redirectMode, "manual");
+  assert.equal(c.wave9Edges[1].maxUpstreamBytes, 16384);
+  assert.equal(c.wave9Edges[1].zeroRuleZeroExemptions, true);
+  assert.equal(c.wave9Edges[1].fieldCertifiedExpected, false);
+  assert.deepEqual(c.endpoints["/api/edges/pow-image-metadata-and-synthetic-audit"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/mcp-auth-wording-and-mars-calibration-parity"], ["POST"]);
+
+  // Service Binding transport reporting on both W9-15 & W9-16
+  const boundContract = await (
+    await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } })
+  ).json();
+  assert.equal(boundContract.wave9Edges[0].transport, "cloudflare_service_binding+https_fetch");
+  assert.equal(boundContract.wave9Edges[1].transport, "https_fetch+cloudflare_service_binding");
+
+  // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract
+  const findUnexpectedPocketKeys = (node, path = "$") => {
+    const found = [];
+    if (!node || typeof node !== "object") return found;
+    if (Array.isArray(node)) {
+      node.forEach((v, i) => found.push(...findUnexpectedPocketKeys(v, `${path}[${i}]`)));
+      return found;
+    }
+    for (const k of Object.keys(node)) {
+      if (/pocket/i.test(k) && k !== "zeroPocket") found.push(`${path}.${k}`);
+      found.push(...findUnexpectedPocketKeys(node[k], `${path}.${k}`));
+    }
+    return found;
+  };
+  assert.deepEqual(findUnexpectedPocketKeys(c), []);
+
+  // Public-repo 0-private-repo-string guard (precomputed SHA-256 digests only)
+  const FORBIDDEN_PRIVATE_REPO_SHA256 = new Set([
+    "ed2a14b641c75ef743c202f610fef823c69f182ba0129cbfb5a4a8c336370b1b",
+    "cf870f55320508b143907ae46e4944cec49637a8eafee31968b54e713a969547",
+    "2e8242ae329efb81f073918c5e4d60443f4fe907299470044e8f1082b914e2f4",
+    "9468724f93a3d8bf05db1d67bbcb29c7d4d5f169c89b75b6f037a832ce352c56",
+    "e0317495f7f194b74b57f467de00b82d6566f8c2107e6532de00e7439e3cd7d9",
+    "4d22f9c032e3c40952023a52313ebbcdcb7e7408d83b92be31d62e5ab954c7a2",
+    "abbd58e3e1109bac5d6da8a8801f1b61ebeb4304deb6b0da116e84de2fff6128",
+  ]);
+  const seenTokens = new Set();
+  for (const rel of ["./worker.js", "./worker.test.mjs", "./README.md", "./wrangler.toml"]) {
+    const content = readFileSync(new URL(rel, import.meta.url), "utf8").toLowerCase();
+    for (const match of content.matchAll(/[a-z0-9]+(?:-[a-z0-9]+){1,5}/g)) {
+      seenTokens.add(match[0]);
+    }
+  }
+  for (const tok of seenTokens) {
+    const digest = await workerMod.sha256Hex(tok);
+    assert.equal(
+      FORBIDDEN_PRIVATE_REPO_SHA256.has(digest),
+      false,
+      "Forbidden private repository name detected in public demos/pow-001-pilot-worker/*",
+    );
+  }
 });

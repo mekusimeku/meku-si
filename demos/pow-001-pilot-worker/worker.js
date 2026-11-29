@@ -310,7 +310,7 @@ function normalizeKeyTokens(key) {
   const directTokens = directLower.split(/[^a-z0-9]+/).filter(Boolean);
   const snake = canon
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .replace(/(?<=[A-Z])([A-Z])(?=[a-z])/g, "_$1")
     .toLowerCase();
   const camelTokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
   const collapsed = directLower.replace(/[^a-z0-9]+/g, "");

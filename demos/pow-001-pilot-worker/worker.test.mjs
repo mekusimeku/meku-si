@@ -3400,3 +3400,15 @@ test("V-W4-MEKUSI LOW-4 & LOW-5: strict Content-Length /^\\d{1,10}$/, reject JSO
     t.mock.timers.reset();
   }
 });
+
+test("V-W4-MEKUSI ReDoS regression: 23,500-char uppercase key on POST /api/edges/audit-evidence-image runs strictly O(N) (< 50 ms)", async () => {
+  const longKey = "A".repeat(23500);
+  const payload = JSON.stringify({ [longKey]: 1 });
+  assert.ok(new TextEncoder().encode(payload).byteLength <= workerMod.MAX_IMAGE_AUDIT_BODY_BYTES);
+  const start = performance.now();
+  const res = await postJson("/api/edges/audit-evidence-image", payload);
+  const elapsedMs = performance.now() - start;
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).code, "CONSENT_REQUIRED");
+  assert.ok(elapsedMs < 50, `expected linear-time <50ms for 23,500-char key, took ${elapsedMs.toFixed(2)}ms`);
+});

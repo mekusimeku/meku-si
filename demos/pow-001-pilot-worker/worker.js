@@ -1158,7 +1158,83 @@ async function handleSimulateCycle(request) {
 }
 
 // ---------------------------------------------------------------------------
-// Bundle comment extraction helper (for tools/pow/synthetic.mjs bundle parity)
+// Bundle comment extraction helper (matching tools/pow/lib.mjs readRecordComment & STOP_WORDS)
+
+const STOP_WORDS = [
+  "stop", "halt", "stopp", "stoppen", "aufhören", "arrête", "arrêtez", "arrêter", "arrêt", "fermati", "fermatevi",
+  "parar", "detener", "basta", "berhenti", "batal", "dur", "durdur", "tigil", "dừng", "стоп", "хватит",
+  "停止", "停", "やめて", "止めて", "やめる", "ストップ", "중지", "멈춰", "그만", "توقف", "रुको", "หยุด",
+];
+const NOT_WORD_RE = /[^\p{L}\p{M}\p{N}]+/gu;
+const normalizeStopWord = (text) =>
+  String(text)
+    .normalize("NFKD")
+    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .normalize("NFKC")
+    .toLowerCase();
+const STOP_WORD_SET = new Set(STOP_WORDS.map((w) => normalizeStopWord(w).replace(NOT_WORD_RE, "")));
+const STOP_SIGN_RE = /^[\s!.]*(?:\u{1F6D1}|\u26D4)[\s!.\uFE0F\u{1F6D1}\u26D4]*$/u;
+
+const jsonTrim = (text) => String(text).replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+const HEADER_LINE_RE =
+  /^MEKU proof-of-work record: (?:seq [0-9]{1,4} )?[a-z_]{1,40} \(POW-[A-Z0-9-]{1,40}\)(?: - write ([0-9A-HJKMNP-TV-Z]{10}) and put an? ([A-Z]{2,5}) next to it)?$/;
+const ATTACHMENT_ONLY_RE =
+  /^https:\/\/(?:github\.com\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|user-images\.githubusercontent\.com\/\d{1,12}\/[A-Za-z0-9._-]{1,200})$/i;
+const IMAGE_AT_START_RE = /^(?:!\[[^\]\n]{0,200}\]\([^)\s]{1,300}\)|<img\b[^<>\n]{0,1000}>)/i;
+const IMAGE_AT_END_RE = /(?:!\[[^\]\n]{0,200}\]\([^)\s]{1,300}\)|<img\b[^<>\n]{0,1000}>)$/i;
+
+export function isStopWord(text) {
+  const t = String(text)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/^(?:[ \t]*>)+/, ""))
+    .filter((line) => !/^[ \t]*(?:```|~~~)/.test(line))
+    .join("\n")
+    .replace(/:(?:stop_sign|octagonal_sign):/g, "\u{1F6D1}")
+    .replace(/:no_entry:/g, "\u26D4");
+  if (STOP_SIGN_RE.test(t)) return true;
+  const plain = normalizeStopWord(t);
+  if (STOP_WORD_SET.has(plain.replace(NOT_WORD_RE, ""))) return true;
+  const words = plain.split(NOT_WORD_RE).filter(Boolean);
+  return words.length > 0 && words.every((w) => STOP_WORD_SET.has(w));
+}
+
+function wordsBesideRecord(body) {
+  let text = String(body ?? "").replace(/\r\n?/g, "\n");
+  text = text.replace(/```json[^\n]*\n[\s\S]*?(?:```|$)/g, "\n");
+  text = text.replace(/<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)/gi, "\n");
+  text = text.replace(/^MEKU proof-of-work record:[^\n]*$/gm, "\n");
+  const open = text.indexOf("{");
+  const close = text.lastIndexOf("}");
+  if (open !== -1 && close > open && text.slice(open, close + 1).includes(PROTOCOL)) {
+    text = `${text.slice(0, open)}\n${text.slice(close + 1)}`;
+  }
+  return jsonTrim(text);
+}
+
+function parseAttachmentMarkup(markup) {
+  let url = null;
+  const md = markup.match(/^!\[([^\]\n<>`]{0,200})\]\(([^)\s]{1,300})\)$/);
+  if (md) {
+    url = md[2];
+  } else {
+    const tag = markup.match(/^<img((?:[ ]+[a-z]{1,10}="[^"<>`\n]{0,300}")+)[ ]*\/?>$/i);
+    if (!tag) return null;
+    const attrs = new Map();
+    for (const [, name, value] of tag[1].matchAll(/[ ]+([a-z]{1,10})="([^"]*)"/gi)) {
+      const key = name.toLowerCase();
+      if (attrs.has(key) || !["width", "height", "alt", "src"].includes(key)) return null;
+      if ((key === "width" || key === "height") && !/^[0-9]{1,5}$/.test(value)) return null;
+      attrs.set(key, value);
+    }
+    url = attrs.get("src") ?? null;
+  }
+  return url && ATTACHMENT_ONLY_RE.test(url) ? url : null;
+}
+
+function sameLogin(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+}
 
 function extractRecordsFromBundle(bundle) {
   if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
@@ -1171,19 +1247,95 @@ function extractRecordsFromBundle(bundle) {
     .slice()
     .sort((a, b) => Date.parse(a?.created_at ?? "") - Date.parse(b?.created_at ?? "") || String(a?.id ?? "").localeCompare(String(b?.id ?? "")));
   const records = [];
+  const plainTextStops = [];
+
   for (const comment of ordered) {
-    const body = String(comment?.body ?? "").replace(/\r\n?/g, "\n");
-    const match = body.match(/```json[ \t]*\n([\s\S]*?)\n```[ \t]*(?:\n|$)/);
-    let jsonText = null;
-    if (match) {
-      jsonText = match[1];
-    } else {
-      const trimmed = body.trim();
-      if (trimmed.startsWith("{") && trimmed.endsWith("}") && trimmed.includes(PROTOCOL)) {
-        jsonText = trimmed;
+    const raw = String(comment?.body ?? "");
+    const hasAttempt = raw.includes(PROTOCOL) || /```json/i.test(raw);
+    if (!hasAttempt) {
+      if (isStopWord(raw)) {
+        plainTextStops.push({
+          commentId: comment?.id ?? null,
+          author: typeof comment?.author === "string" ? comment.author : null,
+          createdAt: typeof comment?.created_at === "string" ? comment.created_at : null,
+        });
       }
+      continue;
     }
-    if (!jsonText) continue;
+
+    // Check if human wrote STOP beside a record before rejecting malformed comment text.
+    const beside = wordsBesideRecord(raw);
+    if (beside && isStopWord(beside)) {
+      plainTextStops.push({
+        commentId: comment?.id ?? null,
+        author: typeof comment?.author === "string" ? comment.author : null,
+        createdAt: typeof comment?.created_at === "string" ? comment.created_at : null,
+      });
+    }
+
+    // Strict readRecordComment grammar (matching tools/pow/lib.mjs L02):
+    // optional single GitHub image attachment (evidence_submitted only), optional tool header line,
+    // then EXACTLY one ```json block or one bare JSON object with no extra prose.
+    let text = jsonTrim(raw.replace(/\r\n?/g, "\n"));
+    let image = null;
+    for (const [pattern, cut] of [
+      [IMAGE_AT_START_RE, (m) => text.slice(m[0].length)],
+      [IMAGE_AT_END_RE, (m) => text.slice(0, text.length - m[0].length)],
+    ]) {
+      const m = image === null ? text.match(pattern) : null;
+      if (!m) continue;
+      image = parseAttachmentMarkup(m[0]);
+      if (!image) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} has an invalid image attachment`,
+        };
+      }
+      text = jsonTrim(cut(m));
+    }
+    const lines = text.split("\n");
+    if (HEADER_LINE_RE.test(lines[0])) {
+      text = jsonTrim(lines.slice(1).join("\n"));
+    }
+
+    let jsonText = null;
+    if (text.startsWith("```")) {
+      const block = text.split("\n");
+      if (
+        block.length < 3 ||
+        !/^```json[ \t]*$/.test(block[0]) ||
+        !/^```[ \t]*$/.test(block.at(-1)) ||
+        block.slice(1, -1).some((line) => /^[ \t]*```/.test(line))
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} must contain exactly one \`\`\`json block and no extra prose`,
+        };
+      }
+      jsonText = block.slice(1, -1).join("\n");
+    } else if (text.startsWith("{") && text.endsWith("}")) {
+      if (text.includes("<")) {
+        return {
+          ok: false,
+          status: 422,
+          code: "INVALID_BUNDLE_COMMENT",
+          error: `Bundle comment ${comment?.id ?? "unknown"} contains a bare JSON record with "<"`,
+        };
+      }
+      jsonText = text;
+    } else {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} contains extra non-whitespace text outside the single JSON record block`,
+      };
+    }
+
     if (hasFractionalOrExponentNumber(jsonText)) {
       return {
         ok: false,
@@ -1207,11 +1359,50 @@ function extractRecordsFromBundle(bundle) {
     if (boundaryErr) {
       return { ok: false, ...boundaryErr };
     }
-    if (rec && typeof rec === "object" && rec.pow === PROTOCOL && rec.type !== "independent_verification") {
+    if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec.pow !== PROTOCOL) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} JSON lacks "pow": "${PROTOCOL}"`,
+      };
+    }
+    if (image && rec.type !== "evidence_submitted") {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BUNDLE_COMMENT",
+        error: `Bundle comment ${comment?.id ?? "unknown"} attaches an image to ${rec.type} (only evidence_submitted may carry an image)`,
+      };
+    }
+    if (rec.type !== "independent_verification") {
+      if (records.length >= MAX_RECORDS) {
+        return {
+          ok: false,
+          status: 422,
+          code: "TOO_MANY_RECORDS",
+          error: `Bundle contains more than ${MAX_RECORDS} meku.pow/1 records`,
+        };
+      }
       records.push(rec);
     }
   }
-  return { ok: true, records };
+
+  // Filter plain-text STOP comments to roster human (or any participant/unassigned human when no offer exists yet).
+  const offer = records.find((r) => r.type === "task_offered");
+  const opening = records.find((r) => r.type === "pilot_opened");
+  const humanLogin = typeof offer?.human === "string" ? offer.human : null;
+  const operatorLogin = typeof opening?.roster?.operator === "string" ? opening.roster.operator : null;
+  const developerLogin = typeof opening?.roster?.developer === "string" ? opening.roster.developer : null;
+  const relevantPlainTextStops = plainTextStops.filter((s) => {
+    if (!s.author) return true;
+    if (humanLogin) return sameLogin(s.author, humanLogin);
+    if (operatorLogin && sameLogin(s.author, operatorLogin)) return true;
+    if (developerLogin && sameLogin(s.author, developerLogin)) return true;
+    return !opening;
+  });
+
+  return { ok: true, records, plainTextStops: relevantPlainTextStops };
 }
 
 // ---------------------------------------------------------------------------
@@ -1249,6 +1440,7 @@ async function handleVerify(request) {
   }
 
   let records = null;
+  let plainTextStops = [];
   if (input.records !== undefined) {
     if (!Array.isArray(input.records) || input.records.length === 0) {
       return errorResponse(400, "INVALID_PAYLOAD", "records must be a non-empty array");
@@ -1266,13 +1458,14 @@ async function handleVerify(request) {
       return errorResponse(422, "EMPTY_LEDGER", "No meku.pow/1 records found in bundle");
     }
     records = extracted.records;
+    plainTextStops = extracted.plainTextStops;
   } else {
     return errorResponse(400, "INVALID_PAYLOAD", "Request must include a non-empty records array");
   }
 
   const allowSynthetic = input.allowSynthetic === true;
   const expectedDigest = input.expectedDigest ?? null;
-  const containsStop = records.some((r) => r && typeof r === "object" && r.type === "stop");
+  const containsStop = records.some((r) => r && typeof r === "object" && r.type === "stop") || plainTextStops.length > 0;
 
   // Bounded per-isolate idempotency replay check (STOP always preempts replay).
   let idempScopeKey = null;
@@ -1438,60 +1631,122 @@ async function handleVerify(request) {
     }
   }
   const reqSubmitted = records.find((r) => r?.type === "request_submitted");
-  if (reqSubmitted?.arguments) {
-    if (reqSubmitted.arguments.budget_text !== undefined && reqSubmitted.arguments.budget_text !== BUDGET_TEXT) {
-      addFail("C02", "NON_ZERO_PAYMENT_REJECTED", `request_submitted.arguments.budget_text must be "${BUDGET_TEXT}"`);
-    }
-    if (reqSubmitted.arguments.travel_required !== undefined && reqSubmitted.arguments.travel_required !== false) {
-      addFail("C02", "INVALID_REQUEST_BOUNDARY", "travel_required must be false");
-    }
-    if (reqSubmitted.arguments.equipment_required !== undefined && reqSubmitted.arguments.equipment_required !== false) {
-      addFail("C02", "INVALID_REQUEST_BOUNDARY", "equipment_required must be false");
+  if (reqSubmitted) {
+    const args = reqSubmitted.arguments;
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      addFail("C02", "MISSING_REQUIRED_FIELD", "request_submitted is missing required arguments object");
+    } else {
+      if (args.budget_text !== BUDGET_TEXT) {
+        addFail("C02", "NON_ZERO_PAYMENT_REJECTED", `request_submitted.arguments.budget_text must be "${BUDGET_TEXT}"`);
+      }
+      if (args.travel_required !== false) {
+        addFail("C02", "INVALID_REQUEST_BOUNDARY", "request_submitted.arguments.travel_required must be false");
+      }
+      if (args.equipment_required !== false) {
+        addFail("C02", "INVALID_REQUEST_BOUNDARY", "request_submitted.arguments.equipment_required must be false");
+      }
     }
   }
   if (!failures.some((f) => f.id === "C02")) {
     addPass("C02", 'All payment fields are "none" and nonfinancial boundary is intact');
   }
 
-  // 5. Q03 / Q05 / Q07: request argument & stored-request hash parity (when fields present)
-  if (reqSubmitted && reqSubmitted.arguments && reqSubmitted.arguments_sha256) {
-    try {
-      const calcArgsSha = await sha256Hex(canonicalize(reqSubmitted.arguments));
-      if (calcArgsSha !== reqSubmitted.arguments_sha256) {
-        addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments_sha256 does not match JCS(arguments)");
-      } else {
-        addPass("Q03", "arguments_sha256 verified");
-      }
-    } catch {
-      addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments cannot be canonicalized");
-    }
-  }
-  const reqObserved = records.find((r) => r?.type === "request_status_observed");
-  if (reqSubmitted && reqObserved) {
-    if (
-      reqSubmitted.request_id_sha256 &&
-      reqObserved.request_id_sha256 &&
-      reqSubmitted.request_id_sha256 !== reqObserved.request_id_sha256
-    ) {
-      addFail("Q05", "COMMITMENT_MISMATCH", "request_id_sha256 differs between request_submitted and request_status_observed");
+  // 5. Q01 / Q03 / Q05 / Q07: fail closed on missing or mismatched commitments & hashes
+  const devReady = records.find((r) => r?.type === "developer_ready");
+  if (devReady) {
+    if (!Array.isArray(devReady.tools_listed) || !devReady.tools_listed.includes("meku_request_human")) {
+      addFail("Q01", "MISSING_REQUIRED_FIELD", "developer_ready.tools_listed must include meku_request_human");
     } else {
-      addPass("Q05", "request_id_sha256 commitment matches across submission and status observation");
-    }
-  }
-  if (reqObserved && reqObserved.stored_request && reqObserved.stored_request_sha256) {
-    try {
-      const calcStoredSha = await sha256Hex(canonicalize(reqObserved.stored_request));
-      if (calcStoredSha !== reqObserved.stored_request_sha256) {
-        addFail("Q07", "COMMITMENT_MISMATCH", "stored_request_sha256 does not match JCS(stored_request)");
-      } else {
-        addPass("Q07", "stored_request_sha256 verified");
-      }
-    } catch {
-      addFail("Q07", "COMMITMENT_MISMATCH", "stored_request cannot be canonicalized");
+      addPass("Q01", "developer_ready lists meku_request_human");
     }
   }
 
-  // 6. H02 / H03: human_consent before object_revealed, and objectCommitment / objectFor / suffixFor
+  if (reqSubmitted) {
+    if (!reqSubmitted.arguments || typeof reqSubmitted.arguments !== "object" || Array.isArray(reqSubmitted.arguments)) {
+      addFail("Q03", "MISSING_REQUIRED_FIELD", "request_submitted is missing required arguments");
+    } else if (!isSha256(reqSubmitted.arguments_sha256)) {
+      addFail("Q03", "MISSING_REQUIRED_FIELD", "request_submitted is missing valid arguments_sha256");
+    } else {
+      try {
+        const calcArgsSha = await sha256Hex(canonicalize(reqSubmitted.arguments));
+        if (calcArgsSha !== reqSubmitted.arguments_sha256) {
+          addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments_sha256 does not match JCS(arguments)");
+        } else {
+          addPass("Q03", "arguments_sha256 verified");
+        }
+      } catch {
+        addFail("Q03", "COMMITMENT_MISMATCH", "request_submitted.arguments cannot be canonicalized");
+      }
+    }
+  }
+
+  const reqReviewed = records.find((r) => r?.type === "request_reviewed");
+  const reqObserved = records.find((r) => r?.type === "request_status_observed");
+  const taskOffered = records.find((r) => r?.type === "task_offered");
+  const resReturned = records.find((r) => r?.type === "result_returned");
+
+  if (reqSubmitted || reqReviewed || reqObserved || taskOffered || resReturned) {
+    let q05Failed = false;
+    const failQ05 = (code, detail) => {
+      q05Failed = true;
+      addFail("Q05", code, detail);
+    };
+    if (reqSubmitted) {
+      if (!isValidCode(reqSubmitted.code)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_submitted is missing valid 8-character Crockford code");
+      }
+      if (!isSha256(reqSubmitted.request_id_sha256)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_submitted is missing valid request_id_sha256");
+      }
+    }
+    if (reqObserved) {
+      if (!isSha256(reqObserved.request_id_sha256)) {
+        failQ05("MISSING_REQUIRED_FIELD", "request_status_observed is missing valid request_id_sha256");
+      } else if (reqSubmitted && isSha256(reqSubmitted.request_id_sha256) && reqSubmitted.request_id_sha256 !== reqObserved.request_id_sha256) {
+        failQ05("COMMITMENT_MISMATCH", "request_id_sha256 differs between request_submitted and request_status_observed");
+      }
+    }
+    for (const [label, rec] of [
+      ["request_reviewed", reqReviewed],
+      ["task_offered", taskOffered],
+      ["result_returned", resReturned],
+    ]) {
+      if (!rec) continue;
+      if (!isValidCode(rec.code)) {
+        failQ05("MISSING_REQUIRED_FIELD", `${label} is missing valid code`);
+      } else if (reqSubmitted && isValidCode(reqSubmitted.code) && rec.code !== reqSubmitted.code) {
+        failQ05("COMMITMENT_MISMATCH", `${label}.code (${rec.code}) does not match request_submitted.code (${reqSubmitted.code})`);
+      }
+    }
+    if (!q05Failed) {
+      addPass("Q05", "request_id_sha256 commitment and request code match across all present records");
+    }
+  }
+
+  if (reqObserved) {
+    if (!reqObserved.stored_request || typeof reqObserved.stored_request !== "object" || Array.isArray(reqObserved.stored_request)) {
+      addFail("Q07", "MISSING_REQUIRED_FIELD", "request_status_observed is missing required stored_request");
+    } else if (!isSha256(reqObserved.stored_request_sha256)) {
+      addFail("Q07", "MISSING_REQUIRED_FIELD", "request_status_observed is missing valid stored_request_sha256");
+    } else {
+      try {
+        const calcStoredSha = await sha256Hex(canonicalize(reqObserved.stored_request));
+        if (calcStoredSha !== reqObserved.stored_request_sha256) {
+          addFail("Q07", "COMMITMENT_MISMATCH", "stored_request_sha256 does not match JCS(stored_request)");
+        } else if (reqObserved.stored_request.status !== "approved") {
+          addFail("Q07", "COMMITMENT_MISMATCH", `stored_request.status must be "approved", got "${String(reqObserved.stored_request.status)}"`);
+        } else if (reqObserved.stored_request.budget_text !== BUDGET_TEXT) {
+          addFail("Q07", "NON_ZERO_PAYMENT_REJECTED", `stored_request.budget_text must be "${BUDGET_TEXT}"`);
+        } else {
+          addPass("Q07", "stored_request_sha256 and approved nonfinancial stored_request verified");
+        }
+      } catch {
+        addFail("Q07", "COMMITMENT_MISMATCH", "stored_request cannot be canonicalized");
+      }
+    }
+  }
+
+  // 6. H02 / H03 / H05: human_consent before object_revealed, strict commit-reveal, and plain-text STOP detection
   const consentIndex = records.findIndex((r) => r?.type === "human_consent");
   const revealIndex = records.findIndex((r) => r?.type === "object_revealed");
   const consentRec = consentIndex >= 0 ? records[consentIndex] : null;
@@ -1514,6 +1769,8 @@ async function handleVerify(request) {
   if (revealRec) {
     if (consentIndex === -1 || revealIndex <= consentIndex) {
       addFail("H03", "CONSENT_REQUIRED", "object_revealed cannot occur without prior human_consent");
+    } else if (!reqSubmitted || !isSha256(reqSubmitted.object_commitment)) {
+      addFail("H03", "MISSING_REQUIRED_FIELD", "request_submitted is missing valid object_commitment required for object_revealed");
     } else if (!OBJECTS.includes(revealRec.object)) {
       addFail("H03", "COMMITMENT_MISMATCH", `object "${String(revealRec.object)}" is not in protocol OBJECTS`);
     } else if (
@@ -1521,16 +1778,18 @@ async function handleVerify(request) {
       !Number.isSafeInteger(revealRec.consent_comment_id) ||
       revealRec.consent_comment_id < 1
     ) {
-      addFail("H03", "COMMITMENT_MISMATCH", "object_revealed has invalid salt or consent_comment_id");
+      addFail("H03", "COMMITMENT_MISMATCH", "object_revealed is missing valid salt or consent_comment_id");
+    } else if (typeof revealRec.suffix !== "string" || !SUFFIX_RE.test(revealRec.suffix)) {
+      addFail("H03", "MISSING_REQUIRED_FIELD", "object_revealed is missing valid 2-character Crockford suffix");
     } else {
       const derivedObj = await objectFor(revealRec.salt, revealRec.consent_comment_id);
       const derivedSuffix = await suffixFor(revealRec.salt, revealRec.consent_comment_id);
       const derivedCommit = await objectCommitment(revealRec.salt);
-      if (reqSubmitted?.object_commitment && derivedCommit !== reqSubmitted.object_commitment) {
+      if (derivedCommit !== reqSubmitted.object_commitment) {
         addFail("H03", "COMMITMENT_MISMATCH", "object_revealed salt does not match request_submitted.object_commitment");
       } else if (derivedObj !== revealRec.object) {
         addFail("H03", "COMMITMENT_MISMATCH", `objectFor(salt, consent_comment_id) yields ${derivedObj}, not ${revealRec.object}`);
-      } else if (revealRec.suffix !== undefined && (!SUFFIX_RE.test(revealRec.suffix) || derivedSuffix !== revealRec.suffix)) {
+      } else if (derivedSuffix !== revealRec.suffix) {
         addFail("H03", "COMMITMENT_MISMATCH", `suffixFor(salt, consent_comment_id) yields ${derivedSuffix}, not ${revealRec.suffix}`);
       } else {
         addPass(
@@ -1541,7 +1800,43 @@ async function handleVerify(request) {
     }
   }
 
-  // 7. Rolling JCS SHA-256 ledgerDigest + D02 decision digest + expectedDigest check
+  if (plainTextStops.length > 0) {
+    if (!stopped) {
+      addFail(
+        "H05",
+        "UNRECORDED_HUMAN_STOP",
+        `Bundle contains ${plainTextStops.length} plain-text STOP comment(s) without a counted stop record`,
+      );
+    } else {
+      addPass("H05", `Plain-text STOP comment (${plainTextStops.length}) is covered by a recorded stop record`);
+    }
+  }
+
+  const evidenceRec = records.find((r) => r?.type === "evidence_submitted");
+  if (evidenceRec) {
+    const st = evidenceRec.statements;
+    const statementsOk =
+      st &&
+      typeof st === "object" &&
+      st.code_physically_written === true &&
+      st.object_placed_after_reveal === true &&
+      st.no_people_or_personal_data === true &&
+      st.metadata_removed === true &&
+      evidenceRec.evidence === "attached-in-this-comment";
+    if (!statementsOk) {
+      addFail("E01", "MISSING_REQUIRED_FIELD", "evidence_submitted is missing required safety/metadata statements");
+    } else {
+      addPass("E01", "evidence_submitted affirms physical writing, reveal order, privacy, and metadata removal");
+    }
+  }
+
+  for (const stopRec of records.filter((r) => r?.type === "stop")) {
+    if (typeof stopRec.reason !== "string" || stopRec.reason.length < 1 || stopRec.reason.length > 300) {
+      addFail("L02", "MISSING_REQUIRED_FIELD", `stop record at seq ${stopRec.seq} is missing a valid reason`);
+    }
+  }
+
+  // 7. Rolling JCS SHA-256 ledgerDigest + D02 / D03 / D04 decision & operator check parity
   let computedDigest = null;
   const recordHashes = [];
   if (canHashAll && resolvedPilotId) {
@@ -1561,35 +1856,74 @@ async function handleVerify(request) {
     computedDigest = rolling;
   }
 
-  const decisionRec = records.find((r) => r?.type === "requester_decision");
-  if (decisionRec && canHashAll && resolvedPilotId) {
-    const decisionIndex = records.indexOf(decisionRec);
-    const expectedPrefixDigest = await ledgerDigest(resolvedPilotId, records.slice(0, decisionIndex));
-    if (decisionRec.ledger_digest && decisionRec.ledger_digest !== expectedPrefixDigest) {
-      addFail(
-        "D02",
-        "DIGEST_MISMATCH",
-        `requester_decision.ledger_digest (${decisionRec.ledger_digest}) does not match computed digest through seq ${decisionIndex - 1} (${expectedPrefixDigest})`,
-      );
-    } else if (decisionRec.ledger_digest) {
-      addPass("D02", `requester_decision commits to exact ledger digest through seq ${decisionIndex - 1}`);
+  const MEKU_CHECK_KEYS = ["code_visible", "object_visible", "no_personal_data_visible"];
+  const DECISION_CHECK_KEYS = ["code_visible", "code_matches", "object_visible", "object_matches", "no_personal_data_visible"];
+
+  if (resReturned) {
+    const m = resReturned.meku_check;
+    if (!m || typeof m !== "object" || Array.isArray(m) || MEKU_CHECK_KEYS.some((k) => typeof m[k] !== "boolean")) {
+      addFail("D04", "MISSING_REQUIRED_FIELD", "result_returned.meku_check must declare boolean code_visible, object_visible, and no_personal_data_visible");
     }
-    if (decisionRec.decision === "ACCEPTED" && decisionRec.checks) {
-      const falseChecks = Object.entries(decisionRec.checks)
-        .filter(([, v]) => v !== true)
-        .map(([k]) => k);
+  }
+
+  const decisionRec = records.find((r) => r?.type === "requester_decision");
+  if (decisionRec) {
+    const decisionIndex = records.indexOf(decisionRec);
+    // D02: require valid ledger_digest matching rolling digest through seq (decisionIndex - 1) and valid evidence_sha256
+    if (!isSha256(decisionRec.ledger_digest)) {
+      addFail("D02", "MISSING_REQUIRED_FIELD", "requester_decision is missing valid ledger_digest");
+    } else if (canHashAll && resolvedPilotId) {
+      const expectedPrefixDigest = await ledgerDigest(resolvedPilotId, records.slice(0, decisionIndex));
+      if (decisionRec.ledger_digest !== expectedPrefixDigest) {
+        addFail(
+          "D02",
+          "DIGEST_MISMATCH",
+          `requester_decision.ledger_digest (${decisionRec.ledger_digest}) does not match computed digest through seq ${decisionIndex - 1} (${expectedPrefixDigest})`,
+        );
+      } else if (!isSha256(decisionRec.evidence_sha256)) {
+        addFail("D02", "MISSING_REQUIRED_FIELD", "requester_decision is missing valid evidence_sha256");
+      } else {
+        addPass("D02", `requester_decision commits to exact ledger digest through seq ${decisionIndex - 1}`);
+      }
+    }
+
+    // D03: require valid decision and all 5 boolean checks (all true when ACCEPTED)
+    const c = decisionRec.checks;
+    if (decisionRec.decision !== "ACCEPTED" && decisionRec.decision !== "REJECTED") {
+      addFail("D03", "INVALID_DECISION", `requester_decision.decision must be ACCEPTED or REJECTED, got "${String(decisionRec.decision)}"`);
+    } else if (!c || typeof c !== "object" || Array.isArray(c) || DECISION_CHECK_KEYS.some((k) => typeof c[k] !== "boolean")) {
+      addFail("D03", "MISSING_REQUIRED_FIELD", "requester_decision.checks is missing required boolean verification fields");
+    } else if (decisionRec.decision === "ACCEPTED") {
+      const falseChecks = DECISION_CHECK_KEYS.filter((k) => c[k] !== true);
       if (falseChecks.length > 0) {
         addFail("D03", "INVALID_DECISION", `ACCEPTED decision has false checks: ${falseChecks.join(", ")}`);
       } else {
-        addPass("D03", "ACCEPTED decision has all checks true");
+        addPass("D03", "ACCEPTED decision has all 5 developer checks true");
+      }
+    } else {
+      addPass("D03", "REJECTED decision carries all required check fields");
+    }
+
+    // D04: require result_returned.meku_check agreement when ACCEPTED (matching tools/pow/verify.mjs D04)
+    const m = resReturned?.meku_check;
+    if (!resReturned || !m || typeof m !== "object" || Array.isArray(m) || MEKU_CHECK_KEYS.some((k) => typeof m[k] !== "boolean")) {
+      if (!failures.some((f) => f.id === "D04")) {
+        addFail("D04", "MISSING_REQUIRED_FIELD", "result_returned.meku_check is required before requester_decision");
+      }
+    } else {
+      const negatives = MEKU_CHECK_KEYS.filter((k) => m[k] !== true);
+      if (decisionRec.decision === "ACCEPTED" && negatives.length > 0) {
+        addFail("D04", "INVALID_DECISION", `MEKU operator meku_check reported false for ${negatives.join(", ")}, contradicting ACCEPTED decision`);
+      } else {
+        addPass("D04", decisionRec.decision === "ACCEPTED" ? "MEKU operator meku_check agrees with ACCEPTED decision" : "MEKU operator meku_check recorded");
       }
     }
   }
 
-  // 8. C01: pilot_closed outcome consistency
+  // 8. C01: pilot_closed outcome consistency (fail closed when expectedOutcome is null or mismatched)
   const closeIndex = records.findIndex((r) => r?.type === "pilot_closed");
   const stopIndex = records.findIndex((r) => r?.type === "stop");
-  const reviewRec = records.find((r) => r?.type === "request_reviewed");
+  const reviewRec = reqReviewed;
   if (closeIndex >= 0) {
     const closeRec = records[closeIndex];
     const stopBeforeClose = stopIndex >= 0 && stopIndex < closeIndex;
@@ -1602,8 +1936,8 @@ async function handleVerify(request) {
           : null;
     if (closeRec.key_revoked !== true) {
       addFail("C01", "INVALID_CLOSURE", "pilot_closed.key_revoked must be true");
-    } else if (expectedOutcome && closeRec.outcome !== expectedOutcome) {
-      addFail("C01", "INVALID_CLOSURE", `pilot_closed.outcome is "${String(closeRec.outcome)}", expected "${expectedOutcome}"`);
+    } else if (!expectedOutcome || closeRec.outcome !== expectedOutcome) {
+      addFail("C01", "INVALID_CLOSURE", `pilot_closed.outcome is "${String(closeRec.outcome)}", expected "${String(expectedOutcome)}"`);
     } else {
       addPass("C01", `pilot_closed outcome "${closeRec.outcome}" matches ledger state; key_revoked true`);
     }
@@ -1629,12 +1963,16 @@ async function handleVerify(request) {
     // Prioritize explicit security/protocol codes cleanly.
     const priorityOrder = [
       "SYNTHETIC_NOT_ALLOWED_AS_REAL_PILOT",
+      "UNRECORDED_HUMAN_STOP",
       "DIGEST_MISMATCH",
       "NON_ZERO_PAYMENT_REJECTED",
       "CONSENT_REQUIRED",
       "INVALID_SEQUENCE",
       "INVALID_TRANSITION",
       "COMMITMENT_MISMATCH",
+      "INVALID_DECISION",
+      "INVALID_CLOSURE",
+      "MISSING_REQUIRED_FIELD",
     ];
     let primary = failures[0];
     for (const code of priorityOrder) {
@@ -2380,120 +2718,161 @@ const ROUTE_METHODS = Object.freeze({
   "/api/verify": Object.freeze(["POST"]),
 });
 
+async function routeRequest(request) {
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return errorResponse(400, "INVALID_URL", "Malformed request URL");
+  }
+
+  const pathname = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (!Object.hasOwn(ROUTE_METHODS, pathname)) {
+    return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
+  }
+
+  const allowed = ROUTE_METHODS[pathname];
+  if (!allowed.includes(method)) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "METHOD_NOT_ALLOWED",
+        error: `Method ${method} not allowed on ${pathname}`,
+        allowedMethods: allowed,
+        protocol: PROTOCOL,
+        grantsAuthority: false,
+        unpaidOnly: true,
+        zeroPocket: true,
+      },
+      405,
+      { Allow: allowed.join(", ") },
+    );
+  }
+
+  const isHead = method === "HEAD";
+
+  if (pathname === "/") {
+    const nonce = generateNonce();
+    const html = renderHtml(nonce);
+    const headers = baseSecurityHeaders({
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy":
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        `connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+    });
+    return new Response(isHead ? null : html, { status: 200, headers });
+  }
+
+  if (pathname === "/healthz") {
+    return jsonResponse(
+      {
+        ok: true,
+        service: SERVICE_NAME,
+        protocol: PROTOCOL,
+        verifierVersion: VERIFIER_VERSION,
+        sourceRepo: SOURCE_REPO,
+        mode: MODE,
+        unpaidOnly: true,
+        livePayments: false,
+        zeroPocket: true,
+        grantsAuthority: false,
+      },
+      200,
+      {},
+      isHead,
+    );
+  }
+
+  if (pathname === "/contract") {
+    return jsonResponse(
+      {
+        protocol: PROTOCOL,
+        verifierVersion: VERIFIER_VERSION,
+        service: SERVICE_NAME,
+        sourceRepo: SOURCE_REPO,
+        mode: MODE,
+        recordOrder: [...RECORD_ORDER],
+        objects: [...OBJECTS],
+        codeAlphabet: CODE_ALPHABET,
+        codeLength: CODE_LENGTH,
+        maxBodyBytes: MAX_BODY_BYTES,
+        rules: {
+          unpaidOnly: true,
+          livePayments: false,
+          zeroPocket: true,
+          grantsAuthority: false,
+          stopSupremacy: true,
+          postCloseConsentWithdrawalStop: true,
+          syntheticRequiresExplicitFlag: true,
+          consentRequiredBeforeReveal: true,
+          rfc8785JcsRollingSha256: true,
+        },
+        endpoints: {
+          "/": ["GET", "HEAD"],
+          "/healthz": ["GET", "HEAD"],
+          "/contract": ["GET", "HEAD"],
+          "/api/simulate-cycle": ["POST"],
+          "/api/verify": ["POST"],
+        },
+      },
+      200,
+      {},
+      isHead,
+    );
+  }
+
+  if (pathname === "/api/simulate-cycle") {
+    return handleSimulateCycle(request);
+  }
+
+  if (pathname === "/api/verify") {
+    return handleVerify(request);
+  }
+
+  return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
+}
+
 export default {
   async fetch(request) {
-    let url;
     try {
-      url = new URL(request.url);
-    } catch {
-      return errorResponse(400, "INVALID_URL", "Malformed request URL");
-    }
-
-    const pathname = url.pathname;
-    const method = request.method.toUpperCase();
-
-    if (!Object.hasOwn(ROUTE_METHODS, pathname)) {
-      return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
-    }
-
-    const allowed = ROUTE_METHODS[pathname];
-    if (!allowed.includes(method)) {
+      return await routeRequest(request);
+    } catch (err) {
+      let pathname = "unknown";
+      let method = "UNKNOWN";
+      try {
+        method = typeof request?.method === "string" ? request.method.toUpperCase() : "UNKNOWN";
+        pathname = typeof request?.url === "string" ? new URL(request.url).pathname : "unknown";
+      } catch {
+        // Keep safe defaults if request metadata itself throws.
+      }
+      // Structured JSON error metadata only (never logs request bodies, headers, or secrets).
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "unhandled_worker_error",
+          service: SERVICE_NAME,
+          method,
+          pathname,
+          errorName: err instanceof Error ? err.name : typeof err,
+        }),
+      );
       return jsonResponse(
         {
           ok: false,
-          code: "METHOD_NOT_ALLOWED",
-          error: `Method ${method} not allowed on ${pathname}`,
-          allowedMethods: allowed,
-          protocol: PROTOCOL,
-          grantsAuthority: false,
-          unpaidOnly: true,
-          zeroPocket: true,
-        },
-        405,
-        { Allow: allowed.join(", ") },
-      );
-    }
-
-    const isHead = method === "HEAD";
-
-    if (pathname === "/") {
-      const nonce = generateNonce();
-      const html = renderHtml(nonce);
-      const headers = baseSecurityHeaders({
-        "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy":
-          `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
-          `connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
-      });
-      return new Response(isHead ? null : html, { status: 200, headers });
-    }
-
-    if (pathname === "/healthz") {
-      return jsonResponse(
-        {
-          ok: true,
-          service: SERVICE_NAME,
+          code: "INTERNAL_ERROR",
+          error: "INTERNAL_ERROR",
           protocol: PROTOCOL,
           verifierVersion: VERIFIER_VERSION,
-          sourceRepo: SOURCE_REPO,
           mode: MODE,
           unpaidOnly: true,
           livePayments: false,
           zeroPocket: true,
           grantsAuthority: false,
         },
-        200,
-        {},
-        isHead,
+        500,
       );
     }
-
-    if (pathname === "/contract") {
-      return jsonResponse(
-        {
-          protocol: PROTOCOL,
-          verifierVersion: VERIFIER_VERSION,
-          service: SERVICE_NAME,
-          sourceRepo: SOURCE_REPO,
-          mode: MODE,
-          recordOrder: [...RECORD_ORDER],
-          objects: [...OBJECTS],
-          codeAlphabet: CODE_ALPHABET,
-          codeLength: CODE_LENGTH,
-          maxBodyBytes: MAX_BODY_BYTES,
-          rules: {
-            unpaidOnly: true,
-            livePayments: false,
-            zeroPocket: true,
-            grantsAuthority: false,
-            stopSupremacy: true,
-            postCloseConsentWithdrawalStop: true,
-            syntheticRequiresExplicitFlag: true,
-            consentRequiredBeforeReveal: true,
-            rfc8785JcsRollingSha256: true,
-          },
-          endpoints: {
-            "/": ["GET", "HEAD"],
-            "/healthz": ["GET", "HEAD"],
-            "/contract": ["GET", "HEAD"],
-            "/api/simulate-cycle": ["POST"],
-            "/api/verify": ["POST"],
-          },
-        },
-        200,
-        {},
-        isHead,
-      );
-    }
-
-    if (pathname === "/api/simulate-cycle") {
-      return handleSimulateCycle(request);
-    }
-
-    if (pathname === "/api/verify") {
-      return handleVerify(request);
-    }
-
-    return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);
   },
 };

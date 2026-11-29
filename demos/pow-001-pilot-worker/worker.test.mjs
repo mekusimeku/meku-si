@@ -863,3 +863,223 @@ test("post-close STOP rejects non-human role and rejects any further record afte
   assert.equal(rTerminal.status, 422);
   assert.equal((await rTerminal.json()).code, "INVALID_TRANSITION");
 });
+
+// ---------------------------------------------------------------------------
+// 6. Audit hardening regressions (Medium-1, Medium-2, Low-2)
+
+test("Medium-1: stripped 12-record skeleton fails closed (422) and never emits Q05 PASS without commitments", async () => {
+  const skeleton = [
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 0, type: "pilot_opened", role: "operator", payment: "none" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 1, type: "developer_ready", role: "developer", payment: "none" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 2, type: "request_submitted", role: "developer", payment: "none" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 3, type: "request_reviewed", role: "operator", decision: "approved" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 4, type: "request_status_observed", role: "developer" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 5, type: "task_offered", role: "operator", payment: "none" },
+    {
+      pow: "meku.pow/1",
+      pilot_id: "POW-001",
+      seq: 6,
+      type: "human_consent",
+      role: "human",
+      adult_18_plus: true,
+      unpaid_understood: true,
+      consents: {
+        voluntary_participation: true,
+        may_reject_or_stop: true,
+        responsible_for_safety: true,
+        safety_checklist: true,
+      },
+    },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 7, type: "object_revealed", role: "developer" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 8, type: "evidence_submitted", role: "human" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 9, type: "result_returned", role: "operator" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 10, type: "requester_decision", role: "developer", decision: "ACCEPTED" },
+    { pow: "meku.pow/1", pilot_id: "POW-001", seq: 11, type: "pilot_closed", role: "operator", key_revoked: true, outcome: "completed" },
+  ];
+
+  const res = await postJson("/api/verify", { pilotId: "POW-001", records: skeleton });
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+  const failedIds = new Set(body.checks.filter((c) => c.status === "FAIL").map((c) => c.id));
+  const passedIds = new Set(body.checks.filter((c) => c.status === "PASS").map((c) => c.id));
+  for (const requiredFail of ["Q01", "Q03", "Q05", "Q07", "H03", "E01", "D02", "D03", "D04"]) {
+    assert.ok(failedIds.has(requiredFail), `expected ${requiredFail} to FAIL on stripped skeleton`);
+    assert.ok(!passedIds.has(requiredFail), `${requiredFail} must NEVER PASS on stripped skeleton`);
+  }
+});
+
+test("Medium-1: stripping any individual commitment, digest, or D03/D04 check fails closed (422)", async () => {
+  const sim = await (
+    await postJson("/api/simulate-cycle", {
+      pilotId: "POW-SYNTHETIC-STRIP",
+      seed: "strip-single-fields",
+      humanConsent: true,
+      allowSynthetic: true,
+    })
+  ).json();
+
+  const cases = [
+    ["Q03 missing arguments_sha256", "Q03", (recs) => { delete recs[2].arguments_sha256; }],
+    ["Q05 missing request_submitted.request_id_sha256", "Q05", (recs) => { delete recs[2].request_id_sha256; }],
+    ["Q05 missing request_status_observed.request_id_sha256", "Q05", (recs) => { delete recs[4].request_id_sha256; }],
+    ["Q05 missing request_reviewed.code", "Q05", (recs) => { delete recs[3].code; }],
+    ["Q07 missing stored_request_sha256", "Q07", (recs) => { delete recs[4].stored_request_sha256; }],
+    ["H03 missing object_commitment", "H03", (recs) => { delete recs[2].object_commitment; }],
+    ["H03 missing object_revealed.suffix", "H03", (recs) => { delete recs[7].suffix; }],
+    ["D02 missing requester_decision.ledger_digest", "D02", (recs) => { delete recs[10].ledger_digest; }],
+    ["D03 missing requester_decision.checks", "D03", (recs) => { delete recs[10].checks; }],
+    ["D03 false developer check on ACCEPTED", "D03", (recs) => { recs[10].checks.code_matches = false; }],
+    ["D04 missing result_returned.meku_check", "D04", (recs) => { delete recs[9].meku_check; }],
+    ["D04 operator meku_check false contradicts ACCEPTED", "D04", (recs) => { recs[9].meku_check.object_visible = false; }],
+  ];
+
+  for (const [label, expectedCheckId, mutate] of cases) {
+    const mutated = structuredClone(sim.records);
+    mutate(mutated);
+    // Recompute seq 10 ledger_digest when mutating an earlier record so failure is strictly from expectedCheckId
+    if (mutated[10].ledger_digest) {
+      mutated[10].ledger_digest = powLib.ledgerDigest(sim.pilotId, mutated.slice(0, 10));
+    }
+    const res = await postJson("/api/verify", {
+      pilotId: sim.pilotId,
+      records: mutated,
+      allowSynthetic: true,
+    });
+    assert.equal(res.status, 422, `${label}: expected 422`);
+    const body = await res.json();
+    assert.ok(
+      body.checks.some((c) => c.id === expectedCheckId && c.status === "FAIL"),
+      `${label}: expected check ${expectedCheckId} to FAIL`,
+    );
+    assert.ok(
+      !body.checks.some((c) => c.id === expectedCheckId && c.status === "PASS"),
+      `${label}: check ${expectedCheckId} must not PASS`,
+    );
+  }
+});
+
+test("Medium-2: extractRecordsFromBundle enforces MAX_RECORDS (422), rejects extra prose outside ```json, and catches plain-text human STOP", async () => {
+  // 1. > MAX_RECORDS (33 records within 16 KiB) -> 422 TOO_MANY_RECORDS
+  const tooManyComments = [];
+  for (let i = 0; i < 33; i += 1) {
+    tooManyComments.push({
+      id: 100 + i,
+      author: "synthetic_operator",
+      created_at: `2026-01-05T09:${String(i).padStart(2, "0")}:00.000Z`,
+      updated_at: `2026-01-05T09:${String(i).padStart(2, "0")}:00.000Z`,
+      body: JSON.stringify({
+        pow: "meku.pow/1",
+        pilot_id: "POW-SYNTHETIC-1",
+        seq: i,
+        type: "stop",
+        role: "operator",
+        reason: "x",
+      }),
+    });
+  }
+  const rTooMany = await postJson("/api/verify", {
+    bundle: { format: "meku.pow-bundle/1", comments: tooManyComments },
+    allowSynthetic: true,
+  });
+  assert.equal(rTooMany.status, 422);
+  assert.equal((await rTooMany.json()).code, "TOO_MANY_RECORDS");
+
+  // 2. Extra non-whitespace prose outside ```json block -> 422 INVALID_BUNDLE_COMMENT
+  const { bundle } = await buildSyntheticPilot();
+  const proseBundle = structuredClone(bundle);
+  proseBundle.comments[0].body = `Looks good to me!\n\n${proseBundle.comments[0].body}`;
+  const rProse = await postJson("/api/verify", { bundle: proseBundle, allowSynthetic: true });
+  assert.equal(rProse.status, 422);
+  assert.equal((await rProse.json()).code, "INVALID_BUNDLE_COMMENT");
+
+  // Trailing prose after ```json block also rejected
+  const trailingBundle = structuredClone(bundle);
+  trailingBundle.comments[1].body = `${trailingBundle.comments[1].body}\nExtra off-band note`;
+  const rTrail = await postJson("/api/verify", { bundle: trailingBundle, allowSynthetic: true });
+  assert.equal(rTrail.status, 422);
+  assert.equal((await rTrail.json()).code, "INVALID_BUNDLE_COMMENT");
+
+  // 3. Standalone plain-text human STOP without stop record -> 422 UNRECORDED_HUMAN_STOP
+  for (const stopText of ["STOP", "stop!", "s t o p", "\u{1F6D1}", "berhenti"]) {
+    assert.equal(workerMod.isStopWord(stopText), powLib.isStopWord(stopText));
+    const stopBundle = structuredClone(bundle);
+    stopBundle.comments.push({
+      id: 2999,
+      author: "synthetic_human",
+      created_at: "2026-01-05T13:30:00.000Z",
+      updated_at: "2026-01-05T13:30:00.000Z",
+      body: stopText,
+    });
+    const rStop = await postJson("/api/verify", { bundle: stopBundle, allowSynthetic: true });
+    assert.equal(rStop.status, 422, `plain-text human STOP (${stopText}) must fail closed`);
+    const bStop = await rStop.json();
+    assert.equal(bStop.code, "UNRECORDED_HUMAN_STOP");
+    assert.ok(bStop.checks.some((c) => c.id === "H05" && c.status === "FAIL"));
+  }
+
+  // 4. Plain-text human STOP covered by post-close stop record -> 200 STOPPED with H05 PASS
+  const coveredBundle = structuredClone(bundle);
+  coveredBundle.comments.push({
+    id: 2998,
+    author: "synthetic_human",
+    created_at: "2026-01-05T13:30:00.000Z",
+    updated_at: "2026-01-05T13:30:00.000Z",
+    body: "STOP",
+  });
+  const stopRec = {
+    pow: "meku.pow/1",
+    pilot_id: "POW-SYNTHETIC-1",
+    seq: 12,
+    type: "stop",
+    role: "human",
+    reason: "Human withdrew consent in plain text",
+  };
+  coveredBundle.comments.push({
+    id: 2999,
+    author: "synthetic_human",
+    created_at: "2026-01-05T13:31:00.000Z",
+    updated_at: "2026-01-05T13:31:00.000Z",
+    body: `MEKU proof-of-work record: seq 12 stop (POW-SYNTHETIC-1)\n\n\`\`\`json\n${JSON.stringify(stopRec, null, 2)}\n\`\`\`\n`,
+  });
+  const rCovered = await postJson("/api/verify", { bundle: coveredBundle, allowSynthetic: true });
+  assert.equal(rCovered.status, 200);
+  const bCovered = await rCovered.json();
+  assert.equal(bCovered.verdict, "STOPPED");
+  assert.equal(bCovered.postCloseStop, true);
+  assert.ok(bCovered.checks.some((c) => c.id === "H05" && c.status === "PASS"));
+});
+
+test("Low-2: outer fetch() try/catch logs structured error metadata without secrets and returns 500 INTERNAL_ERROR JSON", async () => {
+  const logs = [];
+  const origError = console.error;
+  console.error = (...args) => logs.push(args.join(" "));
+  try {
+    const brokenRequest = {
+      url: `${ORIGIN}/healthz`,
+      get method() {
+        throw new TypeError("synthetic failure SECRET_API_KEY_SHOULD_NOT_LOG");
+      },
+    };
+    const res = await worker.fetch(brokenRequest);
+    assert.equal(res.status, 500);
+    assertSecurityHeaders(res);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.error, "INTERNAL_ERROR");
+    assert.equal(body.code, "INTERNAL_ERROR");
+    assert.equal(body.grantsAuthority, false);
+    assert.equal(body.unpaidOnly, true);
+    assert.equal(body.zeroPocket, true);
+
+    assert.equal(logs.length, 1);
+    const logged = JSON.parse(logs[0]);
+    assert.equal(logged.level, "error");
+    assert.equal(logged.event, "unhandled_worker_error");
+    assert.equal(logged.service, "meku-pow-001-pilot");
+    assert.equal(logged.errorName, "TypeError");
+    assert.ok(!logs[0].includes("SECRET_API_KEY_SHOULD_NOT_LOG"), "must never log raw error message or secrets");
+  } finally {
+    console.error = origError;
+  }
+});

@@ -252,7 +252,83 @@ const FORBIDDEN_FINANCIAL_TOKENS = new Set([
 ]);
 
 const FORBIDDEN_FINANCIAL_SUBSTRING_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|reality_?engine)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|payment|reality_?engine)/i;
+
+const FORBIDDEN_FINANCIAL_KEY_STEMS = Object.freeze([
+  "pocket",
+  "wallet",
+  "solana",
+  "privy",
+  "phantom",
+  "usdc",
+  "usdt",
+  "x402",
+  "payout",
+  "settlement",
+  "lamport",
+  "escrow",
+  "treasury",
+  "refund",
+  "payment",
+  "payments",
+  "bounty",
+  "crypto",
+  "stripe",
+  "invoice",
+  "mnemonic",
+  "seedphrase",
+  "privatekey",
+  "secretkey",
+  "realityengine",
+  "mint",
+  "token",
+]);
+
+function collapseSingleCharRuns(tokens) {
+  const out = [];
+  let i = 0;
+  while (i < tokens.length) {
+    if (tokens[i].length === 1 && i + 1 < tokens.length && tokens[i + 1].length === 1) {
+      let run = tokens[i];
+      i += 1;
+      while (i < tokens.length && tokens[i].length === 1) {
+        run += tokens[i];
+        i += 1;
+      }
+      out.push(run);
+    } else {
+      out.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function normalizeKeyTokens(key) {
+  const canon = canonicalizeForPolicy(key);
+  const directLower = canon.toLowerCase();
+  const directTokens = directLower.split(/[^a-z0-9]+/).filter(Boolean);
+  const snake = canon
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+  const camelTokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
+  const collapsed = directLower.replace(/[^a-z0-9]+/g, "");
+  const tokenSet = new Set([
+    ...directTokens,
+    ...camelTokens,
+    ...collapseSingleCharRuns(directTokens),
+  ]);
+  // Rejoin single-character camel-split fragments with their adjacent token so mixed-case
+  // compound keys like "pAymentsEnabled", "eOnMode", "uRlTarget", "pAsswordHash" fail closed.
+  for (let i = 0; i < camelTokens.length; i += 1) {
+    if (camelTokens[i].length === 1) {
+      if (i + 1 < camelTokens.length) tokenSet.add(camelTokens[i] + camelTokens[i + 1]);
+      if (i > 0) tokenSet.add(camelTokens[i - 1] + camelTokens[i]);
+    }
+  }
+  return { tokens: [...tokenSet], collapsed };
+}
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -488,10 +564,10 @@ function errorResponse(status, code, error, details = {}) {
 function isForbiddenFinancialKey(key) {
   const canon = canonicalizeForPolicy(key);
   if (FORBIDDEN_FINANCIAL_SUBSTRING_RE.test(canon)) return true;
-  const normalized = canon.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-  const collapsed = normalized.replace(/[^a-z0-9]+/g, "");
-  if (collapsed.includes("realityengine")) return true;
-  const tokens = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+  const { tokens, collapsed } = normalizeKeyTokens(key);
+  for (const stem of FORBIDDEN_FINANCIAL_KEY_STEMS) {
+    if (collapsed.includes(stem)) return true;
+  }
   for (const token of tokens) {
     if (FORBIDDEN_FINANCIAL_TOKENS.has(token)) return true;
   }
@@ -2222,7 +2298,77 @@ const SSRF_OVERRIDE_VALUE_RE =
   /(?:(?:https?|ftp|file|gopher|ws|wss):\/\/|^(?:data|javascript):|^\/\/[^\s/]|169\.254\.169\.254|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\blocalhost\b|metadata\.google\.internal)/i;
 
 const EDGE_FORBIDDEN_VALUE_RE =
-  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|reality[\s._-]?engine)/i;
+  /(?:private_?key|secret_?key|seed_?phrase|\bmnemonic\b|pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|settlement|lamport|escrow|treasury|refund|payment|reality[\s._-]?engine)/i;
+
+const RULE_ZERO_COMPACT_STEMS = Object.freeze([
+  "pocket",
+  "wallet",
+  "solana",
+  "privy",
+  "phantom",
+  "usdc",
+  "usdt",
+  "x402",
+  "payout",
+  "settlement",
+  "lamport",
+  "escrow",
+  "treasury",
+  "refund",
+  "payment",
+  "payments",
+  "realityengine",
+  "privatekey",
+  "secretkey",
+  "seedphrase",
+]);
+
+const SSRF_UNAMBIGUOUS_KEY_STEMS = Object.freeze([
+  "callback",
+  "webhook",
+  "upstream",
+  "redirect",
+  "endpoint",
+  "hostname",
+  "proxy",
+  "baseurl",
+  "targeturl",
+  "fetchurl",
+  "sourceurl",
+  "serviceurl",
+  "customurl",
+  "endpointurl",
+  "proxyurl",
+  "redirecturl",
+  "callbackurl",
+  "webhookurl",
+]);
+
+const SEEK_PII_UNAMBIGUOUS_KEY_STEMS = Object.freeze([
+  "password",
+  "passwd",
+  "passphrase",
+  "secret",
+  "apikey",
+  "authtoken",
+  "email",
+  "telephone",
+  "phonenumber",
+  "streetaddress",
+  "homeaddress",
+  "postalcode",
+  "zipcode",
+  "passport",
+  "birthdate",
+  "dateofbirth",
+  "geolocation",
+  "latitude",
+  "longitude",
+  "coordinates",
+  "ipaddress",
+  "cookie",
+  "bearer",
+]);
 
 const PARKED_TRIO_TOKENS = new Set(["hydra", "arrival", "eon"]);
 const PARKED_TRIO_VALUE_RE = /(?:^|[^a-z0-9])(hydra|arrival|eon)(?:$|[^a-z0-9])/i;
@@ -2257,12 +2403,28 @@ function containsRuleZeroValue(raw) {
   const canon = canonicalizeForPolicy(raw);
   if (EDGE_FORBIDDEN_VALUE_RE.test(canon)) return true;
   const compact = canon.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  return (
-    compact.includes("realityengine") ||
-    compact.includes("privatekey") ||
-    compact.includes("secretkey") ||
-    compact.includes("seedphrase")
-  );
+  for (const stem of RULE_ZERO_COMPACT_STEMS) {
+    if (compact.includes(stem)) return true;
+  }
+  const collapsedRuns = collapseSingleCharRuns(canon.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  for (const tok of collapsedRuns) {
+    if (tok === "mnemonic") return true;
+  }
+  return false;
+}
+
+function findParkedTrioInString(raw) {
+  const canon = canonicalizeForPolicy(raw);
+  const directMatch = canon.match(PARKED_TRIO_VALUE_RE);
+  if (directMatch) return directMatch[1].toUpperCase();
+  const compact = canon.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (compact.includes("hydra")) return "HYDRA";
+  if (compact.includes("arrival")) return "ARRIVAL";
+  const collapsedRuns = collapseSingleCharRuns(canon.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  for (const tok of collapsedRuns) {
+    if (PARKED_TRIO_TOKENS.has(tok)) return tok.toUpperCase();
+  }
+  return null;
 }
 
 function containsSsrfOverrideValue(raw) {
@@ -2368,17 +2530,13 @@ const CONSENT_SUBTREE_BOOL_KEYS = new Set([
 const CONSENT_DENIAL_STR_RE =
   /^(?:false|no|none|deny|denied|refuse|refused|revoke|revoked|withdraw|withdrawn|stopped)$/i;
 
-function normalizeKeyTokens(key) {
-  const canon = canonicalizeForPolicy(key);
-  const snake = canon.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-  const tokens = snake.split(/[^a-z0-9]+/).filter(Boolean);
-  const collapsed = snake.replace(/[^a-z0-9]+/g, "");
-  return { tokens, collapsed };
-}
-
 function isSsrfOverrideKey(key) {
   const { tokens, collapsed } = normalizeKeyTokens(key);
   if (SSRF_OVERRIDE_KEY_TOKENS.has(collapsed)) return true;
+  if (collapsed.startsWith("url") || collapsed.endsWith("url")) return true;
+  for (const stem of SSRF_UNAMBIGUOUS_KEY_STEMS) {
+    if (collapsed.includes(stem)) return true;
+  }
   return tokens.some((t) => SSRF_OVERRIDE_KEY_TOKENS.has(t));
 }
 
@@ -2445,8 +2603,7 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
     ) {
       return null;
     }
-    const m = canonicalizeForPolicy(node).match(PARKED_TRIO_VALUE_RE);
-    return m ? m[1].toUpperCase() : null;
+    return findParkedTrioInString(node);
   }
   if (node === null || typeof node !== "object") return null;
   if (Array.isArray(node)) {
@@ -2459,6 +2616,8 @@ function findParkedTrioViolation(node, options = {}, path = "$", depth = 0) {
   for (const key of Object.getOwnPropertyNames(node)) {
     const { tokens, collapsed } = normalizeKeyTokens(key);
     if (PARKED_TRIO_TOKENS.has(collapsed)) return collapsed.toUpperCase();
+    if (collapsed.includes("hydra")) return "HYDRA";
+    if (collapsed.includes("arrival")) return "ARRIVAL";
     for (const t of tokens) {
       if (PARKED_TRIO_TOKENS.has(t)) return t.toUpperCase();
     }
@@ -2813,7 +2972,11 @@ function inspectSeekUpstreamTree(node, depth = 0) {
     if (SEEK_ADDRESS_RE.test(key)) return "street address detected in upstream key";
     if (SEEK_SECRET_RE.test(key)) return "secret token detected in upstream key";
     const { tokens, collapsed } = normalizeKeyTokens(key);
-    if (SEEK_PII_SECRET_KEY_TOKENS.has(collapsed) || tokens.some((t) => SEEK_PII_SECRET_KEY_TOKENS.has(t))) {
+    if (
+      SEEK_PII_SECRET_KEY_TOKENS.has(collapsed) ||
+      SEEK_PII_UNAMBIGUOUS_KEY_STEMS.some((stem) => collapsed.includes(stem)) ||
+      tokens.some((t) => SEEK_PII_SECRET_KEY_TOKENS.has(t))
+    ) {
       return "forbidden PII or secret key detected in upstream payload";
     }
     if (isForbiddenFinancialKey(key)) {
@@ -3649,7 +3812,7 @@ export function crc32(bytes) {
 const PNG_SIGNATURE_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const PNG_PIXEL_CHUNKS = new Set(["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
 const JPEG_SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
-const JPEG_TABLE_MARKERS = new Set([0xc4, 0xcc, 0xdb, 0xdd]);
+const JPEG_TABLE_MARKERS = new Set([0xc4, 0xcc, 0xdb]);
 
 const PNG_HIDDEN_NAMES = Object.freeze({
   eXIf: "EXIF data",
@@ -3930,7 +4093,17 @@ export function auditImageBytes(bytes) {
     const ihdrCount = chunks.filter((c) => c.type === "IHDR").length;
     const hasIdat = chunks.some((c) => c.type === "IDAT");
     const pixelCrcsOk = chunks.filter((c) => PNG_PIXEL_CHUNKS.has(c.type)).every((c) => c.crcOk);
-    if (chunks.length === 0 || chunks[0].type !== "IHDR" || chunks[0].data.length !== 13 || ihdrCount !== 1 || !hasIdat || !pixelCrcsOk) {
+    const iendChunk = chunks[chunks.length - 1];
+    const iendEmpty = Boolean(iendChunk && iendChunk.type === "IEND" && iendChunk.data.length === 0);
+    if (
+      chunks.length === 0 ||
+      chunks[0].type !== "IHDR" ||
+      chunks[0].data.length !== 13 ||
+      ihdrCount !== 1 ||
+      !hasIdat ||
+      !pixelCrcsOk ||
+      !iendEmpty
+    ) {
       return {
         clean: false,
         code: "INVALID_IMAGE_STRUCTURE",
@@ -3940,7 +4113,7 @@ export function auditImageBytes(bytes) {
         height: null,
         damagedStructure: true,
         chunkTypes: chunks.map((c) => safeChunkTypeLabel(c.type)),
-        forbiddenMarkers: [],
+        forbiddenMarkers: !iendEmpty ? ["IEND_NON_EMPTY"] : [],
         hiddenDataDescriptions: hiddenDataDescriptions.length ? hiddenDataDescriptions : ["a damaged or unusual file structure"],
         gpsDetected: false,
         exifDetected: false,
@@ -4063,8 +4236,15 @@ export function auditImageBytes(bytes) {
           height = (seg[1] << 8) | seg[2];
           width = (seg[3] << 8) | seg[4];
         }
+      } else if (marker === 0xdd) {
+        // JPEG DRI (Define Restart Interval, ITU-T T.81 B.2.4.4) must have exact segment length 4 (2-byte length + 2-byte Ri).
+        if (length !== 4) {
+          addMarker("DRI_INVALID_LENGTH");
+          damaged = true;
+          break;
+        }
       } else if (JPEG_TABLE_MARKERS.has(marker)) {
-        // Allowed pixel coding tables.
+        // Allowed pixel coding tables (DHT 0xC4, DAC 0xCC, DQT 0xDB).
       } else if (marker === 0xda) {
         let i = segEnd;
         while (i + 1 < bytes.length && !(bytes[i] === 0xff && bytes[i + 1] !== 0x00 && !(bytes[i + 1] >= 0xd0 && bytes[i + 1] <= 0xd7))) {
@@ -4424,10 +4604,11 @@ async function readStreamBoundedWithSignal(body, maxBytes, signal) {
   return { ok: true, rawBytes, byteLength: total };
 }
 
-async function postPinnedMcpRpc({ url, payload, maxBytes, signal, allowedStatuses, fetcher }) {
+async function postPinnedMcpRpc({ url, payload, maxBytes, signal, allowedStatuses, fetcher, onFetchAttempt }) {
   if (signal.aborted) {
     return { ok: false, status: 504, code: "UPSTREAM_TIMEOUT", error: "Pinned upstream shared deadline exceeded" };
   }
+  if (typeof onFetchAttempt === "function") onFetchAttempt();
   let response;
   try {
     response = await fetcher(url, {
@@ -4514,9 +4695,9 @@ async function postPinnedMcpRpc({ url, payload, maxBytes, signal, allowedStatuse
   }
 
   const declaredLen = response.headers?.get("content-length");
-  if (declaredLen !== null && declaredLen !== undefined && declaredLen.trim() !== "") {
-    const n = Number(declaredLen);
-    if (!Number.isFinite(n) || n < 0 || n > maxBytes) {
+  if (declaredLen !== null && declaredLen !== undefined) {
+    const trimmedLen = declaredLen.trim();
+    if (!/^\d{1,10}$/.test(trimmedLen) || Number(trimmedLen) > maxBytes) {
       try {
         await response.body?.cancel();
       } catch {
@@ -4526,7 +4707,7 @@ async function postPinnedMcpRpc({ url, payload, maxBytes, signal, allowedStatuse
         ok: false,
         status: 502,
         code: "UPSTREAM_PAYLOAD_TOO_LARGE",
-        error: `Pinned MCP upstream response exceeds ${maxBytes} byte cap`,
+        error: `Pinned MCP upstream response has invalid or oversized Content-Length`,
       };
     }
   }
@@ -4608,9 +4789,12 @@ async function handleEdgeMcpRegistryParity(request) {
   const fetcher = (u, init) => fetch(u, init);
   let outboundFetchesPerformed = 0;
 
+  const recordFetchAttempt = () => {
+    outboundFetchesPerformed += 1;
+  };
+
   try {
     // 1. Keyless initialize
-    outboundFetchesPerformed += 1;
     const initRes = await postPinnedMcpRpc({
       url: edgeSpec.upstreamUrl,
       payload: {
@@ -4627,6 +4811,7 @@ async function handleEdgeMcpRegistryParity(request) {
       signal: controller.signal,
       allowedStatuses: [200],
       fetcher,
+      onFetchAttempt: recordFetchAttempt,
     });
     if (!initRes.ok) {
       return errorResponse(initRes.status, initRes.code, initRes.error, {
@@ -4637,7 +4822,6 @@ async function handleEdgeMcpRegistryParity(request) {
     }
 
     // 2. Keyless tools/list
-    outboundFetchesPerformed += 1;
     const listRes = await postPinnedMcpRpc({
       url: edgeSpec.upstreamUrl,
       payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
@@ -4645,6 +4829,7 @@ async function handleEdgeMcpRegistryParity(request) {
       signal: controller.signal,
       allowedStatuses: [200],
       fetcher,
+      onFetchAttempt: recordFetchAttempt,
     });
     if (!listRes.ok) {
       return errorResponse(listRes.status, listRes.code, listRes.error, {
@@ -4655,7 +4840,6 @@ async function handleEdgeMcpRegistryParity(request) {
     }
 
     // 3. Keyless negative check: tools/call MUST fail closed (HTTP 401 or JSON-RPC -32001) with zero credentials sent
-    outboundFetchesPerformed += 1;
     const callRes = await postPinnedMcpRpc({
       url: edgeSpec.upstreamUrl,
       payload: {
@@ -4668,6 +4852,7 @@ async function handleEdgeMcpRegistryParity(request) {
       signal: controller.signal,
       allowedStatuses: [200, 401],
       fetcher,
+      onFetchAttempt: recordFetchAttempt,
     });
     const fetchedMeta = {
       ...baseMeta,
@@ -4731,12 +4916,20 @@ async function handleEdgeMcpRegistryParity(request) {
       ((callRes.httpStatus === 401 && rpcErrorCode !== null) || rpcErrorCode === -32001);
 
     const checks = {
-      initializeEnvelopeValid: initJson.jsonrpc === "2.0" && initJson.id === 1 && initResult !== null,
+      initializeEnvelopeValid:
+        initJson.jsonrpc === "2.0" &&
+        initJson.id === 1 &&
+        !Object.hasOwn(initJson, "error") &&
+        initResult !== null,
       protocolVersionMatches: initResult?.protocolVersion === MCP_REGISTRY_BASELINE.expectedProtocolVersion,
       serverNameMatches: serverInfo?.name === MCP_REGISTRY_BASELINE.expectedServerName,
       serverVersionMatchesRegistry: serverInfo?.version === MCP_REGISTRY_BASELINE.registryVersion,
       toolsCapabilityDeclared: isPlainJsonObject(initResult?.capabilities?.tools),
-      toolsListEnvelopeValid: listJson.jsonrpc === "2.0" && listJson.id === 2 && allToolsWellFormed,
+      toolsListEnvelopeValid:
+        listJson.jsonrpc === "2.0" &&
+        listJson.id === 2 &&
+        !Object.hasOwn(listJson, "error") &&
+        allToolsWellFormed,
       searchHumansToolPresent: Boolean(searchTool && searchTool.annotations?.readOnlyHint !== false),
       keylessManifestReadOnlySafe,
       registryRemoteUrlPinned: MCP_REGISTRY_BASELINE.remoteUrl === edgeSpec.upstreamUrl,

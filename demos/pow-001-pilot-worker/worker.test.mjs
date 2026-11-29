@@ -11,9 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as powLib from "../../tools/pow/lib.mjs";
-import { buildSyntheticPilot } from "../../tools/pow/synthetic.mjs";
+import * as cleanImageCore from "../../tools/pow/clean-image-core.mjs";
+import { buildSyntheticPilot, makeIcc, makeJpeg, makePng, pngChunk, tiffWithGps } from "../../tools/pow/synthetic.mjs";
 import { verifyBundle } from "../../tools/pow/verify.mjs";
 import * as searchVerifyMod from "../../examples/shared/mcp-search-only-verify.mjs";
+import { runSimulation } from "../../examples/human-cloud-simulator/simulate.mjs";
 import worker, * as workerMod from "./worker.js";
 
 const ORIGIN = "https://meku-pow-001-pilot.example.workers.dev";
@@ -2256,4 +2258,1157 @@ test("POW-001 Node<->Python canonical JCS SHA-256 parity across worker.js, mcp-s
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// 9. Wave 4 Edges (W4-15 Clean-Image Binary Audit & W4-16 Live MCP Registry Parity)
+
+const WAVE4_EDGE_ROUTES = [
+  { edgeId: "W4-15", path: "/api/edges/audit-evidence-image", contract: "meku.pow-clean-image-audit.v1", maxBody: 24576 },
+  { edgeId: "W4-16", path: "/api/edges/mcp-registry-parity", contract: "meku.mcp-registry-pow-parity.v1", maxBody: 4096 },
+];
+
+function assertHardenedSecurityHeaders(res, { expectHtml = false } = {}) {
+  assertSecurityHeaders(res, { expectHtml });
+  assert.equal(
+    res.headers.get("permissions-policy"),
+    "geolocation=(), camera=(), microphone=(), payment=(), usb=()",
+  );
+  if (!expectHtml) {
+    assert.equal(
+      res.headers.get("content-security-policy"),
+      "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
+  }
+}
+
+function makeMcpRpcFetchMock({
+  initializeBody,
+  toolsListBody,
+  toolsCallBody,
+  toolsCallStatus = 401,
+  toolsCallHeaders = {},
+  sharedHeaders = { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+  onRequest,
+} = {}) {
+  return async (url, init) => {
+    if (onRequest) onRequest(url, init);
+    const parsed = JSON.parse(init.body);
+    if (parsed.method === "initialize") {
+      return new Response(
+        JSON.stringify(
+          initializeBody ?? {
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: { listChanged: false } },
+              serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+              instructions: "Public discovery exposes only meku_search_humans metadata. Humans always consent.",
+            },
+          },
+        ),
+        { status: 200, headers: sharedHeaders },
+      );
+    }
+    if (parsed.method === "tools/list") {
+      return new Response(
+        JSON.stringify(
+          toolsListBody ?? {
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: {
+              tools: [
+                {
+                  name: "meku_search_humans",
+                  title: "Search available human capabilities",
+                  description: "Search aggregate counts for public listed MEKU humans.",
+                  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+                  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+                },
+              ],
+            },
+          },
+        ),
+        { status: 200, headers: sharedHeaders },
+      );
+    }
+    if (parsed.method === "tools/call") {
+      return new Response(
+        JSON.stringify(
+          toolsCallBody ?? {
+            jsonrpc: "2.0",
+            id: null,
+            error: {
+              code: -32001,
+              message: "Missing API key. Send Authorization: Bearer meku_...",
+            },
+          },
+        ),
+        {
+          status: toolsCallStatus,
+          headers: {
+            ...sharedHeaders,
+            ...(toolsCallStatus === 401 ? { "WWW-Authenticate": 'Bearer realm="meku-mcp"' } : {}),
+            ...toolsCallHeaders,
+          },
+        },
+      );
+    }
+    return new Response(JSON.stringify({ error: "unexpected method" }), { status: 400, headers: sharedHeaders });
+  };
+}
+
+test("Wave 4 (W4-15 & W4-16) hardened security invariants: NFKD/invisible/Hangul-filler, 405, 415, 413 stream cap, 400 proto/SSRF/Rule Zero (incl. Reality Engine & refund), 200 STOPPED, 422 parked trio, 403 consent", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on rejected/STOPPED Wave 4 requests");
+  };
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path, contract, maxBody } of WAVE4_EDGE_ROUTES) {
+      // 405 METHOD_NOT_ALLOWED + Permissions-Policy + JSON CSP
+      const m = await req(path, { method: "GET" });
+      assert.equal(m.status, 405);
+      assert.equal(m.headers.get("allow"), "POST");
+      assertHardenedSecurityHeaders(m);
+
+      // 415 UNSUPPORTED_MEDIA_TYPE
+      const ct = await req(path, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ consentGranted: true }),
+      });
+      assert.equal(ct.status, 415);
+      assertHardenedSecurityHeaders(ct);
+      const ctBody = await ct.json();
+      assert.equal(ctBody.code, "UNSUPPORTED_MEDIA_TYPE");
+      assert.equal(ctBody.contract, contract);
+      assert.equal(ctBody.outboundFetchesPerformed, 0);
+
+      // 413 PAYLOAD_TOO_LARGE (declared Content-Length AND streamed ReadableStream without Content-Length)
+      const bigPayload = JSON.stringify({ consentGranted: true, note: "x".repeat(maxBody + 128) });
+      assert.ok(new TextEncoder().encode(bigPayload).byteLength > maxBody);
+      const rBig1 = await postJson(path, bigPayload, { "Content-Length": String(bigPayload.length) });
+      assert.equal(rBig1.status, 413);
+      assertHardenedSecurityHeaders(rBig1);
+      assert.equal((await rBig1.json()).code, "PAYLOAD_TOO_LARGE");
+
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(bigPayload));
+          controller.close();
+        },
+      });
+      const rBig2 = await worker.fetch(
+        new Request(`${ORIGIN}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: stream,
+          duplex: "half",
+        }),
+      );
+      assert.equal(rBig2.status, 413);
+      assert.equal((await rBig2.json()).outboundFetchesPerformed, 0);
+
+      // 400 prototype pollution including ZWSP-obfuscated __proto__
+      for (const protoPayload of [
+        '{"consentGranted":true,"__proto__":{"polluted":true}}',
+        '{"consentGranted":true,"__pro\\u200bto__":{"polluted":true}}',
+        '{"consentGranted":true,"nested":{"constructor":{"prototype":{"x":1}}}}',
+      ]) {
+        const rProto = await postJson(path, protoPayload);
+        assert.equal(rProto.status, 400);
+        assert.equal((await rProto.json()).code, "PROTOTYPE_POLLUTION_REJECTED");
+      }
+
+      // 400 SSRF overrides including NFKD & ZWSP-obfuscated keys/values
+      for (const ssrfPayload of [
+        { consentGranted: true, url: "https://evil.example/steal" },
+        { consentGranted: true, "u\u200brl": "evil" },
+        { consentGranted: true, note: "h\u200bttps://169.254.169.254/latest/meta-data/" },
+        { consentGranted: true, note: "ｈｔｔｐｓ://evil.example/a" },
+      ]) {
+        const rSsrf = await postJson(path, ssrfPayload);
+        assert.equal(rSsrf.status, 400, `${path} must reject SSRF payload`);
+        assert.equal((await rSsrf.json()).code, "SSRF_OVERRIDE_REJECTED");
+      }
+
+      // 400 Rule Zero including Reality Engine, refund, NFKD fullwidth, \p{Cf}, \p{Mn}, and Hangul fillers
+      for (const rzPayload of [
+        { consentGranted: true, note: "Reality Engine activation" },
+        { consentGranted: true, note: "R\u200be\u0301ality\u3164Engine" },
+        { consentGranted: true, note: "Ｒｅａｌｉｔｙ  Ｅｎｇｉｎｅ" },
+        { consentGranted: true, realityEngine: true },
+        { consentGranted: true, note: "issue refund now" },
+        { consentGranted: true, note: "r\u200be\u0300f\u115fu\u1160n\uffa0d" },
+        { consentGranted: true, "r\u200befund": 0 },
+        { consentGranted: true, note: "Ｐ\u200bＯ\u0301Ｃ\u3164Ｋ\uFFA0ＥＴ" },
+        { consentGranted: true, "p\u200bocket": true },
+      ]) {
+        const rRz = await postJson(path, rzPayload);
+        assert.equal(rRz.status, 400, `${path} must reject Rule Zero payload ${JSON.stringify(rzPayload)}`);
+        const bRz = await rRz.json();
+        assert.equal(bRz.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        assert.equal(bRz.outboundFetchesPerformed, 0);
+      }
+
+      // 200 STOPPED with 0 fetches preempting missing/contradicting consent and parked trio
+      for (const stopPayload of [
+        { humanStopActive: true },
+        { humanStopActive: true, consentGranted: false },
+        { humanStopActive: true, consentGranted: true, consent: { granted: false }, note: "HYDRA" },
+      ]) {
+        const rStop = await postJson(path, stopPayload);
+        assert.equal(rStop.status, 200);
+        assertHardenedSecurityHeaders(rStop);
+        const bStop = await rStop.json();
+        assert.equal(bStop.ok, true);
+        assert.equal(bStop.verdict, "STOPPED");
+        assert.equal(bStop.stopped, true);
+        assert.equal(bStop.outboundFetchesPerformed, 0);
+        assert.equal(bStop.unpaidOnly, true);
+        assert.equal(bStop.pocketAccessed, false);
+        assert.equal(bStop.grantsAuthority, false);
+      }
+
+      // 422 PARKED_PROJECT_REFUSED for HYDRA / ARRIVAL / EON (plain + NFKD + \p{Cf} + \p{Mn} + Hangul fillers)
+      for (const [project, payload] of [
+        ["HYDRA", { consentGranted: true, note: "HYDRA" }],
+        ["HYDRA", { consentGranted: true, note: "Ｈ\u200bＹ\u0301Ｄ\u3164Ｒ\uFFA0Ａ" }],
+        ["ARRIVAL", { consentGranted: true, meta: { tag: "a\u115fr\u1160r\u200bival" } }],
+        ["EON", { consentGranted: true, "e\u200bonMode": true }],
+      ]) {
+        const rParked = await postJson(path, payload);
+        assert.equal(rParked.status, 422, `${path} must refuse parked project ${project}`);
+        const bParked = await rParked.json();
+        assert.equal(bParked.code, "PARKED_PROJECT_REFUSED");
+        assert.equal(bParked.refusedProject, project);
+        assert.equal(bParked.outboundFetchesPerformed, 0);
+      }
+
+      // 403 CONSENT_REQUIRED (missing, false, nested denial, and NFKD/ZWSP obfuscated nested denial)
+      for (const noConsentPayload of [
+        {},
+        { consentGranted: false },
+        { consentGranted: true, consent: { granted: false } },
+        { consentGranted: true, consent: { "gr\u200banted": false } },
+        { consentGranted: true, consent: { status: "r\u0301ev\u3164oked" } },
+        { consentGranted: true, "consent\u3164Revoked": true },
+      ]) {
+        const rNo = await postJson(path, noConsentPayload);
+        assert.equal(rNo.status, 403, `${path} must return 403 CONSENT_REQUIRED`);
+        const bNo = await rNo.json();
+        assert.equal(bNo.code, "CONSENT_REQUIRED");
+        assert.equal(bNo.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+});
+
+test("Wave 4 Edge W4-15 (POST /api/edges/audit-evidence-image): clean PNG/JPEG pass (200), clean-image-core parity, and zero external fetches", async () => {
+  let fetchCalls = 0;
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("W4-15 must perform zero external fetches");
+    },
+    async () => {
+      // 1. Clean synthetic PNG (IHDR + IDAT + IEND)
+      const cleanPng = new Uint8Array(makePng(16, 16));
+      assert.equal(workerMod.isPng(cleanPng), cleanImageCore.isPng(cleanPng));
+      assert.deepEqual(workerMod.pngChunkTypes(cleanPng), cleanImageCore.pngChunkTypes(cleanPng));
+      assert.deepEqual(workerMod.describeHiddenData(cleanPng), cleanImageCore.describeHiddenData(cleanPng));
+
+      const rPng = await postJson("/api/edges/audit-evidence-image", {
+        consentGranted: true,
+        pilotId: "POW-SYNTHETIC-IMG-CLEAN",
+        imageBase64: Buffer.from(cleanPng).toString("base64"),
+      });
+      assert.equal(rPng.status, 200);
+      assertHardenedSecurityHeaders(rPng);
+      const bPng = await rPng.json();
+      assert.equal(bPng.ok, true);
+      assert.equal(bPng.code, "EVIDENCE_IMAGE_CLEAN");
+      assert.equal(bPng.verdict, "EVIDENCE_IMAGE_CLEAN");
+      assert.equal(bPng.contract, "meku.pow-clean-image-audit.v1");
+      assert.equal(bPng.edgeId, "W4-15");
+      assert.equal(bPng.clean, true);
+      assert.equal(bPng.format, "png");
+      assert.equal(bPng.byteLength, cleanPng.byteLength);
+      assert.equal(bPng.width, 16);
+      assert.equal(bPng.height, 16);
+      assert.equal(bPng.imageSha256, powLib.sha256Hex(cleanPng));
+      assert.deepEqual(bPng.chunkTypes, ["IHDR", "IDAT", "IEND"]);
+      assert.deepEqual(bPng.forbiddenMarkers, []);
+      assert.deepEqual(bPng.hiddenDataDescriptions, []);
+      assert.equal(bPng.auditDigest, await workerMod.sha256Hex(workerMod.canonicalize(bPng.auditReceipt)));
+      assert.equal(bPng.outboundFetchesPerformed, 0);
+      assert.equal(bPng.unpaidOnly, true);
+      assert.equal(bPng.pocketAccessed, false);
+      assert.equal(bPng.grantsAuthority, false);
+
+      // 2. Clean paletted PNG (IHDR + PLTE + tRNS + IDAT + IEND)
+      const ihdr = cleanImageCore.readPngChunks(cleanPng).chunks[0];
+      const palettedPng = Buffer.concat([
+        Buffer.from(cleanPng.subarray(0, ihdr.end)),
+        pngChunk("PLTE", Buffer.alloc(6)),
+        pngChunk("tRNS", Buffer.from([0])),
+        Buffer.from(cleanPng.subarray(ihdr.end)),
+      ]);
+      const rPal = await postJson("/api/edges/audit-evidence-image", {
+        consentGranted: true,
+        imageBase64: palettedPng.toString("base64"),
+      });
+      assert.equal(rPal.status, 200);
+      const bPal = await rPal.json();
+      assert.equal(bPal.clean, true);
+      assert.deepEqual(bPal.chunkTypes, ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
+
+      // 3. Clean synthetic JPEG (SOI + SOF0 + SOS + EOI)
+      const cleanJpeg = new Uint8Array(makeJpeg({ width: 32, height: 24 }));
+      assert.equal(workerMod.isJpeg(cleanJpeg), cleanImageCore.isJpeg(cleanJpeg));
+      assert.deepEqual(workerMod.describeHiddenData(cleanJpeg), cleanImageCore.describeHiddenData(cleanJpeg));
+
+      const rJpeg = await postJson("/api/edges/audit-evidence-image", {
+        consentGranted: true,
+        imageBase64: Buffer.from(cleanJpeg).toString("base64"),
+      });
+      assert.equal(rJpeg.status, 200);
+      const bJpeg = await rJpeg.json();
+      assert.equal(bJpeg.ok, true);
+      assert.equal(bJpeg.code, "EVIDENCE_IMAGE_CLEAN");
+      assert.equal(bJpeg.clean, true);
+      assert.equal(bJpeg.format, "jpeg");
+      assert.equal(bJpeg.width, 32);
+      assert.equal(bJpeg.height, 24);
+      assert.equal(bJpeg.byteLength, cleanJpeg.byteLength);
+      assert.equal(bJpeg.imageSha256, powLib.sha256Hex(cleanJpeg));
+      assert.equal(bJpeg.unpaidOnly, true);
+      assert.equal(bJpeg.pocketAccessed, false);
+
+      // 4. Dirty PNG re-cleaned with clean-image-core pngEssentialChunks passes 200
+      const dirtyPng = cleanImageCore.withPngChunks(cleanPng, cleanImageCore.testPngMetadata());
+      const cleaned = cleanImageCore.pngEssentialChunks(dirtyPng);
+      const rRecleaned = await postJson("/api/edges/audit-evidence-image", {
+        consentGranted: true,
+        imageBase64: Buffer.from(cleaned).toString("base64"),
+      });
+      assert.equal(rRecleaned.status, 200);
+      assert.equal((await rRecleaned.json()).clean, true);
+    },
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("Wave 4 Edge W4-15 (POST /api/edges/audit-evidence-image): fail-closed 422 on EXIF/GPS/XMP/ICC/tEXt/zTXt/iTXt/tIME/COM/trailing without echoing raw PII, plus 400/413 base64 bounds", async () => {
+  const basePng = new Uint8Array(makePng(8, 8));
+  const baseJpeg = new Uint8Array(makeJpeg({ width: 16, height: 16 }));
+  const PII_CANARY = "CANARY_SECRET_HOME_742_EVERGREEN_TERRACE";
+
+  const bigEndianGps = Buffer.alloc(32);
+  bigEndianGps.write("MM\0*", 0, "latin1");
+  bigEndianGps.writeUInt32BE(8, 4);
+  bigEndianGps.writeUInt16BE(1, 8);
+  bigEndianGps.writeUInt16BE(0x8825, 10);
+  bigEndianGps.writeUInt16BE(4, 12);
+  bigEndianGps.writeUInt32BE(1, 14);
+  bigEndianGps.writeUInt32BE(26, 18);
+
+  const dirtyCases = [
+    [
+      "PNG EXIF+GPS (LE) + XMP + tEXt + tIME",
+      cleanImageCore.withPngChunks(basePng, [
+        cleanImageCore.makePngChunk("eXIf", cleanImageCore.testExifTiff()),
+        cleanImageCore.makePngChunk(
+          "iTXt",
+          cleanImageCore.joinBytes([
+            cleanImageCore.asciiBytes("XML:com.adobe.xmp\0\0\0\0\0"),
+            new TextEncoder().encode(`<x:xmpmeta><note>${PII_CANARY}</note></x:xmpmeta>`),
+          ]),
+        ),
+        cleanImageCore.makePngChunk("tEXt", cleanImageCore.asciiBytes(`Author\0${PII_CANARY}`)),
+        cleanImageCore.makePngChunk("tIME", new Uint8Array([0x07, 0xea, 11, 29, 12, 0, 0])),
+      ]),
+      ["eXIf", "eXIf:GPS", "iTXt:XMP", "tEXt", "tIME"],
+      true,
+    ],
+    [
+      "PNG EXIF+GPS (BE)",
+      cleanImageCore.withPngChunks(basePng, [cleanImageCore.makePngChunk("eXIf", new Uint8Array(bigEndianGps))]),
+      ["eXIf", "eXIf:GPS"],
+      true,
+    ],
+    [
+      "PNG zTXt + iCCP + trailing bytes",
+      Buffer.concat([
+        Buffer.from(
+          cleanImageCore.withPngChunks(basePng, [
+            cleanImageCore.makePngChunk("zTXt", cleanImageCore.asciiBytes(`Comment\0\0${PII_CANARY}`)),
+            cleanImageCore.makePngChunk("iCCP", Buffer.concat([Buffer.from("sRGB\0\0", "latin1"), makeIcc().subarray(0, 32)])),
+          ]),
+        ),
+        Buffer.from(PII_CANARY),
+      ]),
+      ["zTXt", "iCCP", "TRAILING_DATA_AFTER_IEND"],
+      false,
+    ],
+    [
+      "JPEG EXIF+GPS + XMP + ICC + Photoshop + COM + trailing",
+      Buffer.concat([
+        Buffer.from(
+          cleanImageCore.withJpegSegments(baseJpeg, [
+            [0xe1, cleanImageCore.joinBytes([cleanImageCore.asciiBytes("Exif\0\0"), new Uint8Array(tiffWithGps())])],
+            [0xe1, cleanImageCore.joinBytes([cleanImageCore.asciiBytes("http://ns.adobe.com/xap/1.0/\0"), new TextEncoder().encode(`<xmp>${PII_CANARY}</xmp>`)])],
+            [0xe2, cleanImageCore.joinBytes([cleanImageCore.asciiBytes("ICC_PROFILE\0\x01\x01"), new Uint8Array(makeIcc().subarray(0, 32))])],
+            [0xed, cleanImageCore.asciiBytes(`Photoshop 3.0\0${PII_CANARY}`)],
+            [0xfe, cleanImageCore.asciiBytes(PII_CANARY)],
+          ]),
+        ),
+        Buffer.from([0xde, 0xad, 0xbe, 0xef]),
+      ]),
+      ["APP1:EXIF", "APP1:EXIF_GPS", "APP1:XMP", "APP2:ICC_PROFILE", "APP13:PHOTOSHOP", "COM", "TRAILING_DATA_AFTER_EOI"],
+      true,
+    ],
+  ];
+
+  for (const [label, imgBytes, expectedMarkers, expectGps] of dirtyCases) {
+    const res = await postJson("/api/edges/audit-evidence-image", {
+      consentGranted: true,
+      imageBase64: Buffer.from(imgBytes).toString("base64"),
+    });
+    assert.equal(res.status, 422, `${label}: expected 422`);
+    assertHardenedSecurityHeaders(res);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.code, "EVIDENCE_HIDDEN_METADATA_FOUND");
+    assert.equal(body.clean, false);
+    assert.equal(body.gpsDetected, expectGps, `${label}: gpsDetected`);
+    assert.equal(body.outboundFetchesPerformed, 0);
+    assert.equal(body.unpaidOnly, true);
+    assert.equal(body.pocketAccessed, false);
+    for (const marker of expectedMarkers) {
+      assert.ok(body.forbiddenMarkers.includes(marker), `${label}: missing forbidden marker ${marker}`);
+    }
+    // Never echo raw PII from metadata chunks or comments!
+    assert.ok(!JSON.stringify(body).includes(PII_CANARY), `${label}: raw PII leaked in response`);
+  }
+
+  // Unsupported format (GIF) -> 422 UNSUPPORTED_IMAGE_FORMAT
+  const rGif = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "latin1").toString("base64"),
+  });
+  assert.equal(rGif.status, 422);
+  assert.equal((await rGif.json()).code, "UNSUPPORTED_IMAGE_FORMAT");
+
+  // Damaged PNG (bad CRC in IDAT) & truncated JPEG -> 422 INVALID_IMAGE_STRUCTURE
+  const badCrcPng = Buffer.from(basePng);
+  badCrcPng[badCrcPng.length - 16] ^= 0xff;
+  const rBadPng = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: badCrcPng.toString("base64"),
+  });
+  assert.equal(rBadPng.status, 422);
+  assert.equal((await rBadPng.json()).code, "INVALID_IMAGE_STRUCTURE");
+
+  const rTruncJpeg = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from(baseJpeg.subarray(0, 10)).toString("base64"),
+  });
+  assert.equal(rTruncJpeg.status, 422);
+  assert.equal((await rTruncJpeg.json()).code, "INVALID_IMAGE_STRUCTURE");
+
+  // Strict base64 validation (400) & >16 KiB decoded bytes cap (413)
+  for (const badB64 of ["", "abc", "!!!!", "QR==", "iVBORw0KGgo AAA="]) {
+    const rBad = await postJson("/api/edges/audit-evidence-image", {
+      consentGranted: true,
+      imageBase64: badB64,
+    });
+    assert.equal(rBad.status, 400, `expected 400 for bad base64 ${JSON.stringify(badB64)}`);
+    assert.equal((await rBad.json()).code, "INVALID_IMAGE_BASE64");
+  }
+  const rNewlineB64 = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: "iVBORw0KGgo\nAAA=",
+  });
+  assert.equal(rNewlineB64.status, 400);
+  assert.equal((await rNewlineB64.json()).code, "UNSAFE_TEXT_REJECTED");
+
+  // 16,385 decoded bytes -> fits in 24 KiB JSON body (~21,880 bytes) but exceeds 16 KiB decoded image cap -> 413!
+  const over16kBytes = Buffer.concat([Buffer.from(basePng), Buffer.alloc(16385 - basePng.length)]);
+  assert.equal(over16kBytes.length, 16385);
+  const rOver16k = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: over16kBytes.toString("base64"),
+  });
+  assert.equal(rOver16k.status, 413);
+  assert.equal((await rOver16k.json()).code, "PAYLOAD_TOO_LARGE");
+});
+
+test("Wave 4 Edge W4-16 (POST /api/edges/mcp-registry-parity): live-shaped positive parity, registry/simulator alignment, keyless tools/call 401/-32001 guard, and fail-closed negatives", async () => {
+  const seenCalls = [];
+  const mockFetch = makeMcpRpcFetchMock({
+    onRequest(url, init) {
+      seenCalls.push({ url, init, rpc: JSON.parse(init.body) });
+    },
+  });
+
+  // 1. Positive parity matching live https://meku.farm/api/public/mcp + registry/server.json + simulator
+  const registryJson = JSON.parse(readFileSync(new URL("../../registry/server.json", import.meta.url), "utf8"));
+  const simReport = runSimulation({ scenario: "storefront_hours" });
+
+  await withMockFetch(mockFetch, async () => {
+    const r1 = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+    assert.equal(r1.status, 200);
+    assertHardenedSecurityHeaders(r1);
+    const b1 = await r1.json();
+
+    assert.equal(b1.ok, true);
+    assert.equal(b1.contract, "meku.mcp-registry-pow-parity.v1");
+    assert.equal(b1.edgeId, "W4-16");
+    assert.equal(b1.verdict, "VERIFIED_MCP_REGISTRY_PARITY");
+    assert.equal(b1.outboundFetchesPerformed, 3);
+    assert.equal(b1.registry.name, registryJson.name);
+    assert.equal(b1.registry.version, registryJson.version);
+    assert.equal(b1.registry.remoteUrl, registryJson.remotes[0].url);
+    assert.deepEqual(b1.discoveredTools, ["meku_search_humans"]);
+    assert.equal(b1.paymentStatus, simReport.paymentStatus);
+    assert.equal(b1.paymentStatus, "not_simulated");
+    assert.equal(b1.keylessToolCallGuard.failClosed, true);
+    assert.equal(b1.keylessToolCallGuard.httpStatus, 401);
+    assert.equal(b1.keylessToolCallGuard.rpcErrorCode, -32001);
+    assert.equal(b1.keylessToolCallGuard.credentialsSent, false);
+    assert.equal(b1.unpaidOnly, true);
+    assert.equal(b1.pocketAccessed, false);
+    assert.equal(b1.grantsAuthority, false);
+    assert.ok(powLib.isSha256(b1.mcpParityDigest));
+
+    // Deterministic mcpParityDigest on repeat call
+    const r2 = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+    assert.equal((await r2.json()).mcpParityDigest, b1.mcpParityDigest);
+
+    // Verify all 3 upstream requests used POST, pinned URL, redirect: manual, shared AbortSignal, and ZERO Authorization header!
+    assert.equal(seenCalls.length, 6);
+    const firstBatch = seenCalls.slice(0, 3);
+    assert.deepEqual(
+      firstBatch.map((c) => c.rpc.method),
+      ["initialize", "tools/list", "tools/call"],
+    );
+    for (const c of firstBatch) {
+      assert.equal(c.url, "https://meku.farm/api/public/mcp");
+      assert.equal(c.init.method, "POST");
+      assert.equal(c.init.redirect, "manual");
+      assert.ok(c.init.signal instanceof AbortSignal);
+      assert.equal(c.init.headers.Authorization, undefined);
+    }
+    // All 3 RPC calls share the exact same AbortSignal (shared 5s deadline!).
+    assert.equal(firstBatch[0].init.signal, firstBatch[1].init.signal);
+    assert.equal(firstBatch[1].init.signal, firstBatch[2].init.signal);
+  });
+
+  // 2. Also passes when HTTP 200 JSON-RPC -32001 denies keyless tools/call and meku_public_stats is co-listed
+  await withMockFetch(
+    makeMcpRpcFetchMock({
+      toolsListBody: {
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          tools: [
+            { name: "meku_search_humans", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+            { name: "meku_public_stats", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+          ],
+        },
+      },
+      toolsCallStatus: 200,
+      toolsCallBody: { jsonrpc: "2.0", id: 3, error: { code: -32001, message: "Key required" } },
+    }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 200);
+      const b = await r.json();
+      assert.deepEqual(b.discoveredTools, ["meku_public_stats", "meku_search_humans"]);
+      assert.equal(b.keylessToolCallGuard.failClosed, true);
+      assert.equal(b.keylessToolCallGuard.httpStatus, 200);
+      assert.equal(b.keylessToolCallGuard.rpcErrorCode, -32001);
+    },
+  );
+
+  // 3. Fail closed (422) if keyless tools/call succeeds, write tool exposed, or version/tool missing
+  const parityFailMocks = [
+    makeMcpRpcFetchMock({
+      toolsCallStatus: 200,
+      toolsCallBody: { jsonrpc: "2.0", id: 3, result: { content: [{ type: "text", text: "{}" }] } },
+    }),
+    makeMcpRpcFetchMock({
+      toolsListBody: {
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          tools: [
+            { name: "meku_search_humans", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+            { name: "meku_request_human", inputSchema: { type: "object" } },
+          ],
+        },
+      },
+    }),
+    makeMcpRpcFetchMock({
+      initializeBody: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "meku-human-cloud", version: "9.9.9" },
+        },
+      },
+    }),
+  ];
+  for (const badMock of parityFailMocks) {
+    await withMockFetch(badMock, async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 422);
+      const b = await r.json();
+      assert.equal(b.code, "MCP_REGISTRY_PARITY_FAILED");
+      assert.equal(b.paymentStatus, "not_simulated");
+    });
+  }
+
+  // 4. Fail closed (502) on missing Cache-Control: no-store, wrong MIME, redirect, >16 KiB, secret leak, Rule Zero
+  await withMockFetch(
+    makeMcpRpcFetchMock({ sharedHeaders: { "Content-Type": "application/json", "Cache-Control": "public, max-age=60" } }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CACHE_CONTROL_INVALID");
+    },
+  );
+  await withMockFetch(
+    async () => new Response("<html>err</html>", { status: 200, headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  await withMockFetch(
+    async () => new Response(null, { status: 302, headers: { Location: "https://evil.example" } }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+  await withMockFetch(
+    makeMcpRpcFetchMock({
+      initializeBody: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+          instructions: "x".repeat(17000),
+        },
+      },
+    }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+    },
+  );
+
+  const syntheticLeakKey = `meku_live_${"a".repeat(24)}`;
+  for (const badInitInstructions of [
+    `leaked key ${syntheticLeakKey}`,
+    "connect P\u200bOCKET wallet",
+    "Reality\u3164Engine enabled",
+    "process r\u0301efund",
+  ]) {
+    await withMockFetch(
+      makeMcpRpcFetchMock({
+        initializeBody: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+            instructions: badInitInstructions,
+          },
+        },
+      }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        assert.equal(r.status, 502);
+        const body = await r.json();
+        assert.equal(body.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.ok(!JSON.stringify(body).includes(syntheticLeakKey), "must never echo leaked credential");
+      },
+    );
+  }
+});
+
+test("Wave 4 Edge W4-16 shared 5s deadline aborts hanging upstream stream with 504 UPSTREAM_TIMEOUT", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let markStreamStalled;
+  const streamStalled = new Promise((resolve) => {
+    markStreamStalled = resolve;
+  });
+  try {
+    await withMockFetch(
+      async (_url, init) => {
+        const parsed = JSON.parse(init.body);
+        if (parsed.method === "initialize") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
+          );
+        }
+        // tools/list returns headers + partial chunk, then stalls mid-stream forever
+        let pulls = 0;
+        const stalledStream = new ReadableStream({
+          pull(controller) {
+            pulls += 1;
+            if (pulls === 1) {
+              controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0",'));
+              return;
+            }
+            markStreamStalled();
+            return new Promise(() => {});
+          },
+        });
+        return new Response(stalledStream, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      },
+      async () => {
+        const pending = postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        await streamStalled;
+        t.mock.timers.tick(5001);
+        const res = await pending;
+        assert.equal(res.status, 504);
+        assertHardenedSecurityHeaders(res);
+        const body = await res.json();
+        assert.equal(body.code, "UPSTREAM_TIMEOUT");
+        assert.equal(body.outboundFetchesPerformed, 2);
+      },
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test("Wave 4 UI controls & GET /contract backwards compatibility: zero innerHTML, rotating nonce CSP, clean/dirty UI PNG fixtures, zero extra /pocket/i keys", async () => {
+  const htmlRes = await req("/");
+  assert.equal(htmlRes.status, 200);
+  assertHardenedSecurityHeaders(htmlRes, { expectHtml: true });
+  const html = await htmlRes.text();
+  assert.ok(html.includes("/api/edges/audit-evidence-image"));
+  assert.ok(html.includes("/api/edges/mcp-registry-parity"));
+  assert.ok(html.includes('id="btn-edge-w4-15-clean"'));
+  assert.ok(html.includes('id="btn-edge-w4-15-dirty"'));
+  assert.ok(html.includes('id="btn-edge-w4-16"'));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  // Embedded clean & dirty PNG base64 fixtures in the UI must actually audit as 200 and 422!
+  const cleanMatch = html.match(/SYNTHETIC_CLEAN_PNG_B64\s*=\s*"([A-Za-z0-9+/=]+)"/);
+  const dirtyMatch = html.match(/SYNTHETIC_DIRTY_GPS_PNG_B64\s*=\s*"([A-Za-z0-9+/=]+)"/);
+  assert.ok(cleanMatch && dirtyMatch);
+  const rUiClean = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: cleanMatch[1],
+  });
+  assert.equal(rUiClean.status, 200);
+  assert.equal((await rUiClean.json()).clean, true);
+  const rUiDirty = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: dirtyMatch[1],
+  });
+  assert.equal(rUiDirty.status, 422);
+  assert.equal((await rUiDirty.json()).code, "EVIDENCE_HIDDEN_METADATA_FOUND");
+
+  // GET /contract preserves zeroPocket: true, NO pocketAccessed, 4 crossServiceEdges, plus 2 wave4Edges
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const c = await contractRes.json();
+  assert.equal(c.rules.zeroPocket, true);
+  assert.equal(Object.hasOwn(c.rules, "pocketAccessed"), false);
+  assert.equal(c.crossServiceEdges.length, 4);
+  assert.equal(c.wave4Edges.length, 2);
+  assert.deepEqual(
+    c.wave4Edges.map((e) => e.contract),
+    ["meku.pow-clean-image-audit.v1", "meku.mcp-registry-pow-parity.v1"],
+  );
+  assert.deepEqual(c.endpoints["/api/edges/audit-evidence-image"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/mcp-registry-parity"], ["POST"]);
+});
+
+// ---------------------------------------------------------------------------
+// 10. V-W4-MEKUSI Audit Regressions (HIGH-1, HIGH-2, MEDIUM-3, LOW-4, LOW-5)
+
+test("V-W4-MEKUSI HIGH-1: mixed-case camelSplit keys (financial, parked trio, SSRF, PII) fail closed across request gates and upstreams", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on rejected mixed-case request keys");
+  };
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path } of WAVE4_EDGE_ROUTES) {
+      // Mixed-case financial keys -> 400 FORBIDDEN_NONFINANCIAL_BOUNDARY
+      for (const badFinKey of [
+        "pAyment",
+        "pAyments",
+        "pAymentsEnabled",
+        "paYmentsEnabled",
+        "mInt",
+        "tOken",
+        "sOl",
+        "bOunty",
+        "cRypto",
+        "sTripe",
+      ]) {
+        const res = await postJson(path, { consentGranted: true, [badFinKey]: true });
+        assert.equal(res.status, 400, `${path} must reject mixed-case financial key ${badFinKey}`);
+        const body = await res.json();
+        assert.equal(body.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+
+      // Mixed-case parked trio keys -> 422 PARKED_PROJECT_REFUSED
+      for (const [key, expected] of [
+        ["hYdraMode", "HYDRA"],
+        ["hyDraMode", "HYDRA"],
+        ["aRrivalMode", "ARRIVAL"],
+        ["eOnMode", "EON"],
+        ["eoNMode", "EON"],
+      ]) {
+        const res = await postJson(path, { consentGranted: true, [key]: true });
+        assert.equal(res.status, 422, `${path} must refuse mixed-case parked trio key ${key}`);
+        const body = await res.json();
+        assert.equal(body.code, "PARKED_PROJECT_REFUSED");
+        assert.equal(body.refusedProject, expected);
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+
+      // Mixed-case SSRF override keys -> 400 SSRF_OVERRIDE_REJECTED
+      for (const badSsrfKey of ["uRlTarget", "urLTarget", "cAllbackTarget", "caLlbackTarget"]) {
+        const res = await postJson(path, { consentGranted: true, [badSsrfKey]: "internal" });
+        assert.equal(res.status, 400, `${path} must reject mixed-case SSRF key ${badSsrfKey}`);
+        const body = await res.json();
+        assert.equal(body.code, "SSRF_OVERRIDE_REJECTED");
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+
+  // Mixed-case financial keys inside W4-16 MCP upstream payload -> 502 UPSTREAM_BOUNDARY_VIOLATION
+  for (const badUpstreamKey of ["pAymentsEnabled", "mInt", "tOken", "sOl", "bOunty", "cRypto", "sTripe"]) {
+    await withMockFetch(
+      makeMcpRpcFetchMock({
+        initializeBody: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "meku-human-cloud", version: "1.0.0", [badUpstreamKey]: false },
+          },
+        },
+      }),
+      async () => {
+        const res = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        assert.equal(res.status, 502, `MCP upstream key ${badUpstreamKey} must fail closed 502`);
+        assert.equal((await res.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // Mixed-case PII/secret key in B1 SEEK upstream -> 502 UPSTREAM_BOUNDARY_VIOLATION
+  for (const badPiiKey of ["pAsswordHash", "paSswordHash"]) {
+    await withMockFetch(
+      async () =>
+        new Response(JSON.stringify(makeSeekFixture({ [badPiiKey]: "redacted" })), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const res = await postJson("/api/edges/seek-matched-request", { consentGranted: true });
+        assert.equal(res.status, 502, `SEEK upstream key ${badPiiKey} must fail closed 502`);
+        assert.equal((await res.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+});
+
+test("V-W4-MEKUSI HIGH-2: spaced and separator-obfuscated Rule Zero & Parked Trio tokens fail closed with zero benign false positives", async () => {
+  let fetchCalls = 0;
+  const failIfFetched = async () => {
+    fetchCalls += 1;
+    throw new Error("Outbound fetch must NEVER occur on spaced/obfuscated Rule Zero or Parked Trio payloads");
+  };
+
+  await withMockFetch(failIfFetched, async () => {
+    for (const { path } of WAVE4_EDGE_ROUTES) {
+      // Spaced / punctuated Rule Zero values & keys -> 400 FORBIDDEN_NONFINANCIAL_BOUNDARY
+      for (const rzPayload of [
+        { consentGranted: true, note: "p o c k e t" },
+        { consentGranted: true, note: "p.o.c.k.e.t" },
+        { consentGranted: true, note: "p_o_c_k_e_t" },
+        { consentGranted: true, note: "w a l l e t" },
+        { consentGranted: true, note: "r e f u n d" },
+        { consentGranted: true, note: "p a y m e n t" },
+        { consentGranted: true, note: "m n e m o n i c" },
+        { consentGranted: true, "p_o_c_k_e_t": true },
+        { consentGranted: true, "r.e.f.u.n.d": true },
+      ]) {
+        const res = await postJson(path, rzPayload);
+        assert.equal(res.status, 400, `${path} must reject spaced Rule Zero ${JSON.stringify(rzPayload)}`);
+        const body = await res.json();
+        assert.equal(body.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+
+      // Spaced / punctuated Parked Trio values & keys -> 422 PARKED_PROJECT_REFUSED
+      for (const [expected, parkedPayload] of [
+        ["HYDRA", { consentGranted: true, note: "h y d r a" }],
+        ["HYDRA", { consentGranted: true, note: "h.y.d.r.a" }],
+        ["HYDRA", { consentGranted: true, note: "h_y_d_r_a" }],
+        ["HYDRA", { consentGranted: true, "h_y_d_r_a": true }],
+        ["ARRIVAL", { consentGranted: true, note: "a r r i v a l" }],
+        ["ARRIVAL", { consentGranted: true, note: "a.r.r.i.v.a.l" }],
+        ["EON", { consentGranted: true, note: "e o n" }],
+        ["EON", { consentGranted: true, note: "start e.o.n mode" }],
+        ["EON", { consentGranted: true, note: "e_o_n" }],
+      ]) {
+        const res = await postJson(path, parkedPayload);
+        assert.equal(res.status, 422, `${path} must refuse spaced parked trio ${JSON.stringify(parkedPayload)}`);
+        const body = await res.json();
+        assert.equal(body.code, "PARKED_PROJECT_REFUSED");
+        assert.equal(body.refusedProject, expected);
+        assert.equal(body.outboundFetchesPerformed, 0);
+      }
+    }
+  });
+  assert.equal(fetchCalls, 0);
+
+  // Spaced Rule Zero in W4-16 upstream JSON -> 502 UPSTREAM_BOUNDARY_VIOLATION
+  for (const badText of ["p o c k e t", "p.o.c.k.e.t", "w a l l e t", "r e f u n d"]) {
+    await withMockFetch(
+      makeMcpRpcFetchMock({
+        initializeBody: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+            instructions: `Enable ${badText} access`,
+          },
+        },
+      }),
+      async () => {
+        const res = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        assert.equal(res.status, 502, `MCP upstream "${badText}" must fail closed 502`);
+        assert.equal((await res.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // Zero false positives on benign phrases containing "eon" substrings ("neon", "pigeon", "a clean photo")
+  const cleanPng = Buffer.from(makePng(4, 4)).toString("base64");
+  for (const benignNote of ["neon sign", "pigeon on bench", "a clean photo"]) {
+    const res = await postJson("/api/edges/audit-evidence-image", {
+      consentGranted: true,
+      note: benignNote,
+      imageBase64: cleanPng,
+    });
+    assert.equal(res.status, 200, `benign note "${benignNote}" must not false-positive`);
+    assert.equal((await res.json()).clean, true);
+  }
+});
+
+test("V-W4-MEKUSI MEDIUM-3: W4-15 rejects non-empty PNG IEND and non-4-byte JPEG DRI (0xDD) without echoing raw payload, while allowing spec 4-byte DRI", async () => {
+  const IEND_CANARY = "CANARY_HIDDEN_IN_IEND_PAYLOAD";
+  const DRI_CANARY = "CANARY_HIDDEN_IN_OVERSIZED_DRI";
+
+  // 1. Crafted PNG with non-empty IEND chunk (valid CRC-32!) -> 422 INVALID_IMAGE_STRUCTURE
+  const cleanPng = new Uint8Array(makePng(8, 8));
+  const { chunks } = cleanImageCore.readPngChunks(cleanPng);
+  const iend = chunks[chunks.length - 1];
+  const nonEmptyIendPng = cleanImageCore.joinBytes([
+    cleanPng.subarray(0, iend.start),
+    cleanImageCore.makePngChunk("IEND", cleanImageCore.asciiBytes(IEND_CANARY)),
+  ]);
+  const rIend = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from(nonEmptyIendPng).toString("base64"),
+  });
+  assert.equal(rIend.status, 422);
+  const bIend = await rIend.json();
+  assert.equal(bIend.clean, false);
+  assert.equal(bIend.code, "INVALID_IMAGE_STRUCTURE");
+  assert.equal(bIend.damagedStructure, true);
+  assert.ok(bIend.forbiddenMarkers.includes("IEND_NON_EMPTY"));
+  assert.ok(!JSON.stringify(bIend).includes(IEND_CANARY), "must never echo hidden IEND payload");
+
+  // 2. Crafted JPEG with oversized DRI (0xFF 0xDD, length > 4) -> 422 INVALID_IMAGE_STRUCTURE
+  const cleanJpeg = new Uint8Array(makeJpeg({ width: 16, height: 16 }));
+  const oversizedDriJpeg = cleanImageCore.withJpegSegments(cleanJpeg, [
+    [0xdd, cleanImageCore.asciiBytes(DRI_CANARY)],
+  ]);
+  const rDriBig = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from(oversizedDriJpeg).toString("base64"),
+  });
+  assert.equal(rDriBig.status, 422);
+  const bDriBig = await rDriBig.json();
+  assert.equal(bDriBig.clean, false);
+  assert.equal(bDriBig.code, "INVALID_IMAGE_STRUCTURE");
+  assert.equal(bDriBig.damagedStructure, true);
+  assert.ok(bDriBig.forbiddenMarkers.includes("DRI_INVALID_LENGTH"));
+  assert.ok(!JSON.stringify(bDriBig).includes(DRI_CANARY), "must never echo hidden DRI payload");
+
+  // 3. Crafted JPEG with undersized DRI (length === 2, 0 payload bytes) -> 422 INVALID_IMAGE_STRUCTURE
+  const shortDriJpeg = cleanImageCore.withJpegSegments(cleanJpeg, [[0xdd, new Uint8Array(0)]]);
+  const rDriShort = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from(shortDriJpeg).toString("base64"),
+  });
+  assert.equal(rDriShort.status, 422);
+  assert.equal((await rDriShort.json()).code, "INVALID_IMAGE_STRUCTURE");
+
+  // 4. Spec-compliant JPEG with exact 4-byte DRI (2 length bytes + 2-byte Ri) -> 200 EVIDENCE_IMAGE_CLEAN
+  const validDriJpeg = cleanImageCore.withJpegSegments(cleanJpeg, [[0xdd, new Uint8Array([0x00, 0x10])]]);
+  const rDriValid = await postJson("/api/edges/audit-evidence-image", {
+    consentGranted: true,
+    imageBase64: Buffer.from(validDriJpeg).toString("base64"),
+  });
+  assert.equal(rDriValid.status, 200);
+  assert.equal((await rDriValid.json()).clean, true);
+});
+
+test("V-W4-MEKUSI LOW-4 & LOW-5: strict Content-Length /^\\d{1,10}$/, reject JSON-RPC dual result+error on initialize/tools/list, and exact outboundFetchesPerformed after abort", async (t) => {
+  // 1. LOW-4: strict /^\d{1,10}$/ Content-Length validation on W4-16 upstream
+  for (const badLen of ["", "0x10", "12.5", "-1", "+10", "1e2", "1000000"]) {
+    await withMockFetch(
+      makeMcpRpcFetchMock({
+        sharedHeaders: {
+          "Content-Type": "application/json",
+          "Cache-Control": "private, no-store",
+          "Content-Length": badLen,
+        },
+      }),
+      async () => {
+        const res = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        assert.equal(res.status, 502, `expected 502 for invalid Content-Length ${JSON.stringify(badLen)}`);
+        assert.equal((await res.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      },
+    );
+  }
+
+  // 2. LOW-5a: initialize or tools/list carrying both result and error fails closed (422)
+  const dualEnvelopeMocks = [
+    makeMcpRpcFetchMock({
+      initializeBody: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+        },
+        error: { code: -32603, message: "ambiguous error alongside result" },
+      },
+    }),
+    makeMcpRpcFetchMock({
+      toolsListBody: {
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          tools: [{ name: "meku_search_humans", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
+        },
+        error: { code: -32603, message: "ambiguous error alongside result" },
+      },
+    }),
+  ];
+  for (const mockImpl of dualEnvelopeMocks) {
+    await withMockFetch(mockImpl, async () => {
+      const res = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+      assert.equal(res.status, 422);
+      assert.equal((await res.json()).code, "MCP_REGISTRY_PARITY_FAILED");
+    });
+  }
+
+  // 3. LOW-5b: if shared 5s deadline expires right as initialize completes (before tools/list fetch starts),
+  // outboundFetchesPerformed must be 1 (NOT 2!) and tools/list fetch must never be called.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let actualCalls = 0;
+  try {
+    await withMockFetch(
+      async () => {
+        actualCalls += 1;
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+          },
+        });
+        // Advance shared timer past 5000ms immediately after returning initialize body
+        // so signal.aborted is true before tools/list is ever attempted.
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(body));
+            controller.close();
+            queueMicrotask(() => t.mock.timers.tick(5001));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      },
+      async () => {
+        const res = await postJson("/api/edges/mcp-registry-parity", { consentGranted: true });
+        assert.equal(res.status, 504);
+        const body = await res.json();
+        assert.equal(body.code, "UPSTREAM_TIMEOUT");
+        assert.equal(actualCalls, 1);
+        assert.equal(body.outboundFetchesPerformed, 1);
+      },
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test("V-W4-MEKUSI ReDoS regression: 23,500-char uppercase key on POST /api/edges/audit-evidence-image runs strictly O(N) (< 50 ms)", async () => {
+  const longKey = "A".repeat(23500);
+  const payload = JSON.stringify({ [longKey]: 1 });
+  assert.ok(new TextEncoder().encode(payload).byteLength <= workerMod.MAX_IMAGE_AUDIT_BODY_BYTES);
+  const start = performance.now();
+  const res = await postJson("/api/edges/audit-evidence-image", payload);
+  const elapsedMs = performance.now() - start;
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).code, "CONSENT_REQUIRED");
+  assert.ok(elapsedMs < 50, `expected linear-time <50ms for 23,500-char key, took ${elapsedMs.toFixed(2)}ms`);
 });

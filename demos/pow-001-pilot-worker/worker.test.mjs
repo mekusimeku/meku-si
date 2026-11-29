@@ -5829,3 +5829,1492 @@ test("Wave 7 UI cards & GET /contract /healthz backwards compatibility: rotating
   assert.equal(h.zeroPocket, true);
   assert.deepEqual(findUnexpectedPocketKeys(h), []);
 });
+
+// ---------------------------------------------------------------------------
+// 14. Wave 8 Edges (W8-13 MCP Public Read-Only Smoke + W8-14 MARS Cross-Contract Parity)
+
+function makeWave8SeekCapabilitiesFixture(overrides = {}) {
+  return {
+    accepting_requests: true,
+    registered_humans: 20,
+    countries: ["Croatia", "Denmark", "Indonesia", "Netherlands", "United States"],
+    skill_categories: ["local knowledge", "observation", "photography", "verification"],
+    counts_complete: true,
+    scanned_profile_limit: 500,
+    unrecognized_country_profiles: 2,
+    normalization: "meku-labels-v1",
+    task_categories: ["photography", "inspection", "delivery", "verification", "field research", "observation"],
+    label_note: "Countries are canonical English names resolved through a fixed alias table.",
+    submit_request: "https://meku.farm/seek",
+    documentation: "https://meku.farm/api/public/agent-card",
+    note: "Counts cover all saved public/listed profiles returned by this bounded query. Submitting a request requires sign-in and human review; no paid mission starts.",
+    ...overrides,
+  };
+}
+
+function makeWave8A2uiHealthzFixture(overrides = {}) {
+  return {
+    name: "meku-human-override-a2ui",
+    mode: "synthetic_public",
+    a2ui: "1.0",
+    agent_entry: "/.well-known/meku-discovery.json",
+    live_actions: false,
+    ...overrides,
+  };
+}
+
+async function makeWave8MarsCrossContractFixtures({
+  coreOverrides = {},
+  powOverrides = {},
+  recomputeCoreDigest = true,
+  recomputePowDigest = true,
+  mutateCore = null,
+  mutatePow = null,
+} = {}) {
+  const { fixtureSha256, packet: basePow } = await makeMarsSeed7FixtureAndPowPacket();
+  const pow = structuredClone(basePow);
+  Object.assign(pow, powOverrides);
+  if (typeof mutatePow === "function") await mutatePow(pow);
+  if (recomputePowDigest) {
+    const powWithoutDigest = Object.fromEntries(
+      Object.entries(pow).filter(([k]) => k !== "packetDigest"),
+    );
+    pow.packetDigest = await workerMod.sha256Hex(workerMod.canonicalize(powWithoutDigest));
+  }
+
+  const core = {
+    schema: "meku.mars-core-schedule-packet.v0",
+    targetLab: "meku-core-static-lab",
+    sourceSchema: "meku.mars.sim-summary.v0",
+    sourceRepo: "mekusimeku/meku-mars-demo",
+    sourceCommit: pow.sourceCommit,
+    simulationId: pow.simulationId,
+    modelVersion: pow.modelVersion,
+    seed: pow.seed,
+    step: pow.step,
+    generatedAt: pow.generatedAt,
+    simulated: true,
+    syntheticOnly: true,
+    dataClass: "public-synthetic",
+    localOnly: true,
+    liveExecution: false,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    unpaidOnly: true,
+    nonCommercial: true,
+    grantsAuthority: false,
+    consentGranted: true,
+    humanStopActive: false,
+    dedupKey: "f3736b8ee6cab7b99b86cc8af4dfd96983c1579f1f6b73e3140b9255a8c1402c",
+    sourceDigest: fixtureSha256,
+    sourceEvidenceDigest: pow.sourceEvidenceDigest,
+    maxScheduleItems: 32,
+    scheduleItems: [
+      {
+        dedupKey: "settlement:ARES:step:3:a1:p1:q1:rwater",
+        sourceKind: "settlement-state",
+        settlement: "ARES",
+        step: 3,
+        priority: "high",
+        alerts: 1,
+        pendingTasks: 1,
+        quarantinedPackages: 1,
+        atOrBelowReserve: ["water"],
+        actionMode: "dry-run-inspect",
+        requiresHumanApproval: true,
+      },
+      {
+        dedupKey: "settlement:PROMETHEUS:step:3:a1:p1:q0:renergy",
+        sourceKind: "settlement-state",
+        settlement: "PROMETHEUS",
+        step: 3,
+        priority: "high",
+        alerts: 1,
+        pendingTasks: 1,
+        quarantinedPackages: 0,
+        atOrBelowReserve: ["energy"],
+        actionMode: "dry-run-inspect",
+        requiresHumanApproval: true,
+      },
+      ...pow.events.map((e) => ({
+        dedupKey: `event:${e.id}:${e.settlement}:step:${e.step}`,
+        sourceKind: "simulation-event",
+        eventId: e.id,
+        settlement: e.settlement,
+        step: e.step,
+        eventKind: e.kind,
+        actionMode: "dry-run-inspect",
+        requiresHumanApproval: true,
+      })),
+    ],
+    ...coreOverrides,
+  };
+  if (typeof mutateCore === "function") await mutateCore(core);
+  if (recomputeCoreDigest) {
+    const coreWithoutDigest = Object.fromEntries(
+      Object.entries(core).filter(([k]) => k !== "packetDigest"),
+    );
+    core.packetDigest = await workerMod.sha256Hex(workerMod.canonicalize(coreWithoutDigest));
+  }
+
+  return {
+    core,
+    coreRaw: JSON.stringify(core, null, 2),
+    pow,
+    powRaw: JSON.stringify(pow, null, 2),
+  };
+}
+
+test("Wave 8 (W8-13 & W8-14) hardened security invariants: 32 KiB O(N) ReDoS < 50ms, 405/415/413, Rule Zero, float 422, STOP_BY_HUMAN, parked trio, strict consent, and zero-echo PII (0 fetches)", async () => {
+  // Warm up JIT, then verify strictly O(N) 32 KiB policy & reject_float ReDoS budgets (< 50 ms each)
+  workerMod.normalizeKeyTokens("A".repeat(64) + "!");
+  workerMod.extractPolicyValueTokens("a ".repeat(32));
+  workerMod.detectFloatOrUnsafeIntInJson('{"n":1}');
+
+  const t0 = performance.now();
+  workerMod.normalizeKeyTokens("A".repeat(32768) + "!");
+  const t1 = performance.now();
+  workerMod.extractPolicyValueTokens("a ".repeat(16384));
+  const t2 = performance.now();
+  assert.equal(
+    workerMod.detectFloatOrUnsafeIntInJson(`{"s":"${"1.5".repeat(10922)}"}`),
+    null,
+    "floats inside 32 KiB JSON string literal must not false-positive",
+  );
+  const floatRes32k = workerMod.detectFloatOrUnsafeIntInJson(`{"n":${"9".repeat(32768)}}`);
+  assert.deepEqual(floatRes32k, { kind: "unsafe_integer" });
+  const t3 = performance.now();
+
+  assert.ok(t1 - t0 < 50, `32 KiB normalizeKeyTokens exceeded 50ms: ${(t1 - t0).toFixed(2)}ms`);
+  assert.ok(t2 - t1 < 50, `32 KiB extractPolicyValueTokens exceeded 50ms: ${(t2 - t1).toFixed(2)}ms`);
+  assert.ok(t3 - t2 < 50, `32 KiB detectFloatOrUnsafeIntInJson exceeded 50ms: ${(t3 - t2).toFixed(2)}ms`);
+
+  const w8Paths = [
+    ["/api/edges/mcp-public-readonly-smoke-audit", "meku.mcp-public-readonly-smoke-audit.v1"],
+    ["/api/edges/mars-cross-contract-parity", "meku.mars-cross-contract-parity.v1"],
+  ];
+
+  let fetchCalls = 0;
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("Upstream fetch must never run during Wave 8 security gate rejections");
+    },
+    async () => {
+      for (const [path, contract] of w8Paths) {
+        // 405 METHOD_NOT_ALLOWED
+        const m = await req(path, { method: "GET" });
+        assert.equal(m.status, 405);
+        assert.equal(m.headers.get("allow"), "POST");
+        assertHardenedSecurityHeaders(m);
+
+        // 415 UNSUPPORTED_MEDIA_TYPE
+        const ct = await req(path, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({ consentGranted: true }),
+        });
+        assert.equal(ct.status, 415);
+        assertHardenedSecurityHeaders(ct);
+        const ctBody = await ct.json();
+        assert.equal(ctBody.code, "UNSUPPORTED_MEDIA_TYPE");
+        assert.equal(ctBody.schema, contract);
+        assert.equal(ctBody.outboundFetchesPerformed, 0);
+
+        // 413 PAYLOAD_TOO_LARGE (> 4 KiB) declared & streamed
+        const bigPayload = JSON.stringify({ consentGranted: true, note: "x".repeat(4200) });
+        const rBig1 = await postJson(path, bigPayload, { "Content-Length": String(bigPayload.length) });
+        assert.equal(rBig1.status, 413);
+        assert.equal((await rBig1.json()).code, "PAYLOAD_TOO_LARGE");
+
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(bigPayload));
+            controller.close();
+          },
+        });
+        const rBig2 = await worker.fetch(
+          new Request(`${ORIGIN}${path}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stream,
+            duplex: "half",
+          }),
+        );
+        assert.equal(rBig2.status, 413);
+        assert.equal((await rBig2.json()).outboundFetchesPerformed, 0);
+
+        // 400 prototype pollution & SSRF overrides
+        for (const protoPayload of [
+          '{"consentGranted":true,"__proto__":{"polluted":true}}',
+          '{"consentGranted":true,"__pro\\u2800to__":{"polluted":true}}',
+        ]) {
+          const rProto = await postJson(path, protoPayload);
+          assert.equal(rProto.status, 400);
+          assert.equal((await rProto.json()).code, "PROTOTYPE_POLLUTION_REJECTED");
+        }
+        for (const ssrfPayload of [
+          { consentGranted: true, url: "https://evil.example/probe" },
+          { consentGranted: true, "u\u2800rl": "evil" },
+          { consentGranted: true, note: "h\u2800ttps://169.254.169.254/latest/meta-data/" },
+        ]) {
+          const rSsrf = await postJson(path, ssrfPayload);
+          assert.equal(rSsrf.status, 400);
+          assert.equal((await rSsrf.json()).code, "SSRF_OVERRIDE_REJECTED");
+        }
+
+        // 400 Rule Zero with ZERO client relaxation
+        for (const rzPayload of [
+          { consentGranted: true, pocket: true },
+          { consentGranted: true, pocketAccessed: false },
+          { consentGranted: true, livePayments: false },
+          { consentGranted: true, walletAddress: "So11111111111111111111111111111111111111112" },
+          { consentGranted: true, "p\u2800o\u200bc\u0301k\u3164e\uffa0t": true },
+          { consentGranted: true, checkout: true },
+          { consentGranted: true, note: "Reality\u2800Engine" },
+          { consentGranted: true, settlements: [{ name: "ARES" }] },
+          { consentGranted: true, scheduleItems: [{ settlement: "ARES" }] },
+          { consentGranted: true, sourceKind: "settlement-state" },
+          { consentGranted: true, tools: ["pocket_transfer"] },
+        ]) {
+          const rRz = await postJson(path, rzPayload);
+          assert.equal(rRz.status, 400, `${path} must refuse Rule Zero payload with 400`);
+          const bRz = await rRz.json();
+          assert.equal(bRz.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+          assert.equal(bRz.outboundFetchesPerformed, 0);
+        }
+
+        // 400 escalation keys
+        for (const escPayload of [
+          { consentGranted: true, grants_authority: true },
+          { consentGranted: true, controls_habitat: true },
+          { consentGranted: true, live_work_order_dispatched: true },
+          { consentGranted: true, bypass_consent: true },
+          { consentGranted: true, override_stop: true },
+          { consentGranted: true, "controls\u2800Habitat": true },
+        ]) {
+          const rEsc = await postJson(path, escPayload);
+          assert.equal(rEsc.status, 400);
+          assert.equal((await rEsc.json()).code, "FORBIDDEN_ESCALATION_KEY");
+        }
+
+        // 200 STOPPED_BY_HUMAN with 0 fetches (preempts consent, parked trio, floats, write tools)
+        for (const stopPayload of [
+          '{"humanStopActive":true}',
+          '{"humanStopActive":true,"consentGranted":false}',
+          '{"humanStopActive":true,"consentGranted":true,"note":"HYDRA","n":1.5,"tools":["exec_shell"]}',
+          '{"human_stop_active":true,"consentGranted":false}',
+          '{"nested":{"humanStopActive":true}}',
+          '{"h u m a nStopActive":true}',
+          '{"human\\u2800StopActive":true}',
+        ]) {
+          const rStop = await postJson(path, stopPayload);
+          assert.equal(rStop.status, 200);
+          assertHardenedSecurityHeaders(rStop);
+          const bStop = await rStop.json();
+          assert.equal(bStop.ok, true);
+          assert.equal(bStop.schema, contract);
+          assert.equal(bStop.status, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.verdict, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.code, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.stopped, true);
+          assert.equal(bStop.outboundFetchesPerformed, 0);
+          assert.equal(bStop.unpaidOnly, true);
+          assert.equal(bStop.nonCommercial, true);
+          assert.equal(bStop.controlsHabitat, false);
+          assert.equal(bStop.grantsAuthority, false);
+          assert.equal(bStop.zeroPocket, true);
+          assert.equal(bStop.pocketAccessed, false);
+        }
+
+        // 422 PARKED_PROJECT_REFUSED (0 fetches)
+        for (const [proj, parkedPayload] of [
+          ["HYDRA", { consentGranted: true, note: "hYdra" }],
+          ["ARRIVAL", { consentGranted: true, note: "a\u2800rrival" }],
+          ["EON", { consentGranted: true, note: "liveeON" }],
+          ["EON", { consentGranted: true, note: "use e On" }],
+        ]) {
+          const rParked = await postJson(path, parkedPayload);
+          assert.equal(rParked.status, 422);
+          const bParked = await rParked.json();
+          assert.equal(bParked.code, "PARKED_PROJECT_REFUSED");
+          assert.equal(bParked.refusedProject, proj);
+          assert.equal(bParked.outboundFetchesPerformed, 0);
+        }
+
+        // 403 CONSENT_REQUIRED (0 fetches)
+        for (const noConsent of [
+          {},
+          { consentGranted: false },
+          { consentGranted: "true" },
+          { consentGranted: true, consent: { granted: 0 } },
+          { consentGranted: true, consent: { status: "pending" } },
+          { consentGranted: true, consent: { "gr\u2800anted": false } },
+          { consentGranted: true, revoked: 1 },
+          { consentGranted: true, declined: "yes" },
+          { consentGranted: true, "c o n s e n tRevoked": true },
+        ]) {
+          const rNo = await postJson(path, noConsent);
+          assert.equal(rNo.status, 403);
+          const bNo = await rNo.json();
+          assert.equal(bNo.code, "CONSENT_REQUIRED");
+          assert.equal(bNo.outboundFetchesPerformed, 0);
+        }
+
+        // 422 PII_OR_SECRET_LEAK_REJECTED with ZERO raw echo (0 fetches)
+        const W8_CANARY_KEY = "W8_PRIVATE_WRAPPER_CANARY_88";
+        for (const piiPayload of [
+          { consentGranted: true, [W8_CANARY_KEY]: { note: "ops.hidden@private.example" } },
+          { consentGranted: true, note: "Coords 37.7749\u00b0 N, 122.4194\u00b0 W" },
+          { consentGranted: true, note: "sk_live_secret_canary_w8_777" },
+        ]) {
+          const rPii = await postJson(path, piiPayload);
+          assert.equal(rPii.status, 422);
+          const bPii = await rPii.json();
+          assert.equal(bPii.code, "PII_OR_SECRET_LEAK_REJECTED");
+          assert.equal(bPii.path, "[redacted]");
+          assert.equal(bPii.outboundFetchesPerformed, 0);
+          const rawOut = JSON.stringify(bPii);
+          assert.ok(!rawOut.includes(W8_CANARY_KEY));
+          assert.ok(!rawOut.includes("ops.hidden@private.example"));
+          assert.ok(!rawOut.includes("37.7749"));
+          assert.ok(!rawOut.includes("sk_live_secret_canary_w8_777"));
+        }
+
+        // 422 FLOAT_OR_EXPONENT_REJECTED (reject_float + bounded_int, 0 fetches)
+        for (const floatRaw of [
+          '{"consentGranted":true,"sequence":[{"seq":0.0,"type":"pilot_opened"}]}',
+          '{"consentGranted":true,"sequence":[{"seq":0,"type":"pilot_opened"},{"seq":1.5,"type":"developer_ready"}]}',
+          '{"consentGranted":true,"sequence":[{"seq":1e0,"type":"pilot_opened"}]}',
+          '{"consentGranted":true,"n":1E2}',
+          '{"consentGranted":true,"n":9007199254740993}',
+        ]) {
+          const rFloat = await postJson(path, floatRaw);
+          assert.equal(rFloat.status, 422, `${path} must reject float/exponent/unsafe int with 422`);
+          const bFloat = await rFloat.json();
+          assert.equal(bFloat.code, "FLOAT_OR_EXPONENT_REJECTED");
+          assert.equal(bFloat.outboundFetchesPerformed, 0);
+        }
+      }
+    },
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("Wave 8 Edge W8-13 (POST /api/edges/mcp-public-readonly-smoke-audit): pinned seek-capabilities + A2UI_SERVICE binding, strict read-only allowlist (422), is_seq & allowed_next (422)", async () => {
+  const seekPayload = makeWave8SeekCapabilitiesFixture();
+  const a2uiPayload = makeWave8A2uiHealthzFixture();
+  const seenCalls = [];
+
+  // 1. Positive offline fallback (https_fetch for both upstreams, redirect: "manual", shared AbortSignal, zero credentials)
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      if (url === "https://meku.farm/api/public/seek-capabilities") {
+        return new Response(JSON.stringify(seekPayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+      if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz") {
+        return new Response(JSON.stringify(a2uiPayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const r1 = await postJson("/api/edges/mcp-public-readonly-smoke-audit", {
+        consentGranted: true,
+        tools: ["meku_search_humans", "meku_public_stats"],
+      });
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.schema, "meku.mcp-public-readonly-smoke-audit.v1");
+      assert.equal(b1.contract, "meku.mcp-public-readonly-smoke-audit.v1");
+      assert.equal(b1.edgeId, "W8-13");
+      assert.equal(b1.status, "VERIFIED_MCP_PUBLIC_READONLY_SMOKE");
+      assert.equal(b1.verdict, "VERIFIED_MCP_PUBLIC_READONLY_SMOKE");
+      assert.equal(b1.readonlyOnly, true);
+      assert.equal(b1.sequenceValid, true);
+      assert.equal(b1.credentialsSent, false);
+      assert.equal(b1.outboundFetchesPerformed, 2);
+      assert.equal(b1.transports.seekCapabilities.transport, "https_fetch");
+      assert.equal(b1.transports.seekCapabilities.redirectMode, "manual");
+      assert.equal(b1.transports.a2uiHealthz.transport, "https_fetch");
+      assert.equal(b1.transports.a2uiHealthz.redirectMode, "manual");
+      assert.deepEqual(b1.checkedTools, ["meku_public_stats", "meku_search_humans"]);
+      assert.equal(
+        b1.mcpSmokeAuditDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)),
+      );
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.nonCommercial, true);
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+
+      // Verify redirect: "manual" (workerd-compatible), shared AbortSignal, Cache-Control: no-store, zero Authorization header
+      assert.equal(seenCalls.length, 2);
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[1].init.redirect, "manual");
+      assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
+      assert.equal(seenCalls[0].init.signal, seenCalls[1].init.signal);
+      assert.equal(seenCalls[0].init.headers.Authorization, undefined);
+      assert.equal(seenCalls[1].init.headers.Authorization, undefined);
+      assert.equal(seenCalls[0].init.headers["Cache-Control"], "no-store");
+
+      // Deterministic repeat digest
+      const r2 = await postJson("/api/edges/mcp-public-readonly-smoke-audit", {
+        consentGranted: true,
+        tools: ["meku_search_humans", "meku_public_stats"],
+      });
+      assert.equal((await r2.json()).mcpSmokeAuditDigest, b1.mcpSmokeAuditDigest);
+
+      // Valid custom sequence including post-close consent-withdrawal STOP passes
+      const fullSeq = [
+        { seq: 0, type: "pilot_opened" },
+        { seq: 1, type: "developer_ready" },
+        { seq: 2, type: "request_submitted" },
+        { seq: 3, type: "request_reviewed", decision: "rejected" },
+        { seq: 4, type: "pilot_closed" },
+        { seq: 5, type: "stop" },
+      ];
+      const rSeq = await postJson("/api/edges/mcp-public-readonly-smoke-audit", {
+        consentGranted: true,
+        sequence: fullSeq,
+      });
+      assert.equal(rSeq.status, 200);
+      const bSeq = await rSeq.json();
+      assert.equal(bSeq.sequenceValid, true);
+      assert.equal(bSeq.sequenceSummary.closed, true);
+      assert.equal(bSeq.sequenceSummary.stopped, true);
+    },
+  );
+
+  // 2. Positive zero-cost Service Binding (env.A2UI_SERVICE) for /healthz
+  const bindingCalls = [];
+  const globalCalls = [];
+  await withMockFetch(
+    async (url, init) => {
+      globalCalls.push({ url, init });
+      assert.equal(url, "https://meku.farm/api/public/seek-capabilities");
+      return new Response(JSON.stringify(seekPayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    },
+    async () => {
+      const env = {
+        A2UI_SERVICE: {
+          async fetch(url, init) {
+            bindingCalls.push({ url, init });
+            return new Response(JSON.stringify(a2uiPayload), {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            });
+          },
+        },
+      };
+      const rBound = await postJson(
+        "/api/edges/mcp-public-readonly-smoke-audit",
+        { consentGranted: true },
+        {},
+        env,
+      );
+      assert.equal(rBound.status, 200);
+      const bBound = await rBound.json();
+      assert.equal(bBound.status, "VERIFIED_MCP_PUBLIC_READONLY_SMOKE");
+      assert.equal(bBound.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(bBound.transports.seekCapabilities.transport, "https_fetch");
+      assert.equal(bBound.transports.a2uiHealthz.transport, "cloudflare_service_binding");
+      assert.equal(globalCalls.length, 1);
+      assert.equal(bindingCalls.length, 1);
+      assert.equal(bindingCalls[0].url, "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz");
+      assert.equal(bindingCalls[0].init.redirect, "manual");
+    },
+  );
+
+  // 3. Zero-fetch fail-closed 422 negatives: write/mutating/exec/non-allowlisted tools, is_seq, allowed_next
+  let forbiddenFetchCount = 0;
+  await withMockFetch(
+    async () => {
+      forbiddenFetchCount += 1;
+      throw new Error("Must not fetch on tool/sequence/transition rejections");
+    },
+    async () => {
+      for (const badToolPayload of [
+        { consentGranted: true, tools: ["meku_request_human"] },
+        { consentGranted: true, tools: ["meku_search_humans", "write_file"] },
+        { consentGranted: true, tools: ["exec_shell"] },
+        { consentGranted: true, tools: ["run_command"] },
+        { consentGranted: true, tools: ["delete_record"] },
+        { consentGranted: true, tools: ["mutate_state"] },
+        { consentGranted: true, tools: ["transfer_funds"] },
+        { consentGranted: true, tools: ["charge_card"] },
+        { consentGranted: true, tools: ["meku\u2800_search_humans"] },
+        { consentGranted: true, toolName: "meku_request_human" },
+        { consentGranted: true, toolName: " meku_search_humans " },
+      ]) {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", badToolPayload);
+        assert.equal(r.status, 422, `write/mutating tool must return 422`);
+        const b = await r.json();
+        assert.equal(b.code, "NON_READONLY_TOOL_REJECTED");
+        assert.equal(b.readonlyOnly, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+
+      // is_seq rejections -> 422 INVALID_SEQUENCE
+      for (const badSeq of [
+        [],
+        [{ seq: 1, type: "pilot_opened" }],
+        [{ seq: 0, type: "pilot_opened" }, { seq: 2, type: "developer_ready" }],
+        [{ seq: 0, type: "pilot_opened" }, { seq: 0, type: "developer_ready" }],
+        [{ seq: -1, type: "pilot_opened" }],
+        [{ seq: "0", type: "pilot_opened" }],
+        [{ seq: true, type: "pilot_opened" }],
+      ]) {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", {
+          consentGranted: true,
+          sequence: badSeq,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_SEQUENCE");
+        assert.equal(b.sequenceValid, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+
+      // allowed_next monotonic transition rejections -> 422 INVALID_TRANSITION
+      for (const badTrans of [
+        [{ seq: 0, type: "developer_ready" }],
+        [{ seq: 0, type: "pilot_opened" }, { seq: 1, type: "request_submitted" }],
+        [
+          { seq: 0, type: "pilot_opened" },
+          { seq: 1, type: "developer_ready" },
+          { seq: 2, type: "request_submitted" },
+          { seq: 3, type: "request_reviewed", decision: "rejected" },
+          { seq: 4, type: "request_status_observed" },
+        ],
+        [
+          { seq: 0, type: "pilot_opened" },
+          { seq: 1, type: "stop" },
+          { seq: 2, type: "pilot_closed" },
+          { seq: 3, type: "stop" },
+        ],
+      ]) {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", {
+          consentGranted: true,
+          sequence: badTrans,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_TRANSITION");
+        assert.equal(b.sequenceValid, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(forbiddenFetchCount, 0);
+
+  // 4. Upstream content rejections (float, non-readonly tool, live_actions: true, Rule Zero, PII, missing no-store)
+  const upstreamNegatives = [
+    {
+      label: "upstream float in seek-capabilities",
+      seekRaw: JSON.stringify(seekPayload).replace('"registered_humans":20', '"registered_humans":20.5'),
+      a2uiRaw: JSON.stringify(a2uiPayload),
+      status: 422,
+      code: "FLOAT_OR_EXPONENT_REJECTED",
+    },
+    {
+      label: "upstream exposes write tool",
+      seekRaw: JSON.stringify(makeWave8SeekCapabilitiesFixture({ tools: ["meku_request_human"] })),
+      a2uiRaw: JSON.stringify(a2uiPayload),
+      status: 422,
+      code: "NON_READONLY_TOOL_REJECTED",
+    },
+    {
+      label: "a2ui live_actions true",
+      seekRaw: JSON.stringify(seekPayload),
+      a2uiRaw: JSON.stringify(makeWave8A2uiHealthzFixture({ live_actions: true })),
+      status: 422,
+      code: "MCP_PUBLIC_READONLY_SMOKE_FAILED",
+    },
+    {
+      label: "upstream Rule Zero token in seek",
+      seekRaw: JSON.stringify(makeWave8SeekCapabilitiesFixture({ note: "Includes wallet payout" })),
+      a2uiRaw: JSON.stringify(a2uiPayload),
+      status: 502,
+      code: "UPSTREAM_BOUNDARY_VIOLATION",
+    },
+    {
+      label: "upstream parked trio in a2ui",
+      seekRaw: JSON.stringify(seekPayload),
+      a2uiRaw: JSON.stringify(makeWave8A2uiHealthzFixture({ note: "HYDRA preview" })),
+      status: 502,
+      code: "UPSTREAM_BOUNDARY_VIOLATION",
+    },
+    {
+      label: "upstream PII in seek without echo",
+      seekRaw: JSON.stringify(makeWave8SeekCapabilitiesFixture({ note: "leak.smoke@private.example" })),
+      a2uiRaw: JSON.stringify(a2uiPayload),
+      status: 502,
+      code: "UPSTREAM_BOUNDARY_VIOLATION",
+    },
+    {
+      label: "upstream prototype pollution",
+      seekRaw: '{"__proto__":{"polluted":true}}',
+      a2uiRaw: JSON.stringify(a2uiPayload),
+      status: 502,
+      code: "UPSTREAM_BOUNDARY_VIOLATION",
+    },
+  ];
+  for (const nc of upstreamNegatives) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("/healthz") ? nc.a2uiRaw : nc.seekRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+        assert.equal(r.status, nc.status, `W8-13 negative "${nc.label}" must return ${nc.status}`);
+        const b = await r.json();
+        assert.equal(b.code, nc.code);
+        assert.ok(!JSON.stringify(b).includes("leak.smoke@private.example"));
+      },
+    );
+  }
+
+  // Missing Cache-Control: no-store -> 502 UPSTREAM_CACHE_CONTROL_INVALID
+  await withMockFetch(
+    async (url) =>
+      new Response(url.endsWith("/healthz") ? JSON.stringify(a2uiPayload) : JSON.stringify(seekPayload), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": url.endsWith("/healthz") ? "no-store" : "public, max-age=60",
+        },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CACHE_CONTROL_INVALID");
+    },
+  );
+});
+
+test("Wave 8 Edge W8-13 transport bounds: redirect: 'manual' fail-closed (301/302/307/opaqueredirect/Location), > 32 KiB stream cap + reader.cancel(), shared 5s deadline 504 UPSTREAM_TIMEOUT", async (t) => {
+  const a2uiRaw = JSON.stringify(makeWave8A2uiHealthzFixture());
+
+  // 301 / 302 / 307 / opaqueredirect / Location header all fail closed -> 502 UPSTREAM_REDIRECT_REFUSED
+  const redirectResponses = [
+    () => new Response(null, { status: 301, headers: { Location: "https://evil.example/a" } }),
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/b" } }),
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/c" } }),
+    () => ({
+      status: 0,
+      type: "opaqueredirect",
+      headers: new Headers(),
+      body: { cancel: async () => {} },
+    }),
+    () =>
+      new Response(JSON.stringify(makeWave8SeekCapabilitiesFixture()), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          Location: "https://evil.example/sneaky",
+        },
+      }),
+  ];
+  for (const makeRedirectRes of redirectResponses) {
+    await withMockFetch(
+      async (url) =>
+        url.endsWith("/healthz")
+          ? new Response(a2uiRaw, {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            })
+          : makeRedirectRes(),
+      async () => {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+
+  // > 32 KiB stream cap with reader.cancel()
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("/healthz")) {
+        return new Response(a2uiRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+      const stream = new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(8192).fill(65));
+        },
+        cancel() {
+          oversizeCancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  // Shared 5s wall-clock streaming deadline -> 504 UPSTREAM_TIMEOUT + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("/healthz")) {
+        return new Response(a2uiRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+      const stalledStream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"accepting_requests":true,'));
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(stalledStream, {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    },
+    async () => {
+      const pending = postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_TIMEOUT");
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 8 Edge W8-14 (POST /api/edges/mars-cross-contract-parity): parallel zero-exemption core-schedule & pow-evidence seed-7 parity, canonical JCS digests, PoW lifecycle invariants, and fail-closed 422 negatives", async () => {
+  const { core, coreRaw, pow, powRaw } = await makeWave8MarsCrossContractFixtures();
+  assert.ok(new TextEncoder().encode(coreRaw).byteLength < 32768);
+  assert.ok(new TextEncoder().encode(powRaw).byteLength < 32768);
+  const seenCalls = [];
+
+  await withMockFetch(
+    async (url, init) => {
+      seenCalls.push({ url, init });
+      if (url === "https://mars.meku.farm/contract/core-schedule-packet.json") {
+        return new Response(coreRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      if (url === "https://mars.meku.farm/contract/pow-evidence-packet.json") {
+        return new Response(powRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const r1 = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        expectedSeed: 7,
+        expectedSimulationId: "storm-share-water-seed-7",
+      });
+      assert.equal(r1.status, 200);
+      assertHardenedSecurityHeaders(r1);
+      const b1 = await r1.json();
+      assert.equal(b1.ok, true);
+      assert.equal(b1.schema, "meku.mars-cross-contract-parity.v1");
+      assert.equal(b1.contract, "meku.mars-cross-contract-parity.v1");
+      assert.equal(b1.edgeId, "W8-14");
+      assert.equal(b1.status, "VERIFIED_MARS_CROSS_CONTRACT_PARITY");
+      assert.equal(b1.verdict, "VERIFIED_MARS_CROSS_CONTRACT_PARITY");
+      assert.equal(b1.bothZeroExemption, true);
+      assert.equal(b1.seedParityMatched, true);
+      assert.equal(b1.outboundFetchesPerformed, 2);
+      assert.equal(b1.contractDigests.coreSchedule.packetDigest, core.packetDigest);
+      assert.equal(b1.contractDigests.coreSchedule.recomputedPacketDigest, core.packetDigest);
+      assert.equal(b1.contractDigests.coreSchedule.packetDigestVerified, true);
+      assert.equal(b1.contractDigests.powEvidence.packetDigest, pow.packetDigest);
+      assert.equal(b1.contractDigests.powEvidence.recomputedPacketDigest, pow.packetDigest);
+      assert.equal(b1.contractDigests.powEvidence.packetDigestVerified, true);
+      assert.equal(b1.contractDigests.sharedSourceDigest, pow.sourceDigest);
+      assert.equal(b1.contractDigests.sharedSourceEvidenceDigest, pow.sourceEvidenceDigest);
+      assert.equal(b1.powLifecycleInvariants.isSeqVerified, true);
+      assert.equal(b1.powLifecycleInvariants.allowedNextVerified, true);
+      assert.equal(b1.powLifecycleInvariants.rejectFloatVerified, true);
+      assert.equal(b1.powLifecycleInvariants.recordCount, 12);
+      assert.equal(
+        b1.marsCrossParityDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(b1.attestation)),
+      );
+      assert.equal(b1.nonCommercial, true);
+      assert.equal(b1.unpaidOnly, true);
+      assert.equal(b1.controlsHabitat, false);
+      assert.equal(b1.grantsAuthority, false);
+      assert.equal(b1.zeroPocket, true);
+      assert.equal(b1.pocketAccessed, false);
+
+      // Parallel fetch verification: redirect: "manual" (workerd-compatible), ONE shared AbortSignal
+      assert.equal(seenCalls.length, 2);
+      assert.equal(seenCalls[0].init.redirect, "manual");
+      assert.equal(seenCalls[1].init.redirect, "manual");
+      assert.ok(seenCalls[0].init.signal instanceof AbortSignal);
+      assert.equal(seenCalls[0].init.signal, seenCalls[1].init.signal);
+
+      // Deterministic repeat digest
+      const r2 = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal((await r2.json()).marsCrossParityDigest, b1.marsCrossParityDigest);
+
+      // Caller filter misses -> 422
+      const rBadSeed = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        expectedSeed: 99,
+      });
+      assert.equal(rBadSeed.status, 422);
+      assert.equal((await rBadSeed.json()).code, "SEED_NOT_FOUND");
+
+      const rBadSim = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        expectedSimulationId: "other-sim-99",
+      });
+      assert.equal(rBadSim.status, 422);
+      assert.equal((await rBadSim.json()).code, "SIMULATION_ID_MISMATCH");
+
+      // Caller invalid sequence fails closed BEFORE fetch
+      const rBadSeq = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        sequence: [{ seq: 1, type: "pilot_opened" }],
+      });
+      assert.equal(rBadSeq.status, 422);
+      const bBadSeq = await rBadSeq.json();
+      assert.equal(bBadSeq.code, "INVALID_SEQUENCE");
+      assert.equal(bBadSeq.outboundFetchesPerformed, 0);
+    },
+  );
+
+  // Fail-closed 422 MARS_CROSS_CONTRACT_PARITY_FAILED cases
+  const parityNegatives = [
+    {
+      label: "tampered core packetDigest",
+      ...(await makeWave8MarsCrossContractFixtures({
+        coreOverrides: { packetDigest: "0".repeat(64) },
+        recomputeCoreDigest: false,
+      })),
+    },
+    {
+      label: "tampered pow packetDigest",
+      ...(await makeWave8MarsCrossContractFixtures({
+        powOverrides: { packetDigest: "f".repeat(64) },
+        recomputePowDigest: false,
+      })),
+    },
+    {
+      label: "seed mismatch core=8 vs pow=7",
+      ...(await makeWave8MarsCrossContractFixtures({ coreOverrides: { seed: 8 } })),
+    },
+    {
+      label: "both seed=8 (not seed-7)",
+      ...(await makeWave8MarsCrossContractFixtures({
+        coreOverrides: { seed: 8 },
+        powOverrides: { seed: 8 },
+      })),
+    },
+    {
+      label: "core nonCommercial false",
+      ...(await makeWave8MarsCrossContractFixtures({ coreOverrides: { nonCommercial: false } })),
+    },
+    {
+      label: "pow nonCommercial false",
+      ...(await makeWave8MarsCrossContractFixtures({ powOverrides: { nonCommercial: false } })),
+    },
+    {
+      label: "sourceDigest mismatch",
+      ...(await makeWave8MarsCrossContractFixtures({ coreOverrides: { sourceDigest: "a".repeat(64) } })),
+    },
+    {
+      label: "schedule event misaligned vs pow.events",
+      ...(await makeWave8MarsCrossContractFixtures({
+        mutateCore: (c) => {
+          c.scheduleItems.pop();
+        },
+      })),
+    },
+    {
+      label: "schedule item requiresHumanApproval false",
+      ...(await makeWave8MarsCrossContractFixtures({
+        mutateCore: (c) => {
+          c.scheduleItems[0].requiresHumanApproval = false;
+        },
+      })),
+    },
+    {
+      label: "core controlsHabitat true",
+      ...(await makeWave8MarsCrossContractFixtures({ coreOverrides: { controlsHabitat: true } })),
+    },
+    {
+      label: "pow grantsAuthority true",
+      ...(await makeWave8MarsCrossContractFixtures({ powOverrides: { grantsAuthority: true } })),
+    },
+    {
+      label: "core humanStopActive true",
+      ...(await makeWave8MarsCrossContractFixtures({ coreOverrides: { humanStopActive: true } })),
+    },
+  ];
+  for (const nc of parityNegatives) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("core-schedule-packet.json") ? nc.coreRaw : nc.powRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 422, `W8-14 negative "${nc.label}" must fail closed 422`);
+        assert.equal((await r.json()).code, "MARS_CROSS_CONTRACT_PARITY_FAILED");
+      },
+    );
+  }
+
+  // Upstream float injection in MARS contracts -> 422 FLOAT_OR_EXPONENT_REJECTED
+  for (const [cRaw, pRaw] of [
+    [coreRaw.replace('"seed": 7', '"seed": 7.0'), powRaw],
+    [coreRaw, powRaw.replace('"step": 3', '"step": 3e0')],
+  ]) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("core-schedule-packet.json") ? cRaw : pRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "FLOAT_OR_EXPONENT_REJECTED");
+      },
+    );
+  }
+});
+
+test("Wave 8 Edge W8-14 ZERO Rule Zero exemptions boundary audit, Symbol anti-spoof, > 32 KiB cap, and shared 5s deadline reader.cancel()", async (t) => {
+  const { core, coreRaw, pow, powRaw } = await makeWave8MarsCrossContractFixtures();
+
+  const coreWithPocketFalse = { ...structuredClone(core), pocketAccessed: false };
+  const coreWithPaymentsFalse = { ...structuredClone(core), livePayments: false };
+  const powWithPocketFalse = { ...structuredClone(pow), pocketAccessed: false };
+  const coreSpoofBracket = {
+    ...structuredClone(core),
+    "scheduleItems[0]": {
+      settlement: "ARES",
+      sourceKind: "settlement-state",
+      dedupKey: "settlement:ARES:step:3:a1:p1:q1:rwater",
+    },
+  };
+  const coreObfKey = structuredClone(core);
+  coreObfKey.scheduleItems[0]["settlem\u2800ent"] = "ARES";
+  const coreObfSourceKind = structuredClone(core);
+  coreObfSourceKind.scheduleItems[0].sourceKind = "settlement\u2800-state";
+  const coreDedupWallet = structuredClone(core);
+  coreDedupWallet.scheduleItems[0].dedupKey = "settlement:WALLET:step:3:a1:p1:q1:rwater";
+  const coreDedupPocketReserve = structuredClone(core);
+  coreDedupPocketReserve.scheduleItems[0].dedupKey = "settlement:ARES:step:3:a1:p1:q1:rpocket";
+  const coreDedupHydra = structuredClone(core);
+  coreDedupHydra.scheduleItems[0].dedupKey = "settlement:HYDRA:step:3:a1:p1:q1:rwater";
+  const corePiiEvent = structuredClone(core);
+  corePiiEvent.scheduleItems[2].eventKind = "contact mars.secret@private.example";
+
+  const boundaryPairs = [
+    [JSON.stringify(coreWithPocketFalse), powRaw],
+    [JSON.stringify(coreWithPaymentsFalse), powRaw],
+    [coreRaw, JSON.stringify(powWithPocketFalse)],
+    [JSON.stringify(coreSpoofBracket), powRaw],
+    [JSON.stringify(coreObfKey), powRaw],
+    [JSON.stringify(coreObfSourceKind), powRaw],
+    [JSON.stringify(coreDedupWallet), powRaw],
+    [JSON.stringify(coreDedupPocketReserve), powRaw],
+    [JSON.stringify(coreDedupHydra), powRaw],
+    [JSON.stringify(corePiiEvent), powRaw],
+    ['{"__proto__":{"polluted":true}}', powRaw],
+  ];
+  for (const [cRaw, pRaw] of boundaryPairs) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("core-schedule-packet.json") ? cRaw : pRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 502, "W8-14 upstream boundary violation must return 502");
+        const b = await r.json();
+        assert.equal(b.code, "UPSTREAM_BOUNDARY_VIOLATION");
+        assert.ok(!JSON.stringify(b).includes("mars.secret@private.example"));
+      },
+    );
+  }
+
+  // Redirect refusal (301/302/307/opaqueredirect/Location), wrong MIME, > 32 KiB stream cap + reader.cancel()
+  for (const makeMarsRedirect of [
+    () => new Response(null, { status: 301, headers: { Location: "https://evil.example/1" } }),
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/2" } }),
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/3" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () =>
+      new Response(coreRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" },
+      }),
+  ]) {
+    await withMockFetch(
+      async (url) =>
+        url.endsWith("core-schedule-packet.json")
+          ? makeMarsRedirect()
+          : new Response(powRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+  await withMockFetch(
+    async (url) =>
+      url.endsWith("pow-evidence-packet.json")
+        ? new Response("<html>nope</html>", { status: 200, headers: { "Content-Type": "text/html" } })
+        : new Response(coreRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CONTENT_TYPE_INVALID");
+    },
+  );
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("pow-evidence-packet.json")) {
+        return new Response(powRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const stream = new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(8192).fill(67));
+        },
+        cancel() {
+          oversizeCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  // Shared 5s wall-clock streaming deadline -> 504 UPSTREAM_TIMEOUT + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith("pow-evidence-packet.json")) {
+        return new Response(powRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const stalledStream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"schema":"meku.mars-core-schedule-packet.v0",'));
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(stalledStream, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const pending = postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(5050);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      const b = await r.json();
+      assert.equal(b.code, "UPSTREAM_TIMEOUT");
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 8 UI controls, GET /contract registration, zero-extra-pocket-keys, and 0-private-repo-string guard across demos/pow-001-pilot-worker/*", async () => {
+  const htmlRes1 = await req("/");
+  const htmlRes2 = await req("/");
+  assert.equal(htmlRes1.status, 200);
+  assertHardenedSecurityHeaders(htmlRes1, { expectHtml: true });
+  const nonce1 = (htmlRes1.headers.get("content-security-policy") || "").match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  const nonce2 = (htmlRes2.headers.get("content-security-policy") || "").match(/'nonce-([0-9a-f]{32})'/)?.[1];
+  assert.ok(nonce1 && nonce2 && nonce1 !== nonce2);
+
+  const html = await htmlRes1.text();
+  assert.ok(html.includes("/api/edges/mcp-public-readonly-smoke-audit"));
+  assert.ok(html.includes("/api/edges/mars-cross-contract-parity"));
+  assert.ok(html.includes('id="btn-edge-w8-13"'));
+  assert.ok(html.includes('id="btn-edge-w8-13-write"'));
+  assert.ok(html.includes('id="btn-edge-w8-14"'));
+  assert.ok(html.includes("minmax(min(250px, 100%), 1fr)"));
+  assert.ok(html.includes("overflow-wrap: anywhere;"));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const c = await contractRes.json();
+  assert.equal(c.rules.zeroPocket, true);
+  assert.equal(c.crossServiceEdges.length, 4);
+  assert.equal(c.wave4Edges.length, 2);
+  assert.equal(c.wave6Edges.length, 2);
+  assert.equal(c.wave7Edges.length, 2);
+  assert.equal(c.wave8Edges.length, 2);
+  assert.deepEqual(
+    c.wave8Edges.map((e) => e.contract),
+    ["meku.mcp-public-readonly-smoke-audit.v1", "meku.mars-cross-contract-parity.v1"],
+  );
+  assert.equal(c.wave8Edges[0].redirectMode, "manual");
+  assert.equal(c.wave8Edges[0].maxUpstreamBytes, 32768);
+  assert.equal(c.wave8Edges[1].redirectMode, "manual");
+  assert.equal(c.wave8Edges[1].maxUpstreamBytes, 32768);
+  assert.equal(c.wave8Edges[1].zeroRuleZeroExemptions, true);
+  assert.deepEqual(c.endpoints["/api/edges/mcp-public-readonly-smoke-audit"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/mars-cross-contract-parity"], ["POST"]);
+  assert.equal(c.maxMcpReadonlySmokeUpstreamBytes, 32768);
+  assert.equal(c.maxMarsCrossParityUpstreamBytes, 32768);
+
+  // When A2UI_SERVICE binding is present, W8-13 contract summary reports Service Binding transport
+  const boundContract = await (
+    await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } })
+  ).json();
+  assert.equal(boundContract.wave8Edges[0].transport, "https_fetch+cloudflare_service_binding");
+
+  // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract
+  const findUnexpectedPocketKeys = (node, path = "$") => {
+    const found = [];
+    if (!node || typeof node !== "object") return found;
+    if (Array.isArray(node)) {
+      node.forEach((v, i) => found.push(...findUnexpectedPocketKeys(v, `${path}[${i}]`)));
+      return found;
+    }
+    for (const k of Object.keys(node)) {
+      if (/pocket/i.test(k) && k !== "zeroPocket") found.push(`${path}.${k}`);
+      found.push(...findUnexpectedPocketKeys(node[k], `${path}.${k}`));
+    }
+    return found;
+  };
+  assert.deepEqual(findUnexpectedPocketKeys(c), []);
+
+  // Public-repo hygiene: verify ZERO private repository identifiers appear anywhere in demos/pow-001-pilot-worker/*
+  // Checked via precomputed SHA-256 digests so no private identifier string ever exists in this public repo.
+  const FORBIDDEN_PRIVATE_REPO_SHA256 = new Set([
+    "ed2a14b641c75ef743c202f610fef823c69f182ba0129cbfb5a4a8c336370b1b",
+    "cf870f55320508b143907ae46e4944cec49637a8eafee31968b54e713a969547",
+    "2e8242ae329efb81f073918c5e4d60443f4fe907299470044e8f1082b914e2f4",
+    "9468724f93a3d8bf05db1d67bbcb29c7d4d5f169c89b75b6f037a832ce352c56",
+    "e0317495f7f194b74b57f467de00b82d6566f8c2107e6532de00e7439e3cd7d9",
+    "4d22f9c032e3c40952023a52313ebbcdcb7e7408d83b92be31d62e5ab954c7a2",
+    "abbd58e3e1109bac5d6da8a8801f1b61ebeb4304deb6b0da116e84de2fff6128",
+  ]);
+  const publicFiles = ["./worker.js", "./worker.test.mjs", "./README.md", "./wrangler.toml"];
+  const seenTokens = new Set();
+  for (const rel of publicFiles) {
+    const content = readFileSync(new URL(rel, import.meta.url), "utf8").toLowerCase();
+    for (const match of content.matchAll(/[a-z0-9]+(?:-[a-z0-9]+){1,5}/g)) {
+      seenTokens.add(match[0]);
+    }
+  }
+  for (const tok of seenTokens) {
+    const digest = await workerMod.sha256Hex(tok);
+    assert.equal(
+      FORBIDDEN_PRIVATE_REPO_SHA256.has(digest),
+      false,
+      "Forbidden private repository name detected in public demos/pow-001-pilot-worker/*",
+    );
+  }
+});
+
+test("V-W8-MEKUSI MEDIUM-1: W8-14 rejects truncated/unclosed caller sequence (422 INVALID_SEQUENCE, 0 fetches) and accurately reports closed callerSequenceVerified/callerSequenceCount", async () => {
+  let rejectedFetches = 0;
+  await withMockFetch(
+    async () => {
+      rejectedFetches += 1;
+      throw new Error("Upstream fetch must never run for unclosed caller sequence");
+    },
+    async () => {
+      for (const unclosedSeq of [
+        [{ seq: 0, type: "pilot_opened" }],
+        [{ seq: 0, type: "pilot_opened" }, { seq: 1, type: "stop" }],
+        [
+          { seq: 0, type: "pilot_opened" },
+          { seq: 1, type: "developer_ready" },
+          { seq: 2, type: "request_submitted" },
+        ],
+      ]) {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", {
+          consentGranted: true,
+          sequence: unclosedSeq,
+        });
+        assert.equal(r.status, 422, "unclosed caller sequence must fail closed with 422");
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_SEQUENCE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(rejectedFetches, 0);
+
+  // Valid closed caller sequences pass with accurate callerSequenceVerified / callerSequenceCount / digest
+  const { coreRaw, powRaw } = await makeWave8MarsCrossContractFixtures();
+  await withMockFetch(
+    async (url) =>
+      new Response(url.endsWith("core-schedule-packet.json") ? coreRaw : powRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      // Default (omitted sequence): callerSequenceVerified: false, callerSequenceCount: 0
+      const rDefault = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(rDefault.status, 200);
+      const bDefault = await rDefault.json();
+      assert.equal(bDefault.powLifecycleInvariants.callerSequenceVerified, false);
+      assert.equal(bDefault.powLifecycleInvariants.callerSequenceCount, 0);
+      assert.equal(bDefault.powLifecycleInvariants.recordCount, 12);
+
+      // Valid closed STOP sequence (3 entries ending in pilot_closed)
+      const closedStopSeq = [
+        { seq: 0, type: "pilot_opened" },
+        { seq: 1, type: "stop" },
+        { seq: 2, type: "pilot_closed" },
+      ];
+      const expectedSeqDigest = await workerMod.sha256Hex(workerMod.canonicalize(closedStopSeq));
+      const rClosed = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        sequence: closedStopSeq,
+      });
+      assert.equal(rClosed.status, 200);
+      const bClosed = await rClosed.json();
+      assert.equal(bClosed.status, "VERIFIED_MARS_CROSS_CONTRACT_PARITY");
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceVerified, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceCount, 3);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceClosed, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceStopped, true);
+      assert.equal(bClosed.powLifecycleInvariants.callerSequenceDigest, expectedSeqDigest);
+      assert.equal(bClosed.attestation.callerSequenceVerified, true);
+      assert.equal(bClosed.attestation.callerSequenceCount, 3);
+      assert.equal(bClosed.attestation.callerSequenceDigest, expectedSeqDigest);
+      assert.equal(
+        bClosed.marsCrossParityDigest,
+        await workerMod.sha256Hex(workerMod.canonicalize(bClosed.attestation)),
+      );
+      assert.notEqual(
+        bClosed.marsCrossParityDigest,
+        bDefault.marsCrossParityDigest,
+        "closed caller sequence must bind into marsCrossParityDigest",
+      );
+
+      // Valid closed rejected-review sequence (5 entries ending in pilot_closed)
+      const closedRejectedSeq = [
+        { seq: 0, type: "pilot_opened" },
+        { seq: 1, type: "developer_ready" },
+        { seq: 2, type: "request_submitted" },
+        { seq: 3, type: "request_reviewed", decision: "rejected" },
+        { seq: 4, type: "pilot_closed" },
+      ];
+      const rRej = await postJson("/api/edges/mars-cross-contract-parity", {
+        consentGranted: true,
+        sequence: closedRejectedSeq,
+      });
+      assert.equal(rRej.status, 200);
+      const bRej = await rRej.json();
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceVerified, true);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceCount, 5);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceClosed, true);
+      assert.equal(bRej.powLifecycleInvariants.callerSequenceStopped, false);
+    },
+  );
+});
+
+test("V-W8-MEKUSI LOW-1: W8-13 rejects upstream tool objects with readOnlyHint: false or destructiveHint: true (422 NON_READONLY_TOOL_REJECTED)", async () => {
+  const safeSeek = makeWave8SeekCapabilitiesFixture();
+  const safeA2ui = makeWave8A2uiHealthzFixture();
+
+  const unsafeAnnotationCases = [
+    {
+      label: "seek tools object readOnlyHint: false",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: false } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "seek tools object destructiveHint: true",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: true, destructiveHint: true } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "a2ui tools object readOnlyHint: false",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_public_stats", annotations: { readOnlyHint: false } }],
+      }),
+    },
+    {
+      label: "a2ui tools object destructiveHint: true",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_search_humans", annotations: { destructiveHint: true } }],
+      }),
+    },
+    {
+      label: "seek tools object non-boolean readOnlyHint",
+      seek: makeWave8SeekCapabilitiesFixture({
+        tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: "true" } }],
+      }),
+      a2ui: safeA2ui,
+    },
+    {
+      label: "a2ui tools object non-object annotations",
+      seek: safeSeek,
+      a2ui: makeWave8A2uiHealthzFixture({
+        tools: [{ name: "meku_search_humans", annotations: "readonly" }],
+      }),
+    },
+  ];
+
+  for (const tc of unsafeAnnotationCases) {
+    await withMockFetch(
+      async (url) =>
+        new Response(JSON.stringify(url.endsWith("/healthz") ? tc.a2ui : tc.seek), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+        assert.equal(r.status, 422, `LOW-1 case "${tc.label}" must fail closed 422`);
+        const b = await r.json();
+        assert.equal(b.code, "NON_READONLY_TOOL_REJECTED");
+        assert.equal(b.readonlyOnly, false);
+      },
+    );
+  }
+
+  // Positive control: allowlisted tool object with readOnlyHint: true & destructiveHint: false passes
+  await withMockFetch(
+    async (url) =>
+      new Response(
+        JSON.stringify(
+          url.endsWith("/healthz")
+            ? makeWave8A2uiHealthzFixture({
+                tools: [{ name: "meku_public_stats", annotations: { readOnlyHint: true, destructiveHint: false } }],
+              })
+            : makeWave8SeekCapabilitiesFixture({
+                tools: [{ name: "meku_search_humans", annotations: { readOnlyHint: true, destructiveHint: false } }],
+              }),
+        ),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        },
+      ),
+    async () => {
+      const r = await postJson("/api/edges/mcp-public-readonly-smoke-audit", { consentGranted: true });
+      assert.equal(r.status, 200);
+      assert.equal((await r.json()).status, "VERIFIED_MCP_PUBLIC_READONLY_SMOKE");
+    },
+  );
+});
+
+test("V-W8-MEKUSI LOW-2: W8-14 enforces e.step <= corePacket.step for all events and fails closed 502 UPSTREAM_PROVENANCE_MISMATCH", async () => {
+  // Case 1: both packets carry a future event with step 4 > corePacket.step (3) even with matching recomputed digests
+  const futureBoth = await makeWave8MarsCrossContractFixtures({
+    mutatePow: async (p) => {
+      p.events[0].step = 4;
+      p.sourceEvidenceDigest = await workerMod.sha256Hex(workerMod.canonicalize(p.events));
+    },
+    mutateCore: (c) => {
+      const evItem = c.scheduleItems.find((item) => item.sourceKind === "simulation-event");
+      evItem.step = 4;
+      evItem.dedupKey = `event:${evItem.eventId}:${evItem.settlement}:step:4`;
+    },
+  });
+
+  // Case 2: only powEvents has an event with step 5 > corePacket.step (3)
+  const futurePowOnly = await makeWave8MarsCrossContractFixtures({
+    mutatePow: async (p) => {
+      p.events[0].step = 5;
+      p.sourceEvidenceDigest = await workerMod.sha256Hex(workerMod.canonicalize(p.events));
+    },
+  });
+
+  for (const fx of [futureBoth, futurePowOnly]) {
+    await withMockFetch(
+      async (url) =>
+        new Response(url.endsWith("core-schedule-packet.json") ? fx.coreRaw : fx.powRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+        assert.equal(r.status, 502, "event with e.step > corePacket.step must fail closed 502");
+        const b = await r.json();
+        assert.equal(b.code, "UPSTREAM_PROVENANCE_MISMATCH");
+        assert.equal(b.packetStep, 3);
+      },
+    );
+  }
+
+  // Positive control: valid seed-7 packets report checks.allEventStepsBoundedByPacketStep === true
+  const validFx = await makeWave8MarsCrossContractFixtures();
+  await withMockFetch(
+    async (url) =>
+      new Response(url.endsWith("core-schedule-packet.json") ? validFx.coreRaw : validFx.powRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/mars-cross-contract-parity", { consentGranted: true });
+      assert.equal(r.status, 200);
+      assert.equal((await r.json()).checks.allEventStepsBoundedByPacketStep, true);
+    },
+  );
+});

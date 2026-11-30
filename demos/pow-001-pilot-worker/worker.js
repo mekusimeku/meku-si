@@ -30695,8 +30695,18 @@ const W14_TEMPLATE_FORBIDDEN_TAGS = new Set([
   "portal",
   "svg",
   "math",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+  "plaintext",
 ]);
 const W14_ALLOWED_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript"]);
+
+/** Strictly O(N), 1:1 UTF-16 length-preserving ASCII lowercaser (immune to U+0130 index shift). */
+function w14ToAsciiLower(str) {
+  return str.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
 
 const W14_HTML_NAMED_ENTITIES = Object.freeze({
   colon: ":",
@@ -30965,13 +30975,13 @@ function w14UnescapeCss(str) {
 function w14HasDisallowedCss(cssText) {
   if (typeof cssText !== "string" || cssText.length === 0) return false;
   if (cssText.includes("\\")) return true;
-  if (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(cssText) || w14HasExternalCssUrlOrImport(cssText.toLowerCase())) {
+  if (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(cssText) || w14HasExternalCssUrlOrImport(w14ToAsciiLower(cssText))) {
     return true;
   }
   const unescaped = w14UnescapeCss(cssText);
   if (
     unescaped !== cssText &&
-    (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(unescaped) || w14HasExternalCssUrlOrImport(unescaped.toLowerCase()))
+    (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(unescaped) || w14HasExternalCssUrlOrImport(w14ToAsciiLower(unescaped)))
   ) {
     return true;
   }
@@ -31007,12 +31017,14 @@ function w14HasStaticEsmImportOrExport(scriptBody) {
     return i;
   };
   let pos = 0;
+  let nextImp = scriptBody.indexOf("import", 0);
+  let nextExp = scriptBody.indexOf("export", 0);
   while (pos < n) {
-    const imp = scriptBody.indexOf("import", pos);
-    const exp = scriptBody.indexOf("export", pos);
-    if (imp === -1 && exp === -1) break;
-    const isImport = imp !== -1 && (exp === -1 || imp < exp);
-    const idx = isImport ? imp : exp;
+    if (nextImp !== -1 && nextImp < pos) nextImp = scriptBody.indexOf("import", pos);
+    if (nextExp !== -1 && nextExp < pos) nextExp = scriptBody.indexOf("export", pos);
+    if (nextImp === -1 && nextExp === -1) break;
+    const isImport = nextImp !== -1 && (nextExp === -1 || nextImp < nextExp);
+    const idx = isImport ? nextImp : nextExp;
     const kwLen = 6;
     const prevOk =
       idx === 0 || (!isIdent(scriptBody.charCodeAt(idx - 1)) && scriptBody.charCodeAt(idx - 1) !== 46 /* '.' */);
@@ -31032,11 +31044,27 @@ function w14HasStaticEsmImportOrExport(scriptBody) {
       }
       pos = after;
     } else {
-      // export ... from "..." / export ... from '...'
+      // export ... from "..." / export ... from '...' (allows newlines & comments; strictly O(N))
       let j = after;
       while (j < n) {
         const ch = scriptBody.charCodeAt(j);
-        if (ch === 59 /* ';' */ || ch === 10 || ch === 13) break;
+        if (ch === 59 /* ';' */) {
+          j += 1;
+          break;
+        }
+        if (ch === 47 /* '/' */ && j + 1 < n) {
+          const next = scriptBody.charCodeAt(j + 1);
+          if (next === 42 /* '*' */) {
+            const end = scriptBody.indexOf("*/", j + 2);
+            j = end === -1 ? n : end + 2;
+            continue;
+          }
+          if (next === 47 /* '/' */) {
+            const end = scriptBody.indexOf("\n", j + 2);
+            j = end === -1 ? n : end + 1;
+            continue;
+          }
+        }
         if (
           ch === 102 /* 'f' */ &&
           scriptBody.startsWith("from", j) &&
@@ -31050,6 +31078,15 @@ function w14HasStaticEsmImportOrExport(scriptBody) {
           j = Math.max(afterFrom, j + 4);
           continue;
         }
+        if (
+          (ch === 105 /* 'i' */ && scriptBody.startsWith("import", j)) ||
+          (ch === 101 /* 'e' */ && scriptBody.startsWith("export", j))
+        ) {
+          const prevBoundary =
+            j === after || (!isIdent(scriptBody.charCodeAt(j - 1)) && scriptBody.charCodeAt(j - 1) !== 46);
+          const nextBoundary = j + 6 >= n || !isIdent(scriptBody.charCodeAt(j + 6));
+          if (prevBoundary && nextBoundary) break;
+        }
         j += 1;
       }
       pos = Math.max(j, idx + kwLen);
@@ -31059,6 +31096,8 @@ function w14HasStaticEsmImportOrExport(scriptBody) {
 }
 
 function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
+  // Reject ANY `ping` attribute outright (space-separated exfiltration beacon with zero offline use).
+  if (attrName === "ping") return true;
   const checkSingle = (candidate) => {
     const compact = candidate.replace(/[\s\u0000-\u0020]+/g, "").toLowerCase();
     if (compact.length === 0) return false;
@@ -31169,6 +31208,33 @@ function w14ParseHtmlTagAt(html, lowerHtml, lt) {
 }
 
 /**
+ * Strictly O(N) HTML5 RAWTEXT/RCDATA/Script end-tag locator (§13.2.5.12-16).
+ * Matches `</tagName` ONLY when immediately followed by ASCII whitespace (<= 32), '/' (47), or '>' (62),
+ * advancing past false closes like `</style*` or `</scriptfoo` without quadratic backtracking.
+ */
+function w14FindRawTextEndTag(html, lowerHtml, start, tagName) {
+  const needle = `</${tagName}`;
+  const n = lowerHtml.length;
+  let searchPos = start;
+  while (searchPos < n) {
+    const idx = lowerHtml.indexOf(needle, searchPos);
+    if (idx === -1) return { closeIdx: -1, closeGt: -1, malformed: true };
+    const after = idx + needle.length;
+    if (after >= n) return { closeIdx: idx, closeGt: -1, malformed: true };
+    const ch = lowerHtml.charCodeAt(after);
+    if (ch <= 32 || ch === 47 /* '/' */ || ch === 62 /* '>' */) {
+      const closeGt = lowerHtml.indexOf(">", after);
+      if (closeGt === -1) return { closeIdx: idx, closeGt: -1, malformed: true };
+      const trailing = html.slice(after, closeGt);
+      const malformed = trailing.includes('"') || trailing.includes("'") || trailing.includes("<");
+      return { closeIdx: idx, closeGt, malformed };
+    }
+    searchPos = after;
+  }
+  return { closeIdx: -1, closeGt: -1, malformed: true };
+}
+
+/**
  * Strictly O(N) offline HTML template hygiene verifier for tools/pow/clean-image.template.html.
  * Enforces meta referrer=no-referrer (and rejects overriding referrer or refresh meta tags),
  * zero external fetch/network APIs, zero external/protocol-relative/data/script URLs on all tags & CSS,
@@ -31199,7 +31265,7 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
   }
   checks.boundedWellFormedHtml = true;
 
-  const lowerHtml = html.toLowerCase();
+  const lowerHtml = w14ToAsciiLower(html);
   checks.zeroExternalNetworkApis = !W14_TEMPLATE_NETWORK_API_RE.test(html);
   checks.zeroExternalUrls =
     !W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(html) && !w14HasExternalCssUrlOrImport(lowerHtml);
@@ -31213,6 +31279,7 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
   let inlineHandlerFound = false;
   const n = html.length;
   let pos = 0;
+  let nextCommentBang = html.indexOf("--!>", 0);
 
   while (pos < n) {
     const lt = html.indexOf("<", pos);
@@ -31230,7 +31297,10 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
         continue;
       }
       const endStd = html.indexOf("-->", lt + 4);
-      const endBang = html.indexOf("--!>", lt + 4);
+      if (nextCommentBang !== -1 && nextCommentBang < lt + 4) {
+        nextCommentBang = html.indexOf("--!>", lt + 4);
+      }
+      const endBang = nextCommentBang;
       if (endStd === -1 && endBang === -1) {
         externalTagFound = true;
         pos = n;
@@ -31393,44 +31463,36 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
 
       if (tagName === "script") {
         const bodyStart = pos;
-        const closeIdx = lowerHtml.indexOf("</script", pos);
-        const bodyEnd = closeIdx === -1 ? n : closeIdx;
-        if (w14HasStaticEsmImportOrExport(html.slice(bodyStart, bodyEnd))) {
+        const endTag = w14FindRawTextEndTag(html, lowerHtml, pos, "script");
+        const bodyEnd = endTag.closeIdx === -1 ? n : endTag.closeIdx;
+        const scriptBody = html.slice(bodyStart, bodyEnd);
+        if (w14HasStaticEsmImportOrExport(scriptBody)) {
           checks.zeroExternalNetworkApis = false;
           externalTagFound = true;
         }
-        if (closeIdx === -1) {
+        // Reject HTML5 script-data-escaped `<!--` inside <script> (prevents double-escaped </script> desync).
+        if (scriptBody.includes("<!--") || endTag.closeIdx === -1 || endTag.closeGt === -1 || endTag.malformed) {
           externalTagFound = true;
-          pos = n;
-        } else {
-          const closeGt = lowerHtml.indexOf(">", closeIdx + 8);
-          if (closeGt === -1) {
-            externalTagFound = true;
-            pos = n;
-          } else {
-            pos = closeGt + 1;
-          }
         }
+        pos = endTag.closeGt === -1 ? n : endTag.closeGt + 1;
       } else if (tagName === "style") {
         const bodyStart = pos;
-        const closeIdx = lowerHtml.indexOf("</style", pos);
-        const bodyEnd = closeIdx === -1 ? n : closeIdx;
+        const endTag = w14FindRawTextEndTag(html, lowerHtml, pos, "style");
+        const bodyEnd = endTag.closeIdx === -1 ? n : endTag.closeIdx;
         if (w14HasDisallowedCss(html.slice(bodyStart, bodyEnd))) {
           checks.zeroExternalUrls = false;
           externalTagFound = true;
         }
-        if (closeIdx === -1) {
+        if (endTag.closeIdx === -1 || endTag.closeGt === -1 || endTag.malformed) {
           externalTagFound = true;
-          pos = n;
-        } else {
-          const closeGt = lowerHtml.indexOf(">", closeIdx + 7);
-          if (closeGt === -1) {
-            externalTagFound = true;
-            pos = n;
-          } else {
-            pos = closeGt + 1;
-          }
         }
+        pos = endTag.closeGt === -1 ? n : endTag.closeGt + 1;
+      } else if (tagName === "title" || tagName === "textarea") {
+        const endTag = w14FindRawTextEndTag(html, lowerHtml, pos, tagName);
+        if (endTag.closeIdx === -1 || endTag.closeGt === -1 || endTag.malformed) {
+          externalTagFound = true;
+        }
+        pos = endTag.closeGt === -1 ? n : endTag.closeGt + 1;
       }
     }
   }

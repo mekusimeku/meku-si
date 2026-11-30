@@ -16940,3 +16940,135 @@ test("V-W14-MEKUSI R3 HIGH-1, MEDIUM-1 & MEDIUM-2 regression: HTML5 bogus commen
   assert.ok(te64 < 30, `64 KiB ESM export scan must run < 30 ms, got ${te64.toFixed(2)} ms`);
   assert.ok(te64 / Math.max(te16, 1) < 8.0, `64 KiB ESM export scaling must stay < 8.0, got ${(te64 / Math.max(te16, 1)).toFixed(2)}`);
 });
+
+test("V-W14-MEKUSI R4 MEDIUM-1, MEDIUM-2 & LOW-2 regression: HTML5 RAWTEXT/RCDATA false-close desync, forbidden RAWTEXT tags, ping beacon, multiline export from, U+0130 index-shift immunity, and 64 KiB O(N) scaling", async () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+
+  // 1. MEDIUM-1: RAWTEXT/Script/RCDATA false-close desync, malformed end tags, forbidden RAWTEXT tags & U+0130 shift
+  const rawtextAndRcdataBypasses = [
+    ["RAWTEXT </style* false-close + \\75rl", `${meta}<style>body{background:/*</style*/\\75rl("//evil.example/a.png")}</style>`],
+    ["Script </scriptfoo false-close + import", `${meta}<script>/*</scriptfoo*/ import "//evil.example/a.js";</script>`],
+    ["Script </scriptfoo false-close + export from", `${meta}<script>/*</scriptfoo*/ export * from "//evil.example/a.js";</script>`],
+    ["Malformed </style end tag with quotes", `${meta}<style>body{color:red}</style a="><img src='//evil.example/a.png'>">`],
+    ["Malformed </script end tag with quotes", `${meta}<script>const x = 1;</script a="><img src='//evil.example/a.png'>">`],
+    ["Script double-escaped <!-- desync", `${meta}<script><!-- <script>/*</script>*/import "//evil.example/a.js";//--></script>`],
+    ["RCDATA <title> quote-desync", `${meta}<title><x a="></title><script src=//evil.example/a.js></script>">`],
+    ["RCDATA <textarea> quote-desync", `${meta}<textarea><x a="></textarea><div onclick=alert(1)>">`],
+    ["RCDATA <title> fake referrer meta", `<title><meta name="referrer" content="no-referrer"></title>`],
+    ["Forbidden <xmp>", `${meta}<xmp></xmp>`],
+    ["Forbidden <noembed>", `${meta}<noembed></noembed>`],
+    ["Forbidden <noframes>", `${meta}<noframes></noframes>`],
+    ["Forbidden <noscript>", `${meta}<noscript></noscript>`],
+    ["Forbidden <plaintext>", `${meta}<plaintext>`],
+    ["U+0130 index-shift <script src>", `${meta}\u0130<script src="//evil.example/a.js"></script>`],
+    ["U+0130 index-shift inline onclick", `${meta}\u0130<div onclick="alert(1)"></div>`],
+  ];
+  for (const [label, html] of rawtextAndRcdataBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // 2. MEDIUM-2: Reject ANY `ping` attribute outright (space-separated multi-URL & entity-encoded beacons)
+  const pingBypasses = [
+    ["ping multi-URL //", `${meta}<a href="#" ping="/ok //evil.example/track">x</a>`],
+    ["ping multi-URL entity https", `${meta}<a href="#" ping="/ok &#x68;ttps://evil.example/track">x</a>`],
+    ["ping local-only beacon rejected", `${meta}<a href="#" ping="/local-track">x</a>`],
+    ["area ping beacon", `${meta}<area ping="//evil.example/track">`],
+  ];
+  for (const [label, html] of pingBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // 3. LOW-2: Multiline `export *\nfrom` / `export { ... }\nfrom` & comment-before-import
+  const multilineEsmBypasses = [
+    ["multiline export *\\nfrom", `${meta}<script>export *\nfrom "//evil.example/a.js";</script>`],
+    ["multiline export { a }\\nfrom", `${meta}<script>export {\n  a,\n  b\n}\nfrom\n'//evil.example/a.js';</script>`],
+    ["commented semicolon export /* ; */ *\\nfrom", `${meta}<script>export /* ; */ *\nfrom "//evil.example/a.js";</script>`],
+    ["comment export before bare import", `${meta}<script>// export note\nimport "//evil.example/a.js";</script>`],
+  ];
+  for (const [label, html] of multilineEsmBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // Real tools/pow/clean-image.template.html still passes all 9 checks!
+  const realTemplateHtml = readFileSync(new URL("../../tools/pow/clean-image.template.html", import.meta.url), "utf8");
+  assert.equal(workerMod.verifyCleanImageTemplateHygiene(realTemplateHtml, { requirePlaceholders: true }).ok, true);
+
+  // Verify HTTP POST /api/edges/human-override-report-and-clean-image-template-guard rejects with 422 & 0 fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected R4 templateHtmlProbe");
+    },
+    async () => {
+      for (const [, html] of [
+        rawtextAndRcdataBypasses[0],
+        rawtextAndRcdataBypasses[1],
+        pingBypasses[0],
+        pingBypasses[1],
+        multilineEsmBypasses[0],
+        rawtextAndRcdataBypasses[14],
+      ]) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+          consentGranted: true,
+          templateHtmlProbe: html,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_CLEAN_IMAGE_TEMPLATE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // 4. Strictly O(N) 64 KiB scaling for repeated false </style* closes & multiline export *\n repeats
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const falseStyle16 = `${meta}<style>${"/*</style*/".repeat(1400)}</style>`;
+  const falseStyle64 = `${meta}<style>${"/*</style*/".repeat(5600)}</style>`;
+  const multiExp16 = `${meta}<script>${"export *\n".repeat(1600)}</script>`;
+  const multiExp64 = `${meta}<script>${"export *\n".repeat(6400)}</script>`;
+  const comments16 = `${meta}${"<!--a-->".repeat(1900)}`;
+  const comments64 = `${meta}${"<!--a-->".repeat(7600)}`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(falseStyle16);
+    workerMod.verifyCleanImageTemplateHygiene(falseStyle64);
+    workerMod.verifyCleanImageTemplateHygiene(multiExp16);
+    workerMod.verifyCleanImageTemplateHygiene(multiExp64);
+    workerMod.verifyCleanImageTemplateHygiene(comments16);
+    workerMod.verifyCleanImageTemplateHygiene(comments64);
+  }
+  const ts16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(falseStyle16));
+  const ts64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(falseStyle64));
+  const te16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(multiExp16));
+  const te64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(multiExp64));
+  const tm16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(comments16));
+  const tm64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(comments64));
+  assert.ok(ts64 < 30, `64 KiB false </style* scan must run < 30 ms, got ${ts64.toFixed(2)} ms`);
+  assert.ok(ts64 / Math.max(ts16, 1) < 8.0, `64 KiB false </style* scaling must stay < 8.0, got ${(ts64 / Math.max(ts16, 1)).toFixed(2)}`);
+  assert.ok(te64 < 30, `64 KiB multiline export scan must run < 30 ms, got ${te64.toFixed(2)} ms`);
+  assert.ok(te64 / Math.max(te16, 1) < 8.0, `64 KiB multiline export scaling must stay < 8.0, got ${(te64 / Math.max(te16, 1)).toFixed(2)}`);
+  assert.ok(tm64 < 30, `64 KiB repeated HTML comments scan must run < 30 ms, got ${tm64.toFixed(2)} ms`);
+  assert.ok(tm64 / Math.max(tm16, 1) < 8.0, `64 KiB repeated HTML comments scaling must stay < 8.0, got ${(tm64 / Math.max(tm16, 1)).toFixed(2)}`);
+});

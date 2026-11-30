@@ -30901,6 +30901,31 @@ function w14HasExternalCssUrlOrImport(lowerHtml) {
     }
     pos = Math.max(after, idx + 7);
   }
+  // Strictly O(N) fail-closed scanner for CSS URL/image-loading functions:
+  // image-set(...), -webkit-image-set(...), src(...), cross-fade(...), -webkit-cross-fade(...).
+  const cssForbiddenUrlFuncs = ["image-set", "-webkit-image-set", "src", "cross-fade", "-webkit-cross-fade"];
+  for (let fi = 0; fi < cssForbiddenUrlFuncs.length; fi += 1) {
+    const fnName = cssForbiddenUrlFuncs[fi];
+    const fnLen = fnName.length;
+    pos = 0;
+    while (pos < n) {
+      const idx = lowerHtml.indexOf(fnName, pos);
+      if (idx === -1) break;
+      if (idx > 0 && isIdentChar(lowerHtml.charCodeAt(idx - 1))) {
+        pos = idx + fnLen;
+        continue;
+      }
+      const after = w14SkipCssWsAndComments(lowerHtml, idx + fnLen);
+      if (after === -1) {
+        pos = n;
+        break;
+      }
+      if (after < n && lowerHtml.charCodeAt(after) === 40 /* '(' */) {
+        return true;
+      }
+      pos = Math.max(after, idx + fnLen);
+    }
+  }
   // Fail closed on CSS-escaped @-rule prefix (e.g. @\69mport).
   if (lowerHtml.includes("@\\")) return true;
   return false;
@@ -31279,6 +31304,7 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
   let inlineHandlerFound = false;
   const n = html.length;
   let pos = 0;
+  let nextCommentStd = html.indexOf("-->", 0);
   let nextCommentBang = html.indexOf("--!>", 0);
 
   while (pos < n) {
@@ -31296,10 +31322,13 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
         pos = lt + 6;
         continue;
       }
-      const endStd = html.indexOf("-->", lt + 4);
+      if (nextCommentStd !== -1 && nextCommentStd < lt + 4) {
+        nextCommentStd = html.indexOf("-->", lt + 4);
+      }
       if (nextCommentBang !== -1 && nextCommentBang < lt + 4) {
         nextCommentBang = html.indexOf("--!>", lt + 4);
       }
+      const endStd = nextCommentStd;
       const endBang = nextCommentBang;
       if (endStd === -1 && endBang === -1) {
         externalTagFound = true;

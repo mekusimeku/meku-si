@@ -17072,3 +17072,91 @@ test("V-W14-MEKUSI R4 MEDIUM-1, MEDIUM-2 & LOW-2 regression: HTML5 RAWTEXT/RCDAT
   assert.ok(tm64 < 30, `64 KiB repeated HTML comments scan must run < 30 ms, got ${tm64.toFixed(2)} ms`);
   assert.ok(tm64 / Math.max(tm16, 1) < 8.0, `64 KiB repeated HTML comments scaling must stay < 8.0, got ${(tm64 / Math.max(tm16, 1)).toFixed(2)}`);
 });
+
+test("V-W14-MEKUSI R5 MEDIUM-1 & MEDIUM-2 regression: CSS image-set/-webkit-image-set/src/cross-fade fail-closed + 64 KiB <!--c--!> O(N) linear scaling (< 20 ms)", async () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+
+  // 1. MEDIUM-1: CSS image-set / -webkit-image-set / src / cross-fade URL-loading functions
+  const cssUrlFuncBypasses = [
+    ["CSS image-set()", `${meta}<style>body{background-image:image-set("//evil.example/a.png" 1x)}</style>`],
+    ["CSS image-set /*c*/ ()", `${meta}<style>body{background-image:image-set /*c*/ ("//evil.example/a.png" 1x)}</style>`],
+    ["CSS -webkit-image-set()", `${meta}<style>body{background-image:-webkit-image-set("//evil.example/a.png" 1x)}</style>`],
+    ["CSS src()", `${meta}<style>body{background-image:src("//evil.example/a.png")}</style>`],
+    ["CSS src /*c*/ ()", `${meta}<style>body{background-image:src /*c*/ ("//evil.example/a.png")}</style>`],
+    ["CSS cross-fade()", `${meta}<style>body{background-image:cross-fade("//evil.example/a.png", red)}</style>`],
+    ["CSS -webkit-cross-fade()", `${meta}<style>body{background-image:-webkit-cross-fade("//evil.example/a.png", red)}</style>`],
+    ["inline style image-set()", `${meta}<div style="background-image:image-set('//evil.example/a.png' 1x)"></div>`],
+    ["inline style entity image-set()", `${meta}<div style="background-image:&#x69;mage-set('//evil.example/a.png' 1x)"></div>`],
+  ];
+  for (const [label, html] of cssUrlFuncBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // Real tools/pow/clean-image.template.html still passes 100%!
+  const realTemplateHtml = readFileSync(new URL("../../tools/pow/clean-image.template.html", import.meta.url), "utf8");
+  assert.equal(workerMod.verifyCleanImageTemplateHygiene(realTemplateHtml, { requirePlaceholders: true }).ok, true);
+
+  // HTTP POST /api/edges/human-override-report-and-clean-image-template-guard rejects with 422 & 0 fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected R5 templateHtmlProbe");
+    },
+    async () => {
+      for (const [, html] of cssUrlFuncBypasses.slice(0, 6)) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+          consentGranted: true,
+          templateHtmlProbe: html,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_CLEAN_IMAGE_TEMPLATE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // 2. MEDIUM-2: Strictly O(N) linear scaling (< 20 ms at 64 KiB) on repeated <!--c--!>, alternating comments & CSS fn probes
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const bang16 = `${meta}${"<!--c--!>".repeat(1750)}`;
+  const bang64 = `${meta}${"<!--c--!>".repeat(7000)}`;
+  const alt16 = `${meta}${"<!--c--><!--d--!>".repeat(900)}`;
+  const alt64 = `${meta}${"<!--c--><!--d--!>".repeat(3600)}`;
+  const fn16 = `${meta}<style>${"image-set x ".repeat(1250)}</style>`;
+  const fn64 = `${meta}<style>${"image-set x ".repeat(5000)}</style>`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(bang16);
+    workerMod.verifyCleanImageTemplateHygiene(bang64);
+    workerMod.verifyCleanImageTemplateHygiene(alt16);
+    workerMod.verifyCleanImageTemplateHygiene(alt64);
+    workerMod.verifyCleanImageTemplateHygiene(fn16);
+    workerMod.verifyCleanImageTemplateHygiene(fn64);
+  }
+  const tb16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(bang16));
+  const tb64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(bang64));
+  const ta16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(alt16));
+  const ta64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(alt64));
+  const tf16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(fn16));
+  const tf64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(fn64));
+  assert.ok(tb64 < 20, `64 KiB <!--c--!> scan must run < 20 ms, got ${tb64.toFixed(2)} ms`);
+  assert.ok(tb64 / Math.max(tb16, 1) < 8.0, `64 KiB <!--c--!> scaling must stay < 8.0, got ${(tb64 / Math.max(tb16, 1)).toFixed(2)}`);
+  assert.ok(ta64 < 20, `64 KiB alternating comments scan must run < 20 ms, got ${ta64.toFixed(2)} ms`);
+  assert.ok(ta64 / Math.max(ta16, 1) < 8.0, `64 KiB alternating comments scaling must stay < 8.0, got ${(ta64 / Math.max(ta16, 1)).toFixed(2)}`);
+  assert.ok(tf64 < 20, `64 KiB CSS image-set scan must run < 20 ms, got ${tf64.toFixed(2)} ms`);
+  assert.ok(tf64 / Math.max(tf16, 1) < 8.0, `64 KiB CSS image-set scaling must stay < 8.0, got ${(tf64 / Math.max(tf16, 1)).toFixed(2)}`);
+});

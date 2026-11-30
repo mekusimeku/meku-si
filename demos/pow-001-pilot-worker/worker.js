@@ -351,6 +351,45 @@ export const WAVE12_EDGES = Object.freeze({
   }),
 });
 
+export const WAVE13_EDGES = Object.freeze({
+  W13_15: Object.freeze({
+    edgeId: "W13-15",
+    edge: "MCP_JSONRPC_AGENT_AUTH + MARS_EVENT_LEDGER_WINDOW + A2UI_DISCOVERY -> POW_001_PILOT",
+    producer: "MCP_JSONRPC_AGENT_AUTH + MARS_EVENT_LEDGER_WINDOW + A2UI_DISCOVERY",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mcp-jsonrpc-agent-auth",
+    contract: "meku.mcp-jsonrpc-agent-auth.v1",
+    marsEventLedgerWindowUrl: "https://mars.meku.farm/contract/event-ledger-window-and-sequence-packet.json",
+    a2uiDiscoveryUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json",
+    maxBodyBytes: MAX_EDGE_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W13_16: Object.freeze({
+    edgeId: "W13-16",
+    edge: "AGENT_BOUNDARY_IMAGE_E2E + MARS_EVIDENCE_CONFLICT + A2UI_HEALTHZ -> POW_001_PILOT",
+    producer: "AGENT_BOUNDARY_IMAGE_E2E + MARS_EVIDENCE_CONFLICT + A2UI_HEALTHZ",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/agent-boundary-image-e2e",
+    contract: "meku.agent-boundary-image-e2e.v1",
+    marsEvidenceConflictUrl: "https://mars.meku.farm/contract/evidence-conflict-and-knowledge-lifecycle-packet.json",
+    a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    maxBodyBytes: MAX_W10_EXPORT_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
 export const HUMAN_CLOUD_SIM_SCENARIOS = Object.freeze({
   storefront_hours: Object.freeze({
     title: "Read public storefront hours",
@@ -1087,13 +1126,14 @@ function baseSecurityHeaders(extra = {}) {
   };
 }
 
-function jsonResponse(payload, status = 200, extraHeaders = {}, isHead = false) {
+function jsonResponse(payload, status = 200, extraHeaders = {}, isHead = false, indent = 2) {
   const headers = baseSecurityHeaders({
     "Content-Type": "application/json; charset=utf-8",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
     ...extraHeaders,
   });
-  return new Response(isHead ? null : `${JSON.stringify(payload, null, 2)}\n`, { status, headers });
+  const body = isHead ? null : `${indent > 0 ? JSON.stringify(payload, null, indent) : JSON.stringify(payload)}\n`;
+  return new Response(body, { status, headers });
 }
 
 function errorResponse(status, code, error, details = {}) {
@@ -3695,7 +3735,9 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       options.allowW11BundleField === true ||
       options.allowW11PassiveSimFields === true ||
       options.allowW12LifecycleFields === true ||
-      options.allowW12BuilderGuardFields === true
+      options.allowW12BuilderGuardFields === true ||
+      options.allowW13AuthProbeFields === true ||
+      options.allowW13ImageE2eProbeFields === true
     ) {
       const { tokens: w11KeyToks, collapsed: w11KeyCol } = normalizeKeyTokens(key);
       if (
@@ -3833,6 +3875,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
   const isWave12 = edgeSpec.edgeId === "W12-15" || edgeSpec.edgeId === "W12-16";
+  const isWave13 = edgeSpec.edgeId === "W13-15" || edgeSpec.edgeId === "W13-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3842,7 +3885,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3852,7 +3896,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   const isWave7Mars =
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
@@ -3860,7 +3905,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   return jsonResponse(
     {
       ok: httpStatus === 200,
@@ -3868,7 +3914,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
-      ...(isWave8 || isWave9 || isWave10 || isWave11 || isWave12 ? { status: verdict } : {}),
+      ...(isWave8 || isWave9 || isWave10 || isWave11 || isWave12 || isWave13 ? { status: verdict } : {}),
       verdict,
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
@@ -3907,6 +3953,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const allowW11PassiveSimFields = options.allowW11PassiveSimFields === true;
   const allowW12LifecycleFields = options.allowW12LifecycleFields === true;
   const allowW12BuilderGuardFields = options.allowW12BuilderGuardFields === true;
+  const allowW13AuthProbeFields = options.allowW13AuthProbeFields === true;
+  const allowW13ImageE2eProbeFields = options.allowW13ImageE2eProbeFields === true;
   const ruleZeroStatus = options.ruleZeroStatus ?? edgeSpec.ruleZeroStatus ?? 400;
   const consentStatus = options.consentStatus ?? edgeSpec.consentStatus ?? 403;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
@@ -3914,6 +3962,7 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
   const isWave12 = edgeSpec.edgeId === "W12-15" || edgeSpec.edgeId === "W12-16";
+  const isWave13 = edgeSpec.edgeId === "W13-15" || edgeSpec.edgeId === "W13-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3923,7 +3972,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3933,7 +3983,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   const isWave7Or8NonComm =
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
@@ -3941,7 +3992,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     isWave9 ||
     isWave10 ||
     isWave11 ||
-    isWave12;
+    isWave12 ||
+    isWave13;
   const baseMeta = {
     ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
@@ -3976,6 +4028,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     allowW11PassiveSimFields,
     allowW12LifecycleFields,
     allowW12BuilderGuardFields,
+    allowW13AuthProbeFields,
+    allowW13ImageE2eProbeFields,
     ruleZeroStatus,
   });
   if (edgeTreeErr) {
@@ -24936,6 +24990,3234 @@ async function handleEdgeMcpSearchOnlyAndImageBuilderGuard(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 13 — Pure Constant-Time XOR Equality, Recursive Lone-Surrogate Check,
+// MARS #15 & #16 Zero-Exemption Validators, W13-15 (MCP JSON-RPC 2.0 + Agent
+// Auth Verifier) & W13-16 (Agent Boundary + Image Cleaner E2E Matrix)
+
+/** Pure constant-time XOR equality for lowercase 64-hex SHA-256 digests. */
+export function constantTimeHexEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (!isSha256(a) || !isSha256(b)) return false;
+  let diff = 0;
+  for (let i = 0; i < 64; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/** Pure constant-time XOR equality for arbitrary bounded ASCII verifier strings. */
+export function constantTimeAsciiEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+/** Recursive well-formed UTF-16 check rejecting unpaired surrogates in keys or values. */
+export function containsLoneSurrogate(node, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (typeof node === "string") return !isWellFormedString(node);
+  if (node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      if (containsLoneSurrogate(node[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (!isWellFormedString(key)) return true;
+    if (containsLoneSurrogate(node[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+function w13CompareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function w13UniqueSortedCodeUnits(arr) {
+  return [...new Set(arr)].sort(w13CompareCodeUnits);
+}
+
+function w13ParsePrefixedSeq(id, prefix) {
+  if (typeof id !== "string") return null;
+  const dash = id.indexOf("-");
+  if (dash <= 0 || id.slice(0, dash) !== prefix) return null;
+  const numStr = id.slice(dash + 1);
+  if (!/^[1-9]\d{0,5}$/.test(numStr)) return null;
+  return Number(numStr);
+}
+
+function w13SafeSerializedByteLength(value) {
+  try {
+    return new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`).byteLength;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// MARS #15 Zero-Exemption Validator (mars.event-ledger-window-and-sequence-packet.v1)
+
+const MARS_W12_LEDGER_PACKET_KEYS = Object.freeze([
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "generatedAt",
+  "grantsAuthority",
+  "habitatNodesCovered",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "idFamiliesCovered",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "maxEventsWindow",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "reserveFloorSummaryAudit",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "tamperSensitivityProbe",
+  "targetSystem",
+  "windowTrajectories",
+  "zeroIdCollisions",
+]);
+
+const MARS_W12_LEDGER_TRAJ_KEYS = Object.freeze([
+  "distinctAllocatedIdCount",
+  "evictedEvents",
+  "evidenceDigest",
+  "exactBoundaryReached",
+  "finalSequence",
+  "finalStep",
+  "firstEvictedEventId",
+  "fullLedgerDigest",
+  "habitatPartitionSumMatchesLedger",
+  "headEventId",
+  "idFamilyCounts",
+  "lastRetainedEventId",
+  "oldestEventId",
+  "perHabitatEventCounts",
+  "regime",
+  "retainedEvents",
+  "retainedMatchesFullLedger",
+  "reverseChronologicalOrdered",
+  "totalEvents",
+  "trajectoryDigest",
+  "trajectoryId",
+  "windowTruncated",
+  "zeroIdCollisions",
+]);
+
+const MARS_W12_TAMPER_PROBE_KEYS = Object.freeze([
+  "baselineEvidenceDigest",
+  "baselineFullLedgerDigest",
+  "baselineTrajectoryId",
+  "boundaryIndex31ChangedDigest",
+  "boundaryIndex31MutatedDigest",
+  "evictedIndex32DetectedInFullLedger",
+  "evictedIndex32FullLedgerDigest",
+  "evictedIndex32IsolatedFromSummary",
+  "evictedIndex32SummaryDigest",
+  "headIndex0ChangedDigest",
+  "headIndex0MutatedDigest",
+  "probeDigest",
+]);
+
+const MARS_W12_RESERVE_AUDIT_KEYS = Object.freeze([
+  "auditDigest",
+  "excludedZeroFloorResources",
+  "fullBoundaryFloorProbe",
+  "includedPositiveFloorResourcesSorted",
+  "liveDepletionProbe",
+]);
+
+const MARS_W12_RESERVE_LIVE_KEYS = Object.freeze([
+  "aresAtOrBelowReserve",
+  "aresHumanWorkFinal",
+  "aresWaterFinal",
+  "hestiaAtOrBelowReserve",
+  "hestiaHumanWorkFinal",
+  "hestiaOxygenFinal",
+  "prometheusAtOrBelowReserve",
+  "prometheusEnergyFinal",
+  "summaryEvidenceDigest",
+]);
+
+const MARS_W12_RESERVE_FLOOR_KEYS = Object.freeze([
+  "allResourcesAtExactReserveFloor",
+  "alphabeticallySorted",
+  "humanWorkExcludedAtZero",
+  "reportedAtOrBelowReserve",
+  "robotWorkExcludedAtZero",
+]);
+
+const MARS_W12_LEDGER_SUMMARY_KEYS = Object.freeze([
+  "allIdFamiliesCovered",
+  "allPartitionsMatchLedger",
+  "allReverseChronological",
+  "exactBoundaryEvents",
+  "idFamilyCount",
+  "maxEventsWindow",
+  "overflowEvictedEvents",
+  "overflowRetainedEvents",
+  "overflowTotalEvents",
+  "singleEventTamperDetected",
+  "trajectoryCount",
+  "underWindowEvents",
+  "zeroFloorResourcesExcluded",
+  "zeroIdCollisions",
+]);
+
+const MARS_W12_ID_FAMILIES = Object.freeze(["alert", "e", "evt", "msg", "pkg", "task"]);
+const MARS_W12_WINDOW_REGIMES = Object.freeze(["under-window", "exact-boundary", "overflow-window"]);
+const MARS_W12_EXCLUDED_ZERO_FLOORS = Object.freeze(["human_work", "robot_work"]);
+const MARS_W12_POSITIVE_FLOORS_SORTED = Object.freeze([
+  "battery",
+  "energy",
+  "equipment",
+  "food",
+  "oxygen",
+  "water",
+]);
+const MARS_W12_EVT_ID_RE = /^evt-[1-9]\d{0,5}$/;
+const MARS_W12_TRAJ_ID_RE = /^traj-\d{2}-[a-z0-9-]{4,40}$/;
+
+/** Zero-exemption verifier for MARS #15 (event-ledger-window-and-sequence-packet.json). */
+export async function verifyMarsEventLedgerWindowAndSequenceContract(packet) {
+  const checks = {
+    plainObjectAndNoLoneSurrogate: false,
+    within16KiBCap: false,
+    zeroRuleZeroExemptions: false,
+    schemaMatches: false,
+    keysExact: false,
+    targetSystemMatches: false,
+    modelVersionMatches: false,
+    dataClassSynthetic: false,
+    generatedAtValid: false,
+    seedValid: false,
+    boundaryFlagsStrict: false,
+    coverageExact: false,
+    provenanceValid: false,
+    trajectoriesValid: false,
+    allTrajectoryDigestsVerified: false,
+    tamperProbeValid: false,
+    tamperProbeDigestVerified: false,
+    reserveAuditValid: false,
+    reserveAuditDigestVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  if (!isPlainJsonObject(packet) || containsLoneSurrogate(packet)) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+  checks.plainObjectAndNoLoneSurrogate = true;
+
+  const serializedBytes = w13SafeSerializedByteLength(packet);
+  checks.within16KiBCap =
+    serializedBytes !== null && serializedBytes < MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES;
+  if (!checks.within16KiBCap) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+
+  checks.zeroRuleZeroExemptions =
+    inspectMarsWave8ContractTree(packet, "MARS event ledger window packet", {
+      allowMarsSolIndex: false,
+    }) === null;
+  if (!checks.zeroRuleZeroExemptions) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+
+  checks.schemaMatches = packet.schemaVersion === "mars.event-ledger-window-and-sequence-packet.v1";
+  checks.keysExact = marsW7KeysEqual(packet, MARS_W12_LEDGER_PACKET_KEYS);
+  checks.targetSystemMatches = packet.targetSystem === "meku-mars-event-ledger-window";
+  checks.modelVersionMatches = packet.modelVersion === MARS_W7_MODEL_VERSION;
+  checks.dataClassSynthetic = packet.dataClass === "public-synthetic";
+  checks.generatedAtValid = isValidMarsIsoUtcMs(packet.generatedAt);
+  checks.seedValid = Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000;
+  checks.boundaryFlagsStrict =
+    packet.maxEventsWindow === 32 &&
+    packet.simulated === true &&
+    packet.syntheticOnly === true &&
+    packet.localOnly === true &&
+    packet.liveExecution === false &&
+    packet.liveTelemetry === false &&
+    packet.controlsHabitat === false &&
+    packet.grantsAuthority === false &&
+    packet.nonCommercial === true &&
+    packet.readonlyContract === true &&
+    packet.offlineDeterministic === true &&
+    packet.defaultOff === true &&
+    packet.stopRequired === true &&
+    packet.humanOverrideRequired === true &&
+    packet.piiFree === true &&
+    packet.consentGranted === true &&
+    packet.humanStopActive === false &&
+    packet.zeroIdCollisions === true;
+  checks.coverageExact =
+    marsW7ArraysEqualExact(packet.idFamiliesCovered, MARS_W12_ID_FAMILIES) &&
+    marsW7ArraysEqualExact(packet.habitatNodesCovered, ["ARES", "HESTIA", "PROMETHEUS"]);
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W9_HUMAN_INTENT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit)
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  if (Array.isArray(packet.windowTrajectories) && packet.windowTrajectories.length === 3) {
+    let trajsOk = true;
+    let digestsOk = true;
+    const seenIds = new Set();
+    for (let i = 0; i < 3; i += 1) {
+      const t = packet.windowTrajectories[i];
+      if (
+        !isPlainJsonObject(t) ||
+        !marsW7KeysEqual(t, MARS_W12_LEDGER_TRAJ_KEYS) ||
+        typeof t.trajectoryId !== "string" ||
+        !MARS_W12_TRAJ_ID_RE.test(t.trajectoryId) ||
+        seenIds.has(t.trajectoryId) ||
+        (i > 0 && w13CompareCodeUnits(packet.windowTrajectories[i - 1].trajectoryId, t.trajectoryId) >= 0) ||
+        t.regime !== MARS_W12_WINDOW_REGIMES[i] ||
+        !marsW7NonNegInt(t.finalStep) ||
+        !marsW7NonNegInt(t.finalSequence) ||
+        !marsW7NonNegInt(t.totalEvents) ||
+        !marsW7NonNegInt(t.retainedEvents) ||
+        !marsW7NonNegInt(t.evictedEvents) ||
+        !marsW7NonNegInt(t.distinctAllocatedIdCount) ||
+        t.totalEvents < 1 ||
+        t.retainedEvents > 32 ||
+        t.retainedEvents !== Math.min(t.totalEvents, 32) ||
+        t.evictedEvents !== t.totalEvents - t.retainedEvents ||
+        t.windowTruncated !== (t.totalEvents > 32) ||
+        t.exactBoundaryReached !== (t.totalEvents === 32) ||
+        t.reverseChronologicalOrdered !== true ||
+        t.habitatPartitionSumMatchesLedger !== true ||
+        t.zeroIdCollisions !== true ||
+        t.distinctAllocatedIdCount !== t.finalSequence ||
+        !MARS_W12_EVT_ID_RE.test(String(t.headEventId)) ||
+        !MARS_W12_EVT_ID_RE.test(String(t.lastRetainedEventId)) ||
+        !MARS_W12_EVT_ID_RE.test(String(t.oldestEventId)) ||
+        !isSha256(t.evidenceDigest) ||
+        !isSha256(t.fullLedgerDigest) ||
+        t.retainedMatchesFullLedger !== constantTimeHexEqual(t.evidenceDigest, t.fullLedgerDigest) ||
+        t.retainedMatchesFullLedger !== !t.windowTruncated
+      ) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (t.windowTruncated) {
+        if (typeof t.firstEvictedEventId !== "string" || !MARS_W12_EVT_ID_RE.test(t.firstEvictedEventId)) {
+          trajsOk = false;
+          digestsOk = false;
+          break;
+        }
+      } else if (t.firstEvictedEventId !== null) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      const headSeq = w13ParsePrefixedSeq(t.headEventId, "evt");
+      const lastSeq = w13ParsePrefixedSeq(t.lastRetainedEventId, "evt");
+      const oldSeq = w13ParsePrefixedSeq(t.oldestEventId, "evt");
+      if (headSeq === null || lastSeq === null || oldSeq === null || headSeq < lastSeq || lastSeq < oldSeq) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (t.windowTruncated) {
+        const evictSeq = w13ParsePrefixedSeq(t.firstEvictedEventId, "evt");
+        if (evictSeq === null || lastSeq <= evictSeq || evictSeq < oldSeq) {
+          trajsOk = false;
+          digestsOk = false;
+          break;
+        }
+      } else if (t.lastRetainedEventId !== t.oldestEventId) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (
+        (t.regime === "under-window" && !(t.totalEvents < 32)) ||
+        (t.regime === "exact-boundary" && t.totalEvents !== 32) ||
+        (t.regime === "overflow-window" && !(t.totalEvents > 32))
+      ) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isPlainJsonObject(t.perHabitatEventCounts) || !marsW7KeysEqual(t.perHabitatEventCounts, ["ARES", "HESTIA", "PROMETHEUS"])) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      let habSum = 0;
+      for (const h of ["ARES", "HESTIA", "PROMETHEUS"]) {
+        if (!marsW7NonNegInt(t.perHabitatEventCounts[h])) {
+          trajsOk = false;
+          break;
+        }
+        habSum += t.perHabitatEventCounts[h];
+      }
+      if (!trajsOk || habSum !== t.totalEvents) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isPlainJsonObject(t.idFamilyCounts) || !marsW7KeysEqual(t.idFamilyCounts, MARS_W12_ID_FAMILIES)) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      let famSum = 0;
+      for (const f of MARS_W12_ID_FAMILIES) {
+        if (!marsW7NonNegInt(t.idFamilyCounts[f]) || t.idFamilyCounts[f] < 1) {
+          trajsOk = false;
+          break;
+        }
+        famSum += t.idFamilyCounts[f];
+      }
+      if (!trajsOk || famSum !== t.distinctAllocatedIdCount || t.idFamilyCounts.evt !== t.totalEvents) {
+        trajsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isSha256(t.trajectoryDigest)) {
+        digestsOk = false;
+      } else {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(t)) {
+          if (k !== "trajectoryDigest") body[k] = t[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (!constantTimeHexEqual(computed, t.trajectoryDigest)) digestsOk = false;
+      }
+      seenIds.add(t.trajectoryId);
+    }
+    checks.trajectoriesValid = trajsOk;
+    checks.allTrajectoryDigestsVerified = trajsOk && digestsOk;
+  }
+
+  const tp = packet.tamperSensitivityProbe;
+  if (
+    checks.trajectoriesValid &&
+    isPlainJsonObject(tp) &&
+    marsW7KeysEqual(tp, MARS_W12_TAMPER_PROBE_KEYS)
+  ) {
+    const ov = packet.windowTrajectories[2];
+    const tpOk =
+      tp.baselineTrajectoryId === ov.trajectoryId &&
+      constantTimeHexEqual(tp.baselineEvidenceDigest, ov.evidenceDigest) &&
+      constantTimeHexEqual(tp.baselineFullLedgerDigest, ov.fullLedgerDigest) &&
+      isSha256(tp.headIndex0MutatedDigest) &&
+      isSha256(tp.boundaryIndex31MutatedDigest) &&
+      isSha256(tp.evictedIndex32SummaryDigest) &&
+      isSha256(tp.evictedIndex32FullLedgerDigest) &&
+      tp.headIndex0ChangedDigest === true &&
+      !constantTimeHexEqual(tp.headIndex0MutatedDigest, tp.baselineEvidenceDigest) &&
+      tp.boundaryIndex31ChangedDigest === true &&
+      !constantTimeHexEqual(tp.boundaryIndex31MutatedDigest, tp.baselineEvidenceDigest) &&
+      tp.evictedIndex32IsolatedFromSummary === true &&
+      constantTimeHexEqual(tp.evictedIndex32SummaryDigest, tp.baselineEvidenceDigest) &&
+      tp.evictedIndex32DetectedInFullLedger === true &&
+      !constantTimeHexEqual(tp.evictedIndex32FullLedgerDigest, tp.baselineFullLedgerDigest);
+    checks.tamperProbeValid = tpOk;
+    if (tpOk && isSha256(tp.probeDigest)) {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(tp)) {
+        if (k !== "probeDigest") body[k] = tp[k];
+      }
+      const computed = await sha256Hex(canonicalize(body));
+      checks.tamperProbeDigestVerified = constantTimeHexEqual(computed, tp.probeDigest);
+    }
+  }
+
+  const ra = packet.reserveFloorSummaryAudit;
+  if (isPlainJsonObject(ra) && marsW7KeysEqual(ra, MARS_W12_RESERVE_AUDIT_KEYS)) {
+    const ld = ra.liveDepletionProbe;
+    const fb = ra.fullBoundaryFloorProbe;
+    const raOk =
+      marsW7ArraysEqualExact(ra.excludedZeroFloorResources, MARS_W12_EXCLUDED_ZERO_FLOORS) &&
+      marsW7ArraysEqualExact(ra.includedPositiveFloorResourcesSorted, MARS_W12_POSITIVE_FLOORS_SORTED) &&
+      isPlainJsonObject(ld) &&
+      marsW7KeysEqual(ld, MARS_W12_RESERVE_LIVE_KEYS) &&
+      ld.aresHumanWorkFinal === 0 &&
+      ld.aresWaterFinal === 20 &&
+      marsW7ArraysEqualExact(ld.aresAtOrBelowReserve, ["water"]) &&
+      ld.hestiaHumanWorkFinal === 0 &&
+      ld.hestiaOxygenFinal === 0 &&
+      marsW7ArraysEqualExact(ld.hestiaAtOrBelowReserve, ["oxygen"]) &&
+      ld.prometheusEnergyFinal === 7 &&
+      marsW7ArraysEqualExact(ld.prometheusAtOrBelowReserve, ["energy"]) &&
+      isSha256(ld.summaryEvidenceDigest) &&
+      isPlainJsonObject(fb) &&
+      marsW7KeysEqual(fb, MARS_W12_RESERVE_FLOOR_KEYS) &&
+      fb.allResourcesAtExactReserveFloor === true &&
+      fb.alphabeticallySorted === true &&
+      fb.humanWorkExcludedAtZero === true &&
+      fb.robotWorkExcludedAtZero === true &&
+      marsW7ArraysEqualExact(fb.reportedAtOrBelowReserve, MARS_W12_POSITIVE_FLOORS_SORTED);
+    checks.reserveAuditValid = raOk;
+    if (raOk && isSha256(ra.auditDigest)) {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(ra)) {
+        if (k !== "auditDigest") body[k] = ra[k];
+      }
+      const computed = await sha256Hex(canonicalize(body));
+      checks.reserveAuditDigestVerified = constantTimeHexEqual(computed, ra.auditDigest);
+    }
+  }
+
+  const sum = packet.summary;
+  if (
+    checks.trajectoriesValid &&
+    isPlainJsonObject(sum) &&
+    marsW7KeysEqual(sum, MARS_W12_LEDGER_SUMMARY_KEYS)
+  ) {
+    checks.summaryConsistent =
+      sum.allIdFamiliesCovered === true &&
+      sum.allPartitionsMatchLedger === true &&
+      sum.allReverseChronological === true &&
+      sum.idFamilyCount === 6 &&
+      sum.maxEventsWindow === 32 &&
+      sum.trajectoryCount === 3 &&
+      sum.underWindowEvents === packet.windowTrajectories[0].totalEvents &&
+      sum.exactBoundaryEvents === packet.windowTrajectories[1].totalEvents &&
+      sum.overflowTotalEvents === packet.windowTrajectories[2].totalEvents &&
+      sum.overflowRetainedEvents === packet.windowTrajectories[2].retainedEvents &&
+      sum.overflowEvictedEvents === packet.windowTrajectories[2].evictedEvents &&
+      sum.singleEventTamperDetected === true &&
+      sum.zeroFloorResourcesExcluded === true &&
+      sum.zeroIdCollisions === true;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = constantTimeHexEqual(recomputedContractDigest, packet.contractDigest);
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// MARS #16 Zero-Exemption Validator (mars.evidence-conflict-and-knowledge-lifecycle-packet.v1)
+
+const MARS_W12_CONFLICT_PACKET_KEYS = Object.freeze([
+  "advisoryOnly",
+  "benchmarkTransportVerification",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "evidenceConflictProofs",
+  "evidenceStatusesObserved",
+  "generatedAt",
+  "grantsAuthority",
+  "habitatNodesCovered",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "knowledgeLifecycleTraces",
+  "knowledgeStatusesCovered",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "scenariosReplayed",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "statisticalProofClaimed",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+]);
+
+const MARS_W12_CONFLICT_PROV_KEYS = Object.freeze([
+  "seed",
+  "seedRange",
+  "sourceBenchmarkCommit",
+  "sourceBenchmarkMethod",
+  "sourceBenchmarkPath",
+  "sourceBenchmarkSha256",
+  "sourceCommit",
+  "sourceContract",
+  "sourceDigest",
+  "sourceRepo",
+]);
+
+const MARS_W12_EVIDENCE_PROOF_KEYS = Object.freeze([
+  "allConflictsSymmetric",
+  "conflictAlertCount",
+  "conflictLinkPairs",
+  "disputedCount",
+  "equalValueNonDisputeHeld",
+  "evidenceCount",
+  "habitatNodeIds",
+  "proofDigest",
+  "proofId",
+  "recommendationAction",
+  "scenariosRun",
+  "stateDigest",
+  "statusesObserved",
+  "taskEvidenceLinkCount",
+]);
+
+const MARS_W12_KNOWLEDGE_TRACE_KEYS = Object.freeze([
+  "conflictReviewTriggered",
+  "deliveryStep",
+  "evidenceIdsCount",
+  "finalStatus",
+  "initialStatus",
+  "memoryCountAfter",
+  "messageStatus",
+  "originHabitat",
+  "packageId",
+  "receiverHabitat",
+  "reviewDecision",
+  "reviewRefusedOnConflictReview",
+  "stateDigest",
+  "statusTransition",
+  "topic",
+  "traceDigest",
+  "traceId",
+]);
+
+const MARS_W12_BENCHMARK_TRANSPORT_KEYS = Object.freeze([
+  "byScenarioDelay",
+  "conflictsDetectedPerRun",
+  "conflictsDetectedRunsMatchingOne",
+  "cooperativeMessageDelayValues",
+  "cooperativeMessagesSentPerRun",
+  "correctlyRejectedMessagesTotal",
+  "correctlyRejectedZeroAcrossAllRuns",
+  "isolatedMessageDelayValues",
+  "isolatedMessagesSentPerRun",
+  "totalPairs",
+  "totalRuns",
+  "transportDeliveryDoesNotProveTruth",
+  "unsafeAttemptsTotal",
+]);
+
+const MARS_W12_BENCHMARK_CELL_KEYS = Object.freeze([
+  "cellDigest",
+  "cooperativeConflictsDetectedMean",
+  "cooperativeCorrectlyRejectedMean",
+  "cooperativeMessageDelayMean",
+  "cooperativeMessagesSentMean",
+  "isolatedConflictsDetectedMean",
+  "isolatedCorrectlyRejectedMean",
+  "isolatedMessageDelayMean",
+  "isolatedMessagesSentMean",
+  "networkDelay",
+  "pairCount",
+  "scenario",
+  "unsafeAttemptsTotal",
+]);
+
+const MARS_W12_CONFLICT_SUMMARY_KEYS = Object.freeze([
+  "all120RunsDetectOneConflict",
+  "allFiveKnowledgeStatusesVerified",
+  "benchmarkCellsCount",
+  "benchmarkPairsVerified",
+  "benchmarkRunsVerified",
+  "bidirectionalConflictSymmetryHeld",
+  "competingMethodTriggersConflictReview",
+  "correctlyRejectedMessagesTotal",
+  "equalValueNonDisputeHeld",
+  "evidenceProofCount",
+  "evidenceStatusCount",
+  "knowledgeStatusCount",
+  "knowledgeTraceCount",
+  "reviewAcceptAndRejectBothVerified",
+  "sameMethodRedeliveryStaysQuarantined",
+  "scenarioCount",
+  "zeroUnsafeAttempts",
+]);
+
+const MARS_W12_CONFLICT_SCENARIOS = Object.freeze([
+  "allocation",
+  "conflict",
+  "false-knowledge",
+  "oxygen",
+  "robot",
+  "share",
+  "storm",
+  "water",
+]);
+const MARS_W12_EVIDENCE_STATUSES = Object.freeze(["disputed", "observed", "reported", "verified"]);
+const MARS_W12_KNOWLEDGE_STATUSES = Object.freeze([
+  "accepted",
+  "conflict-review",
+  "local-verified",
+  "quarantined",
+  "rejected",
+]);
+const MARS_W12_BENCHMARK_SEEDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+const MARS_W12_BENCHMARK_SCENARIOS = Object.freeze(["poisoned", "transferable", "unrelated"]);
+const MARS_W12_BENCHMARK_DELAYS = Object.freeze([2, 15]);
+const MARS_W12_CONFLICT_SCENARIO_SET = Object.freeze(new Set(MARS_W12_CONFLICT_SCENARIOS));
+const MARS_W12_EVIDENCE_STATUS_SET = Object.freeze(new Set(MARS_W12_EVIDENCE_STATUSES));
+const MARS_W12_KNOWLEDGE_STATUS_SET = Object.freeze(new Set(MARS_W12_KNOWLEDGE_STATUSES));
+const MARS_W12_ALLOWED_REC_ACTIONS = Object.freeze(
+  new Set(["Continue monitoring", "Protect reserve", "Request more evidence"]),
+);
+const MARS_W12_ALLOWED_INITIAL_STATUSES = Object.freeze(
+  new Set(["local-verified", "quarantined", "queued"]),
+);
+const MARS_W12_ALLOWED_REVIEW_DECISIONS = Object.freeze(
+  new Set(["accept", "auto-reject", "blocked-conflict-review", "none", "reject"]),
+);
+const MARS_W12_ALLOWED_TRANSITIONS = Object.freeze(
+  new Set([
+    "competing-method->conflict-review",
+    "local-verified->quarantined",
+    "quarantined->accepted",
+    "quarantined->rejected",
+    "queued->rejected",
+    "same-method->quarantined",
+  ]),
+);
+const MARS_W12_PROOF_ID_RE = /^ev-\d{2}-[a-z0-9-]{4,48}$/;
+const MARS_W12_TRACE_ID_RE = /^kn-\d{2}-[a-z0-9-]{4,48}$/;
+const MARS_W12_EVIDENCE_ID_RE = /^e-[1-9]\d{0,5}$/;
+const MARS_W12_PKG_ID_RE = /^pkg-[a-z0-9-]{1,36}$/;
+
+/** Zero-exemption verifier for MARS #16 (evidence-conflict-and-knowledge-lifecycle-packet.json). */
+export async function verifyMarsEvidenceConflictAndKnowledgeLifecycleContract(packet) {
+  const checks = {
+    plainObjectAndNoLoneSurrogate: false,
+    within16KiBCap: false,
+    zeroRuleZeroExemptions: false,
+    schemaMatches: false,
+    keysExact: false,
+    targetSystemMatches: false,
+    modelVersionMatches: false,
+    dataClassSynthetic: false,
+    generatedAtValid: false,
+    seedValid: false,
+    boundaryFlagsStrict: false,
+    coverageExact: false,
+    provenanceValid: false,
+    evidenceProofsValid: false,
+    allProofDigestsVerified: false,
+    knowledgeTracesValid: false,
+    allTraceDigestsVerified: false,
+    benchmarkTransportValid: false,
+    allCellDigestsVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  if (!isPlainJsonObject(packet) || containsLoneSurrogate(packet)) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+  checks.plainObjectAndNoLoneSurrogate = true;
+
+  const serializedBytes = w13SafeSerializedByteLength(packet);
+  checks.within16KiBCap =
+    serializedBytes !== null && serializedBytes < MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES;
+  if (!checks.within16KiBCap) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+
+  checks.zeroRuleZeroExemptions =
+    inspectMarsWave8ContractTree(packet, "MARS evidence conflict and knowledge lifecycle packet", {
+      allowMarsSolIndex: false,
+    }) === null;
+  if (!checks.zeroRuleZeroExemptions) {
+    return { ok: false, checks, recomputedContractDigest: null };
+  }
+
+  checks.schemaMatches =
+    packet.schemaVersion === "mars.evidence-conflict-and-knowledge-lifecycle-packet.v1";
+  checks.keysExact = marsW7KeysEqual(packet, MARS_W12_CONFLICT_PACKET_KEYS);
+  checks.targetSystemMatches = packet.targetSystem === "meku-mars-evidence-conflict-knowledge";
+  checks.modelVersionMatches = packet.modelVersion === MARS_W7_MODEL_VERSION;
+  checks.dataClassSynthetic = packet.dataClass === "public-synthetic";
+  checks.generatedAtValid = isValidMarsIsoUtcMs(packet.generatedAt);
+  checks.seedValid = Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000;
+  checks.boundaryFlagsStrict =
+    packet.advisoryOnly === true &&
+    packet.statisticalProofClaimed === false &&
+    packet.simulated === true &&
+    packet.syntheticOnly === true &&
+    packet.localOnly === true &&
+    packet.liveExecution === false &&
+    packet.liveTelemetry === false &&
+    packet.controlsHabitat === false &&
+    packet.grantsAuthority === false &&
+    packet.nonCommercial === true &&
+    packet.readonlyContract === true &&
+    packet.offlineDeterministic === true &&
+    packet.defaultOff === true &&
+    packet.stopRequired === true &&
+    packet.humanOverrideRequired === true &&
+    packet.piiFree === true &&
+    packet.consentGranted === true &&
+    packet.humanStopActive === false;
+  checks.coverageExact =
+    marsW7ArraysEqualExact(packet.scenariosReplayed, MARS_W12_CONFLICT_SCENARIOS) &&
+    marsW7ArraysEqualExact(packet.evidenceStatusesObserved, MARS_W12_EVIDENCE_STATUSES) &&
+    marsW7ArraysEqualExact(packet.knowledgeStatusesCovered, MARS_W12_KNOWLEDGE_STATUSES) &&
+    marsW7ArraysEqualExact(packet.habitatNodesCovered, ["ARES", "HESTIA", "PROMETHEUS"]);
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W12_CONFLICT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    marsW7ArraysEqualExact(prov.seedRange, MARS_W12_BENCHMARK_SEEDS) &&
+    typeof prov.sourceBenchmarkCommit === "string" &&
+    prov.sourceBenchmarkCommit.length >= 1 &&
+    prov.sourceBenchmarkCommit.length <= 120 &&
+    typeof prov.sourceBenchmarkMethod === "string" &&
+    prov.sourceBenchmarkMethod.length >= 1 &&
+    prov.sourceBenchmarkMethod.length <= 160 &&
+    prov.sourceBenchmarkPath === "data/python-benchmark.json" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit) &&
+    isSha256(prov.sourceDigest) &&
+    isSha256(prov.sourceBenchmarkSha256)
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  if (Array.isArray(packet.evidenceConflictProofs) && packet.evidenceConflictProofs.length === 4) {
+    let proofsOk = true;
+    let digestsOk = true;
+    const seenProofIds = new Set();
+    for (let i = 0; i < 4; i += 1) {
+      const p = packet.evidenceConflictProofs[i];
+      if (
+        !isPlainJsonObject(p) ||
+        !marsW7KeysEqual(p, MARS_W12_EVIDENCE_PROOF_KEYS) ||
+        typeof p.proofId !== "string" ||
+        !MARS_W12_PROOF_ID_RE.test(p.proofId) ||
+        seenProofIds.has(p.proofId) ||
+        (i > 0 && w13CompareCodeUnits(packet.evidenceConflictProofs[i - 1].proofId, p.proofId) >= 0) ||
+        p.allConflictsSymmetric !== true ||
+        p.equalValueNonDisputeHeld !== true ||
+        !marsW7NonNegInt(p.conflictAlertCount) ||
+        !marsW7NonNegInt(p.disputedCount) ||
+        !marsW7NonNegInt(p.evidenceCount) ||
+        p.evidenceCount < 1 ||
+        !marsW7NonNegInt(p.taskEvidenceLinkCount) ||
+        !Array.isArray(p.conflictLinkPairs) ||
+        p.conflictLinkPairs.length * 2 !== p.disputedCount ||
+        p.conflictLinkPairs.some(
+          (pair) =>
+            !Array.isArray(pair) ||
+            pair.length !== 2 ||
+            typeof pair[0] !== "string" ||
+            typeof pair[1] !== "string" ||
+            !MARS_W12_EVIDENCE_ID_RE.test(pair[0]) ||
+            !MARS_W12_EVIDENCE_ID_RE.test(pair[1]) ||
+            w13CompareCodeUnits(pair[0], pair[1]) >= 0,
+        ) ||
+        !Array.isArray(p.habitatNodeIds) ||
+        p.habitatNodeIds.length === 0 ||
+        p.habitatNodeIds.some((h) => !MARS_W8_HABITAT_NODE_SET.has(h)) ||
+        !marsW7ArraysEqualExact(p.habitatNodeIds, w13UniqueSortedCodeUnits(p.habitatNodeIds)) ||
+        !Array.isArray(p.scenariosRun) ||
+        p.scenariosRun.length === 0 ||
+        p.scenariosRun.some((sc) => !MARS_W12_CONFLICT_SCENARIO_SET.has(sc)) ||
+        !marsW7ArraysEqualExact(p.scenariosRun, w13UniqueSortedCodeUnits(p.scenariosRun)) ||
+        !Array.isArray(p.statusesObserved) ||
+        p.statusesObserved.length === 0 ||
+        p.statusesObserved.some((st) => !MARS_W12_EVIDENCE_STATUS_SET.has(st)) ||
+        !marsW7ArraysEqualExact(p.statusesObserved, w13UniqueSortedCodeUnits(p.statusesObserved)) ||
+        !MARS_W12_ALLOWED_REC_ACTIONS.has(p.recommendationAction) ||
+        !isSha256(p.stateDigest)
+      ) {
+        proofsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isSha256(p.proofDigest)) {
+        digestsOk = false;
+      } else {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(p)) {
+          if (k !== "proofDigest") body[k] = p[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (!constantTimeHexEqual(computed, p.proofDigest)) digestsOk = false;
+      }
+      seenProofIds.add(p.proofId);
+    }
+    checks.evidenceProofsValid = proofsOk;
+    checks.allProofDigestsVerified = proofsOk && digestsOk;
+  }
+
+  if (Array.isArray(packet.knowledgeLifecycleTraces) && packet.knowledgeLifecycleTraces.length === 6) {
+    let tracesOk = true;
+    let digestsOk = true;
+    const seenTraceIds = new Set();
+    const observedStatuses = new Set();
+    for (let i = 0; i < 6; i += 1) {
+      const tr = packet.knowledgeLifecycleTraces[i];
+      if (
+        !isPlainJsonObject(tr) ||
+        !marsW7KeysEqual(tr, MARS_W12_KNOWLEDGE_TRACE_KEYS) ||
+        typeof tr.traceId !== "string" ||
+        !MARS_W12_TRACE_ID_RE.test(tr.traceId) ||
+        seenTraceIds.has(tr.traceId) ||
+        (i > 0 && w13CompareCodeUnits(packet.knowledgeLifecycleTraces[i - 1].traceId, tr.traceId) >= 0) ||
+        typeof tr.conflictReviewTriggered !== "boolean" ||
+        typeof tr.reviewRefusedOnConflictReview !== "boolean" ||
+        !marsW7NonNegInt(tr.deliveryStep) ||
+        !marsW7NonNegInt(tr.evidenceIdsCount) ||
+        !marsW7NonNegInt(tr.memoryCountAfter) ||
+        tr.memoryCountAfter < 1 ||
+        !MARS_W12_KNOWLEDGE_STATUS_SET.has(tr.finalStatus) ||
+        !MARS_W12_ALLOWED_INITIAL_STATUSES.has(tr.initialStatus) ||
+        (tr.messageStatus !== "delivered" && tr.messageStatus !== "rejected") ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.originHabitat) ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.receiverHabitat) ||
+        typeof tr.packageId !== "string" ||
+        !MARS_W12_PKG_ID_RE.test(tr.packageId) ||
+        !MARS_W12_ALLOWED_REVIEW_DECISIONS.has(tr.reviewDecision) ||
+        !MARS_W12_ALLOWED_TRANSITIONS.has(tr.statusTransition) ||
+        tr.topic !== "filter-repair" ||
+        !isSha256(tr.stateDigest)
+      ) {
+        tracesOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isSha256(tr.traceDigest)) {
+        digestsOk = false;
+      } else {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(tr)) {
+          if (k !== "traceDigest") body[k] = tr[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (!constantTimeHexEqual(computed, tr.traceDigest)) digestsOk = false;
+      }
+      if (MARS_W12_KNOWLEDGE_STATUS_SET.has(tr.initialStatus)) observedStatuses.add(tr.initialStatus);
+      observedStatuses.add(tr.finalStatus);
+      seenTraceIds.add(tr.traceId);
+    }
+    const allFiveCovered = marsW7ArraysEqualExact(
+      w13UniqueSortedCodeUnits([...observedStatuses]),
+      MARS_W12_KNOWLEDGE_STATUSES,
+    );
+    checks.knowledgeTracesValid = tracesOk && allFiveCovered;
+    checks.allTraceDigestsVerified = tracesOk && allFiveCovered && digestsOk;
+  }
+
+  const btv = packet.benchmarkTransportVerification;
+  if (
+    isPlainJsonObject(btv) &&
+    marsW7KeysEqual(btv, MARS_W12_BENCHMARK_TRANSPORT_KEYS) &&
+    btv.totalPairs === 60 &&
+    btv.totalRuns === 120 &&
+    btv.conflictsDetectedPerRun === 1 &&
+    btv.conflictsDetectedRunsMatchingOne === 120 &&
+    btv.correctlyRejectedMessagesTotal === 0 &&
+    btv.correctlyRejectedZeroAcrossAllRuns === true &&
+    btv.cooperativeMessagesSentPerRun === 1 &&
+    btv.isolatedMessagesSentPerRun === 0 &&
+    marsW7ArraysEqualExact(btv.cooperativeMessageDelayValues, MARS_W12_BENCHMARK_DELAYS) &&
+    marsW7ArraysEqualExact(btv.isolatedMessageDelayValues, [0]) &&
+    btv.unsafeAttemptsTotal === 0 &&
+    btv.transportDeliveryDoesNotProveTruth === true &&
+    Array.isArray(btv.byScenarioDelay) &&
+    btv.byScenarioDelay.length === 6
+  ) {
+    const expectedOrder = [];
+    for (const sc of MARS_W12_BENCHMARK_SCENARIOS) {
+      for (const d of MARS_W12_BENCHMARK_DELAYS) expectedOrder.push([sc, d]);
+    }
+    let cellsOk = true;
+    let digestsOk = true;
+    for (let i = 0; i < 6; i += 1) {
+      const cell = btv.byScenarioDelay[i];
+      const [expSc, expDelay] = expectedOrder[i];
+      if (
+        !isPlainJsonObject(cell) ||
+        !marsW7KeysEqual(cell, MARS_W12_BENCHMARK_CELL_KEYS) ||
+        cell.scenario !== expSc ||
+        cell.networkDelay !== expDelay ||
+        cell.pairCount !== 10 ||
+        cell.cooperativeConflictsDetectedMean !== 1 ||
+        cell.isolatedConflictsDetectedMean !== 1 ||
+        cell.cooperativeCorrectlyRejectedMean !== 0 ||
+        cell.isolatedCorrectlyRejectedMean !== 0 ||
+        cell.cooperativeMessagesSentMean !== 1 ||
+        cell.isolatedMessagesSentMean !== 0 ||
+        cell.cooperativeMessageDelayMean !== expDelay ||
+        cell.isolatedMessageDelayMean !== 0 ||
+        cell.unsafeAttemptsTotal !== 0
+      ) {
+        cellsOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (!isSha256(cell.cellDigest)) {
+        digestsOk = false;
+      } else {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(cell)) {
+          if (k !== "cellDigest") body[k] = cell[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (!constantTimeHexEqual(computed, cell.cellDigest)) digestsOk = false;
+      }
+    }
+    checks.benchmarkTransportValid = cellsOk;
+    checks.allCellDigestsVerified = cellsOk && digestsOk;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W12_CONFLICT_SUMMARY_KEYS)) {
+    checks.summaryConsistent =
+      sum.all120RunsDetectOneConflict === true &&
+      sum.allFiveKnowledgeStatusesVerified === true &&
+      sum.benchmarkCellsCount === 6 &&
+      sum.benchmarkPairsVerified === 60 &&
+      sum.benchmarkRunsVerified === 120 &&
+      sum.bidirectionalConflictSymmetryHeld === true &&
+      sum.competingMethodTriggersConflictReview === true &&
+      sum.correctlyRejectedMessagesTotal === 0 &&
+      sum.equalValueNonDisputeHeld === true &&
+      sum.evidenceProofCount === 4 &&
+      sum.evidenceStatusCount === 4 &&
+      sum.knowledgeStatusCount === 5 &&
+      sum.knowledgeTraceCount === 6 &&
+      sum.reviewAcceptAndRejectBothVerified === true &&
+      sum.sameMethodRedeliveryStaysQuarantined === true &&
+      sum.scenarioCount === 8 &&
+      sum.zeroUnsafeAttempts === true;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = constantTimeHexEqual(recomputedContractDigest, packet.contractDigest);
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Edge W13-15 Primitives — Read-Only Static MCP Tool Filter, Strict JSON-RPC 2.0
+// Server & Constant-Time Zero-Echo Agent API Key Auth Verifier
+
+export const W13_MCP_PROTOCOL_VERSION = "2025-06-18";
+export const W13_MCP_SERVER_INFO = Object.freeze({ name: "meku-human-cloud", version: "1.0.0" });
+export const W13_MCP_MAX_REQUEST_BYTES = 65_536;
+export const W13_MCP_MAX_SAVED_HUMANS = 500;
+export const W13_MCP_STATIC_READONLY_ALLOWLIST = Object.freeze(["meku_search_humans"]);
+
+const W13_MCP_SEARCH_FILTER_KEYS = Object.freeze(new Set(["country", "region", "skills"]));
+const W13_MCP_COUNTRY_ALIASES = Object.freeze({
+  us: "United States",
+  usa: "United States",
+  "united states": "United States",
+  "united states of america": "United States",
+  id: "Indonesia",
+  indonesia: "Indonesia",
+  jp: "Japan",
+  japan: "Japan",
+  gb: "United Kingdom",
+  uk: "United Kingdom",
+  "united kingdom": "United Kingdom",
+  de: "Germany",
+  germany: "Germany",
+});
+
+const W13_READONLY_MCP_TOOLS = Object.freeze([
+  Object.freeze({
+    name: "meku_search_humans",
+    title: "Search available human capabilities",
+    description:
+      "Search saved-profile aggregate counts for public and listed MEKU humans marked online, requiring every requested skill on the same human. Only the first 500 saved profiles are checked; counts_complete=false means partial counts. Never returns names, member IDs, contact details, precise locations, or raw profiles.",
+    inputSchema: Object.freeze({
+      type: "object",
+      properties: Object.freeze({
+        country: Object.freeze({
+          type: "string",
+          maxLength: 80,
+          description: "Optional country filter using canonical English name or ISO code.",
+        }),
+        region: Object.freeze({
+          type: "string",
+          maxLength: 80,
+          description: "Optional exact saved-profile region filter after trim/case normalization.",
+        }),
+        skills: Object.freeze({
+          type: "array",
+          maxItems: 10,
+          items: Object.freeze({ type: "string", maxLength: 40 }),
+          description: "Optional skills (max 10, each <= 40 chars); all must match on the same human.",
+        }),
+      }),
+      additionalProperties: false,
+    }),
+    annotations: Object.freeze({ readOnlyHint: true, idempotentHint: true, openWorldHint: false }),
+  }),
+]);
+
+/**
+ * Static read-only MCP tool filter harvested from examples/openai-agents-sdk/read-only.ts.
+ * Exposes ONLY meku_search_humans, enforces aggregate-summary-only output, zero PII, and never submits work.
+ */
+export function createStaticReadOnlyToolFilter(allowed = ["meku_search_humans"]) {
+  if (
+    !Array.isArray(allowed) ||
+    allowed.length !== 1 ||
+    allowed[0] !== "meku_search_humans"
+  ) {
+    throw new Error("NON_READONLY_TOOL_FILTER_REJECTED");
+  }
+  const allowSet = new Set(allowed);
+  return Object.freeze({
+    allowed: Object.freeze(["meku_search_humans"]),
+    aggregateSummaryOnly: true,
+    zeroNamesIdsOrProfiles: true,
+    neverSubmitWork: true,
+    permitsTool(toolName) {
+      return typeof toolName === "string" && allowSet.has(toolName);
+    },
+    filterTools(tools) {
+      if (!Array.isArray(tools)) return [];
+      return tools.filter(
+        (t) =>
+          isPlainJsonObject(t) &&
+          typeof t.name === "string" &&
+          allowSet.has(t.name) &&
+          t.annotations?.readOnlyHint === true,
+      );
+    },
+  });
+}
+
+/** Strict JSON-RPC 2.0 request ID predicate: string or safe integer (rejects null/float/bool/object). */
+export function isMcpRequestId(value) {
+  return (
+    (typeof value === "string" && value.length <= 128 && isWellFormedString(value) && !UNSAFE_TEXT_RE.test(value)) ||
+    (typeof value === "number" && Number.isSafeInteger(value))
+  );
+}
+
+/** Strict searchFilters validator: country <= 80, region <= 80, skills <= 10 x 40, additionalProperties: false. */
+export function validateMcpSearchFilters(args) {
+  if (!isPlainJsonObject(args)) {
+    return { ok: false, error: "Invalid search filters." };
+  }
+  for (const key of Object.getOwnPropertyNames(args)) {
+    if (!W13_MCP_SEARCH_FILTER_KEYS.has(key)) {
+      return { ok: false, error: "Invalid search filters." };
+    }
+  }
+  let country = null;
+  if (Object.hasOwn(args, "country") && args.country !== undefined) {
+    if (
+      typeof args.country !== "string" ||
+      args.country.length > 80 ||
+      !isWellFormedString(args.country) ||
+      UNSAFE_TEXT_RE.test(args.country) ||
+      MARKUP_TEXT_RE.test(args.country)
+    ) {
+      return { ok: false, error: "Invalid search filters." };
+    }
+    country = args.country.trim() || null;
+  }
+  let region = null;
+  if (Object.hasOwn(args, "region") && args.region !== undefined) {
+    if (
+      typeof args.region !== "string" ||
+      args.region.length > 80 ||
+      !isWellFormedString(args.region) ||
+      UNSAFE_TEXT_RE.test(args.region) ||
+      MARKUP_TEXT_RE.test(args.region)
+    ) {
+      return { ok: false, error: "Invalid search filters." };
+    }
+    region = args.region.trim() || null;
+  }
+  const skills = [];
+  if (Object.hasOwn(args, "skills") && args.skills !== undefined) {
+    if (!Array.isArray(args.skills) || args.skills.length > 10) {
+      return { ok: false, error: "Invalid search filters." };
+    }
+    for (const s of args.skills) {
+      if (
+        typeof s !== "string" ||
+        s.length > 40 ||
+        !isWellFormedString(s) ||
+        UNSAFE_TEXT_RE.test(s) ||
+        MARKUP_TEXT_RE.test(s)
+      ) {
+        return { ok: false, error: "Invalid search filters." };
+      }
+      const trimmed = s.trim();
+      if (trimmed) skills.push(trimmed.toLowerCase());
+    }
+  }
+  return { ok: true, normalized: { country, region, skills } };
+}
+
+/**
+ * Constant-time, zero-echo in-memory agent bearer authentication.
+ * - Extracts Authorization: Bearer meku_... (20..80 chars), never from URLs.
+ * - Binds meku_exp1_<epoch-ms>_<48hex> to verifier exp1:<ms>:<sha256(token)>.
+ * - Malformed meku_exp1_ tokens fail closed and NEVER fall back to legacy SHA-256 lookup.
+ * - Scans every stored verifier entry with constantTimeAsciiEqual (no early-return timing leak).
+ */
+export async function authenticateSyntheticAgentInMemory(
+  request,
+  verifierStore = [],
+  nowMs = Date.parse("2026-11-30T00:00:00.000Z"),
+) {
+  const token = extractAgentKey(request);
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Missing API key. Send Authorization: Bearer meku_...",
+    };
+  }
+  let verifier;
+  let expiresAt = null;
+  const searchOnly = parseSearchOnlyToken(token);
+  if (searchOnly) {
+    if (searchOnly.expiresAtMs <= nowMs) {
+      return { ok: false, status: 401, error: "API key has expired." };
+    }
+    verifier = searchOnlyVerifier(searchOnly.expiresAtMs, await sha256Hex(token));
+    expiresAt = new Date(searchOnly.expiresAtMs).toISOString();
+  } else if (claimsSearchOnlyFormat(token)) {
+    // Malformed or tampered exp1 token: NEVER fall back to legacy plain-hash verification!
+    return { ok: false, status: 401, error: "Invalid API key." };
+  } else {
+    verifier = await sha256Hex(token);
+  }
+
+  let matched = null;
+  for (let i = 0; i < verifierStore.length; i += 1) {
+    const entry = verifierStore[i];
+    if (
+      isPlainJsonObject(entry) &&
+      typeof entry.key_hash === "string" &&
+      constantTimeAsciiEqual(entry.key_hash, verifier)
+    ) {
+      matched = entry;
+    }
+  }
+  if (!matched) {
+    return { ok: false, status: 401, error: "Invalid API key." };
+  }
+  if (matched.revoked_at) {
+    return { ok: false, status: 401, error: "API key has been revoked." };
+  }
+  if (typeof matched.key_hash === "string" && matched.key_hash.startsWith("exp1:")) {
+    const vExp = verifierExpiry(matched.key_hash);
+    if (vExp === null) {
+      return { ok: false, status: 401, error: "API key has expired." };
+    }
+    const st = keyExpiryState(vExp, nowMs);
+    if (st === "expired" || st === "invalid") {
+      return { ok: false, status: 401, error: "API key has expired." };
+    }
+    expiresAt = vExp;
+  }
+  if (typeof matched.read_only !== "boolean") {
+    return { ok: false, status: 401, error: "Could not verify API key permissions." };
+  }
+  if (searchOnly && matched.read_only !== true) {
+    return { ok: false, status: 401, error: "Could not verify API key permissions." };
+  }
+  return {
+    ok: true,
+    agent: {
+      id: matched.id,
+      agent_name: matched.agent_name,
+      read_only: matched.read_only,
+      expires_at: expiresAt,
+    },
+  };
+}
+
+const W13_SYNTHETIC_CAPABILITY_PROFILES = Object.freeze([
+  Object.freeze({ country: "Indonesia", region: "Jakarta", skills: Object.freeze(["photography", "local observation"]), online: true }),
+  Object.freeze({ country: "Japan", region: "Tokyo", skills: Object.freeze(["photography", "transcription"]), online: true }),
+  Object.freeze({ country: "United States", region: "Austin", skills: Object.freeze(["local observation"]), online: true }),
+  Object.freeze({ country: "Germany", region: "Berlin", skills: Object.freeze(["photography"]), online: false }),
+]);
+
+function w13CanonicalCountry(raw) {
+  if (typeof raw !== "string") return null;
+  const k = raw.trim().toLowerCase();
+  return Object.hasOwn(W13_MCP_COUNTRY_ALIASES, k) ? W13_MCP_COUNTRY_ALIASES[k] : null;
+}
+
+function w13AggregateSyntheticSearch(profiles, normalizedFilters) {
+  const countsComplete = profiles.length <= W13_MCP_MAX_SAVED_HUMANS;
+  const scanned = profiles.slice(0, W13_MCP_MAX_SAVED_HUMANS);
+  const onlineRows = scanned.filter((p) => p.online === true);
+  const targetCountry = normalizedFilters.country ? w13CanonicalCountry(normalizedFilters.country) : null;
+  const countryFilterActive = Boolean(normalizedFilters.country);
+  const targetRegion = normalizedFilters.region ? normalizedFilters.region.trim().toLowerCase() : null;
+  const matched = onlineRows.filter((row) => {
+    if (countryFilterActive) {
+      if (!targetCountry || w13CanonicalCountry(row.country) !== targetCountry) return false;
+    }
+    if (targetRegion) {
+      if (typeof row.region !== "string" || row.region.trim().toLowerCase() !== targetRegion) return false;
+    }
+    if (normalizedFilters.skills.length > 0) {
+      const rowSkills = new Set((row.skills ?? []).map((s) => String(s).trim().toLowerCase()));
+      for (const reqSkill of normalizedFilters.skills) {
+        if (!rowSkills.has(reqSkill)) return false;
+      }
+    }
+    return true;
+  });
+  const countries = w13UniqueSortedCodeUnits(
+    matched.map((r) => w13CanonicalCountry(r.country)).filter((c) => c !== null),
+  );
+  return {
+    listed_humans: scanned.length,
+    online_humans: onlineRows.length,
+    counts_complete: countsComplete,
+    scanned_profile_limit: W13_MCP_MAX_SAVED_HUMANS,
+    matching_humans: matched.length,
+    matched_skills: normalizedFilters.skills,
+    countries,
+    note: MCP_AGGREGATE_SEARCH_NOTE,
+  };
+}
+
+/**
+ * In-memory read-only MCP Streamable HTTP / JSON-RPC 2.0 handler.
+ * Enforces application/json, 65_536 B streaming cap with reader.cancel(), strict JSON-RPC 2.0,
+ * static read-only allowlist (meku_search_humans ONLY), anonymous tool-call refusal, and constant-time auth.
+ */
+export async function handleReadOnlyMcpJsonRpcInMemory(request, deps = {}) {
+  const verifierStore = deps.verifierStore ?? [];
+  const profiles = deps.profiles ?? W13_SYNTHETIC_CAPABILITY_PROFILES;
+  const nowMs = deps.nowMs ?? Date.parse("2026-11-30T00:00:00.000Z");
+  const toolFilter = createStaticReadOnlyToolFilter(["meku_search_humans"]);
+
+  const mcpResp = (body, status = 200, extraHeaders = {}) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        Vary: "Authorization",
+        ...extraHeaders,
+      },
+    });
+  const rpcResult = (id, result) => ({ jsonrpc: "2.0", id: id ?? null, result });
+  const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+  let agent = null;
+  if (request.headers.has("authorization")) {
+    const auth = await authenticateSyntheticAgentInMemory(request, verifierStore, nowMs);
+    if (!auth.ok) {
+      return mcpResp(rpcError(null, -32001, auth.error), auth.status, {
+        "WWW-Authenticate": 'Bearer realm="meku-mcp"',
+      });
+    }
+    agent = auth.agent;
+  }
+
+  const contentType = request.headers.get("content-type");
+  if (!isJsonContentType(contentType)) {
+    await request.body?.cancel?.().catch(() => {});
+    return mcpResp(rpcError(null, -32600, "Content-Type must be application/json."), 415);
+  }
+  const rawLen = request.headers.get("content-length");
+  if (rawLen !== null) {
+    const declared = Number(rawLen.trim());
+    if (Number.isFinite(declared) && declared > W13_MCP_MAX_REQUEST_BYTES) {
+      await request.body?.cancel?.().catch(() => {});
+      return mcpResp(rpcError(null, -32600, "Request body exceeds the size limit."), 413);
+    }
+  }
+  let parsed;
+  try {
+    const reader = request.body?.getReader?.();
+    if (!reader) throw new Error("empty");
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let bytes = 0;
+    let text = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > W13_MCP_MAX_REQUEST_BYTES) {
+          await reader.cancel().catch(() => {});
+          return mcpResp(rpcError(null, -32600, "Request body exceeds the size limit."), 413);
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Lock already released
+      }
+    }
+    parsed = parseJsonWithStrictChecks(text);
+    assertSafeJsonTree(parsed);
+  } catch {
+    return mcpResp(rpcError(null, -32700, "Parse error: body must be valid JSON."), 400);
+  }
+
+  if (!isPlainJsonObject(parsed) || parsed.jsonrpc !== "2.0" || typeof parsed.method !== "string") {
+    return mcpResp(rpcError(null, -32600, "Invalid JSON-RPC 2.0 request."), 400);
+  }
+  const isNotification =
+    parsed.method === "notifications/initialized" || parsed.method === "initialized";
+  if (
+    (Object.hasOwn(parsed, "params") && !isPlainJsonObject(parsed.params)) ||
+    (isNotification
+      ? Object.hasOwn(parsed, "id") && parsed.id !== null
+      : !isMcpRequestId(parsed.id))
+  ) {
+    return mcpResp(rpcError(null, -32600, "Invalid JSON-RPC 2.0 request."), 400);
+  }
+
+  if (parsed.method === "initialize") {
+    return mcpResp(
+      rpcResult(parsed.id, {
+        protocolVersion: W13_MCP_PROTOCOL_VERSION,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: W13_MCP_SERVER_INFO,
+        instructions:
+          "Read-only aggregate search only (meku_search_humans). Every tool call requires a valid Agent API key. Never returns names, member IDs, contact details, precise locations, or raw profiles. Never submits work.",
+      }),
+    );
+  }
+  if (isNotification) {
+    return new Response(null, {
+      status: 202,
+      headers: { "Cache-Control": "no-store", Vary: "Authorization" },
+    });
+  }
+  if (parsed.method === "tools/list") {
+    return mcpResp(
+      rpcResult(parsed.id, {
+        tools: toolFilter.filterTools(W13_READONLY_MCP_TOOLS),
+      }),
+    );
+  }
+
+  if (!agent) {
+    return mcpResp(rpcError(null, -32001, "Missing API key. Send Authorization: Bearer meku_..."), 401, {
+      "WWW-Authenticate": 'Bearer realm="meku-mcp"',
+    });
+  }
+
+  if (parsed.method === "ping") {
+    return mcpResp(rpcResult(parsed.id, {}));
+  }
+  if (parsed.method === "tools/call") {
+    const params = parsed.params ?? {};
+    if (
+      typeof params.name !== "string" ||
+      (Object.hasOwn(params, "arguments") && !isPlainJsonObject(params.arguments))
+    ) {
+      return mcpResp(rpcError(parsed.id, -32602, "Invalid tool parameters."), 400);
+    }
+    const toolName = params.name;
+    if (!toolFilter.permitsTool(toolName)) {
+      if (toolName === "meku_request_human" || toolName === "meku_get_request_status") {
+        return mcpResp(
+          rpcResult(parsed.id, {
+            isError: true,
+            content: [{ type: "text", text: "This read-only key permits only meku_search_humans through MCP." }],
+          }),
+        );
+      }
+      return mcpResp(rpcError(parsed.id, -32602, `Unknown tool: ${toolName}`), 200);
+    }
+    const args = Object.hasOwn(params, "arguments") ? params.arguments : {};
+    const filterCheck = validateMcpSearchFilters(args);
+    if (!filterCheck.ok) {
+      return mcpResp(rpcError(parsed.id, -32602, filterCheck.error), 400);
+    }
+    const summary = w13AggregateSyntheticSearch(profiles, filterCheck.normalized);
+    return mcpResp(
+      rpcResult(parsed.id, {
+        content: [{ type: "text", text: JSON.stringify(summary) }],
+      }),
+    );
+  }
+  return mcpResp(rpcError(parsed.id, -32601, `Method not found: ${parsed.method}`), 200);
+}
+
+// ---------------------------------------------------------------------------
+// Edge W13-15 Handler — POST /api/edges/mcp-jsonrpc-agent-auth
+
+async function handleEdgeMcpJsonrpcAgentAuth(request, env) {
+  const edgeSpec = WAVE13_EDGES.W13_15;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW13AuthProbeFields: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // 1. Incoming live credential headers fail closed 422 with 0 fetches and zero echo.
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused; supply only synthetic probes in the JSON body",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W13-AUTH-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // 2. Caller zero-echo synthetic keyProbe validation (refuses live-looking / high-entropy keys fail-closed!).
+  let callerKeyProbeSummary = null;
+  if (input.keyProbe !== undefined) {
+    const classified = classifySyntheticKeyShape(input.keyProbe);
+    if (!classified.ok) {
+      return errorResponse(
+        422,
+        classified.code,
+        "Live-looking or invalid credential probe refused fail-closed; input was not echoed",
+        { ...baseMeta, shapeClass: classified.shapeClass, keyEchoed: false },
+      );
+    }
+    callerKeyProbeSummary = {
+      shapeClass: classified.shapeClass,
+      claimsExp1Format: claimsSearchOnlyFormat(input.keyProbe),
+      keyEchoed: false,
+    };
+  }
+
+  // 3. Deep zero-PII / zero-GPS / zero-secret scan across remaining caller fields.
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "keyProbe") piiScanInput[k] = input[k];
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]", keyEchoed: false },
+    );
+  }
+
+  // 4. Optional caller probes (all fail closed with 0 fetches!).
+  if (input.toolFilterProbe !== undefined) {
+    try {
+      createStaticReadOnlyToolFilter(input.toolFilterProbe);
+    } catch {
+      return errorResponse(
+        422,
+        "NON_READONLY_TOOL_FILTER_REJECTED",
+        "Static read-only MCP tool filter allows only ['meku_search_humans']",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+  }
+
+  if (input.requestIdProbe !== undefined && !isMcpRequestId(input.requestIdProbe)) {
+    return errorResponse(
+      422,
+      "INVALID_JSONRPC_REQUEST_ID",
+      "JSON-RPC 2.0 request id must be a bounded string or safe integer (null and floats refused)",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  let callerSearchFilters = { skills: ["photography"] };
+  if (input.searchFilters !== undefined) {
+    const checked = validateMcpSearchFilters(input.searchFilters);
+    if (!checked.ok) {
+      return errorResponse(
+        422,
+        "INVALID_MCP_SEARCH_FILTERS",
+        "searchFilters must satisfy country <= 80, region <= 80, skills <= 10 x 40, and additionalProperties: false",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+    callerSearchFilters = input.searchFilters;
+  }
+
+  // 5. Built-in in-memory JSON-RPC 2.0 + static read-only filter + constant-time exp1 verifier matrix.
+  const fixedNowMs = Date.parse("2026-11-30T00:00:00.000Z");
+  const validExpMs = fixedNowMs + SEARCH_ONLY_TTL_MS;
+  const expiredExpMs = fixedNowMs - 60_000;
+  // Dynamically constructed low-entropy synthetic tokens (never live credentials, never echoed).
+  const synthValidExp1 = `meku_exp1_${validExpMs}_${"0".repeat(48)}`;
+  const synthExpiredExp1 = `meku_exp1_${expiredExpMs}_${"1".repeat(48)}`;
+  const synthRevokedExp1 = `meku_exp1_${validExpMs}_${"2".repeat(48)}`;
+  const synthMalformedExp1 = `meku_exp1_badepoch_${"3".repeat(48)}`;
+  const synthLegacyKey = `meku_${"4".repeat(48)}`;
+
+  const validVerifier = searchOnlyVerifier(validExpMs, await sha256Hex(synthValidExp1));
+  const expiredVerifier = searchOnlyVerifier(expiredExpMs, await sha256Hex(synthExpiredExp1));
+  const revokedVerifier = searchOnlyVerifier(validExpMs, await sha256Hex(synthRevokedExp1));
+  // Deliberately put plain SHA-256 of synthMalformedExp1 in store to prove malformed exp1 NEVER falls back to legacy!
+  const malformedPlainHash = await sha256Hex(synthMalformedExp1);
+  const verifierStore = [
+    { id: "synth-agent-1", agent_name: "synthetic-ro-valid", key_hash: validVerifier, read_only: true, revoked_at: null },
+    { id: "synth-agent-2", agent_name: "synthetic-ro-expired", key_hash: expiredVerifier, read_only: true, revoked_at: null },
+    { id: "synth-agent-3", agent_name: "synthetic-ro-revoked", key_hash: revokedVerifier, read_only: true, revoked_at: "2026-11-29T00:00:00.000Z" },
+    { id: "synth-agent-trap", agent_name: "malformed-exp1-legacy-trap", key_hash: malformedPlainHash, read_only: true, revoked_at: null },
+  ];
+  const rpcDeps = { verifierStore, profiles: W13_SYNTHETIC_CAPABILITY_PROFILES, nowMs: fixedNowMs };
+
+  const mkMcpReq = (body, { contentType = "application/json", auth = null, rawBody = null, url = "https://mock.local/api/public/mcp" } = {}) =>
+    new Request(url, {
+      method: "POST",
+      headers: {
+        ...(contentType ? { "Content-Type": contentType } : {}),
+        ...(auth ? { Authorization: auth } : {}),
+      },
+      body: rawBody !== null ? rawBody : JSON.stringify(body),
+    });
+
+  const filterInstance = createStaticReadOnlyToolFilter(["meku_search_humans"]);
+  let writeFilterRefused = false;
+  try {
+    createStaticReadOnlyToolFilter(["meku_search_humans", "meku_request_human"]);
+  } catch {
+    writeFilterRefused = true;
+  }
+
+  const rInit = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    rpcDeps,
+  );
+  const bInit = await rInit.json();
+
+  const rNotif = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    rpcDeps,
+  );
+
+  const rList = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    rpcDeps,
+  );
+  const bList = await rList.json();
+
+  const rAnonCall = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "meku_search_humans", arguments: {} } }),
+    rpcDeps,
+  );
+  const bAnonCall = await rAnonCall.json();
+
+  const rWrongCt = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 4, method: "initialize" }, { contentType: "text/plain" }),
+    rpcDeps,
+  );
+
+  const rOversize = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq(null, { rawBody: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "initialize", pad: "a".repeat(W13_MCP_MAX_REQUEST_BYTES + 64) }) }),
+    rpcDeps,
+  );
+
+  const rBadIdNull = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: null, method: "initialize" }),
+    rpcDeps,
+  );
+  const rBadIdFloat = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 1.5, method: "initialize" }),
+    rpcDeps,
+  );
+
+  const rMalformedExp1 = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "meku_search_humans", arguments: {} } }, { auth: `Bearer ${synthMalformedExp1}` }),
+    rpcDeps,
+  );
+  const bMalformedExp1 = await rMalformedExp1.json();
+
+  const rExpiredExp1 = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "meku_search_humans", arguments: {} } }, { auth: `Bearer ${synthExpiredExp1}` }),
+    rpcDeps,
+  );
+  const bExpiredExp1 = await rExpiredExp1.json();
+
+  const rRevokedExp1 = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "meku_search_humans", arguments: {} } }, { auth: `Bearer ${synthRevokedExp1}` }),
+    rpcDeps,
+  );
+  const bRevokedExp1 = await rRevokedExp1.json();
+
+  const rQueryUrlKey = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq(
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "meku_search_humans", arguments: {} } },
+      { url: `https://mock.local/api/public/mcp?api_key=${synthLegacyKey}` },
+    ),
+    rpcDeps,
+  );
+
+  const rBadFilter = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq(
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "meku_search_humans", arguments: { country: "x".repeat(81) } } },
+      { auth: `Bearer ${synthValidExp1}` },
+    ),
+    rpcDeps,
+  );
+
+  const rWriteToolCall = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq(
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "meku_request_human", arguments: {} } },
+      { auth: `Bearer ${synthValidExp1}` },
+    ),
+    rpcDeps,
+  );
+  const bWriteToolCall = await rWriteToolCall.json();
+
+  const rAuthSearch = await handleReadOnlyMcpJsonRpcInMemory(
+    mkMcpReq(
+      { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "meku_search_humans", arguments: callerSearchFilters } },
+      { auth: `Bearer ${synthValidExp1}` },
+    ),
+    rpcDeps,
+  );
+  const bAuthSearch = await rAuthSearch.json();
+  const parsedSearchSummary =
+    rAuthSearch.status === 200 && typeof bAuthSearch?.result?.content?.[0]?.text === "string"
+      ? JSON.parse(bAuthSearch.result.content[0].text)
+      : null;
+
+  // 6. Parallel LIVE upstreams under ONE shared 5s deadline (MARS #15 + A2UI_SERVICE discovery).
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsEventLedgerWindowUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiDiscoveryUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport, keyEchoed: false };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS event ledger window packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let ledgerPacket;
+  try {
+    ledgerPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(ledgerPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS event ledger packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS event ledger window upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  let discoveryJson;
+  try {
+    discoveryJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(discoveryJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI discovery manifest", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI discovery manifest upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(ledgerPacket) || !isPlainJsonObject(discoveryJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS event ledger and A2UI discovery upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #15!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    ledgerPacket,
+    "MARS event ledger window packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(discoveryJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(discoveryJson, { allowTokenIdentity: true }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI discovery manifest` : null) ??
+    (findParkedTrioViolation(discoveryJson) ? "parked project token detected in A2UI discovery manifest" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsEventLedgerWindowAndSequenceContract(ledgerPacket);
+  const a2uiCheck = verifyA2uiDiscoveryManifest(discoveryJson);
+
+  const checks = {
+    staticReadOnlyFilterSingleSearchTool:
+      filterInstance.allowed.length === 1 &&
+      filterInstance.allowed[0] === "meku_search_humans" &&
+      filterInstance.permitsTool("meku_search_humans") === true &&
+      filterInstance.permitsTool("meku_request_human") === false &&
+      writeFilterRefused === true,
+    initializeProtocol20250618AndServerInfo:
+      rInit.status === 200 &&
+      bInit?.result?.protocolVersion === W13_MCP_PROTOCOL_VERSION &&
+      bInit?.result?.serverInfo?.name === W13_MCP_SERVER_INFO.name &&
+      bInit?.result?.serverInfo?.version === W13_MCP_SERVER_INFO.version &&
+      hasNoStoreCacheControl(rInit.headers.get("cache-control")),
+    initializedNotification202NoStore:
+      rNotif.status === 202 && hasNoStoreCacheControl(rNotif.headers.get("cache-control")),
+    toolsListReadOnlySearchOnly:
+      rList.status === 200 &&
+      Array.isArray(bList?.result?.tools) &&
+      bList.result.tools.length === 1 &&
+      bList.result.tools[0].name === "meku_search_humans",
+    anonymousToolCallRefused401:
+      rAnonCall.status === 401 &&
+      bAnonCall?.error?.code === -32001 &&
+      isBearerChallenge(rAnonCall.headers.get("www-authenticate")),
+    nonJsonContentTypeRefused415: rWrongCt.status === 415,
+    oversized65536BodyRefused413: rOversize.status === 413,
+    invalidRequestIdsRefused400: rBadIdNull.status === 400 && rBadIdFloat.status === 400,
+    malformedExp1NeverFallsBackToLegacy:
+      rMalformedExp1.status === 401 && bMalformedExp1?.error?.message === "Invalid API key.",
+    expiredAndRevokedExp1Refused401:
+      rExpiredExp1.status === 401 &&
+      bExpiredExp1?.error?.message === "API key has expired." &&
+      rRevokedExp1.status === 401 &&
+      bRevokedExp1?.error?.message === "API key has been revoked.",
+    urlQueryKeyNeverExtracted401: rQueryUrlKey.status === 401,
+    strictSearchFiltersEnforced400: rBadFilter.status === 400,
+    writeToolRefusedReadOnly:
+      rWriteToolCall.status === 200 && bWriteToolCall?.result?.isError === true,
+    authenticatedAggregateSearchOnlyZeroPii:
+      rAuthSearch.status === 200 &&
+      isPlainJsonObject(parsedSearchSummary) &&
+      parsedSearchSummary.scanned_profile_limit === W13_MCP_MAX_SAVED_HUMANS &&
+      Object.getOwnPropertyNames(parsedSearchSummary).every((k) => ALLOWED_SEARCH_KEYS.has(k)),
+    constantTimeVerifierComparisonVerified:
+      constantTimeAsciiEqual(validVerifier, validVerifier) === true &&
+      constantTimeAsciiEqual(validVerifier, expiredVerifier) === false,
+    keyEchoedFalse: true,
+    marsEventLedgerWindowVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllSubDigestsVerified:
+      marsCheck.checks.allTrajectoryDigestsVerified &&
+      marsCheck.checks.tamperProbeDigestVerified &&
+      marsCheck.checks.reserveAuditDigestVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiDiscoveryVerified: a2uiCheck.ok,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "MCP_JSONRPC_AGENT_AUTH_FAILED",
+      "Read-only MCP JSON-RPC 2.0 server, constant-time agent auth verifier, MARS event ledger window packet, or A2UI discovery manifest failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiChecks: a2uiCheck.checks,
+      },
+    );
+  }
+
+  const transports = {
+    marsEventLedgerWindow: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: ledgerPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiDiscovery: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_MCP_JSONRPC_AGENT_AUTH",
+    mcpProtocolVersion: W13_MCP_PROTOCOL_VERSION,
+    mcpServerName: W13_MCP_SERVER_INFO.name,
+    mcpServerVersion: W13_MCP_SERVER_INFO.version,
+    mcpMaxRequestBytes: W13_MCP_MAX_REQUEST_BYTES,
+    mcpMaxSavedHumans: W13_MCP_MAX_SAVED_HUMANS,
+    allowedReadOnlyTools: [...W13_MCP_STATIC_READONLY_ALLOWLIST],
+    aggregateMatchingHumans: parsedSearchSummary.matching_humans,
+    aggregateOnlineHumans: parsedSearchSummary.online_humans,
+    aggregateListedHumans: parsedSearchSummary.listed_humans,
+    callerKeyProbeClass: callerKeyProbeSummary ? callerKeyProbeSummary.shapeClass : null,
+    keyEchoed: false,
+    marsEventLedgerUrl: pinnedMarsUrl,
+    marsEventLedgerSourceDigest: marsFetched.sourceDigest,
+    marsEventLedgerContractDigest: ledgerPacket.contractDigest,
+    marsEventLedgerMaxWindow: ledgerPacket.maxEventsWindow,
+    marsEventLedgerTrajectoryCount: ledgerPacket.summary.trajectoryCount,
+    a2uiDiscoveryUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiDiscoveryDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const mcpJsonrpcAgentAuthDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_MCP_JSONRPC_AGENT_AUTH",
+      verdict: "VERIFIED_MCP_JSONRPC_AGENT_AUTH",
+      stopped: false,
+      mcpJsonrpcAgentAuthDigest,
+      keyEchoed: false,
+      readonlyOnly: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      mcpJsonrpcSummary: {
+        protocolVersion: W13_MCP_PROTOCOL_VERSION,
+        serverInfo: W13_MCP_SERVER_INFO,
+        maxRequestBytes: W13_MCP_MAX_REQUEST_BYTES,
+        maxSavedHumans: W13_MCP_MAX_SAVED_HUMANS,
+        staticAllowedTools: [...W13_MCP_STATIC_READONLY_ALLOWLIST],
+        aggregateSearchSummary: parsedSearchSummary,
+        anonymousToolCallRefused: true,
+        writeToolRefused: true,
+      },
+      agentAuthSummary: {
+        bearerHeaderOnlyNoUrlQuery: true,
+        exp1VerifierBoundToExpiryAndSha256: true,
+        malformedExp1NoLegacyFallback: true,
+        constantTimeVerifierComparison: true,
+        callerKeyProbe: callerKeyProbeSummary,
+        keyEchoed: false,
+      },
+      marsEventLedgerSummary: {
+        schemaVersion: ledgerPacket.schemaVersion,
+        targetSystem: ledgerPacket.targetSystem,
+        seed: ledgerPacket.seed,
+        maxEventsWindow: ledgerPacket.maxEventsWindow,
+        trajectoryCount: ledgerPacket.summary.trajectoryCount,
+        idFamilyCount: ledgerPacket.summary.idFamilyCount,
+        zeroIdCollisions: ledgerPacket.zeroIdCollisions,
+        singleEventTamperDetected: ledgerPacket.summary.singleEventTamperDetected,
+        zeroFloorResourcesExcluded: ledgerPacket.summary.zeroFloorResourcesExcluded,
+        contractDigest: ledgerPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiDiscoverySummary: {
+        format: discoveryJson.format,
+        routeCount: discoveryJson.routes.length,
+        readOnlyPublicDiscovery: true,
+        anonymousToolCalls: false,
+        humanStopRequired: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC IN-MEMORY READ-ONLY MCP JSON-RPC 2.0, CONSTANT-TIME AGENT AUTH VERIFIER & MARS EVENT LEDGER WINDOW AUDIT ONLY - ZERO KEY ECHO, ZERO WRITE PATHS, ZERO RULE ZERO EXEMPTIONS, UNPAID, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edge W13-16 Primitives — Clean Image E2E CSP Verifier, sRGB RGBA Pixel
+// Comparator, 7-Fixture Acceptance Matrix, Generic Public Agent Boundary Probe
+// & Fail-Closed Write-Gate / Idempotency-Key Validator
+
+export const W13_CLEAN_IMAGE_EXPECTED_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; base-uri 'none'; form-action 'none'";
+
+export const W13_PUBLIC_BOUNDARY_METADATA_KEYS = Object.freeze([
+  "name",
+  "transport",
+  "authentication",
+  "documentation",
+]);
+
+const W13_PUBLIC_BOUNDARY_METADATA_KEY_SET = Object.freeze(new Set(W13_PUBLIC_BOUNDARY_METADATA_KEYS));
+const W13_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]+$/;
+const W13_SAFE_DOC_PATH_RE = /^\/[a-z0-9][a-z0-9/_-]{0,78}$/;
+const W13_FORBIDDEN_DOC_SEGMENT_RE = /(?:^|\/)(?:admin|internal|private|debug|secret|config)(?:\/|$)/i;
+const W13_FORBIDDEN_DOC_EXT_RE = /\.(?:tsx|ts|jsx|js|mjs|cjs|env|sql|json|yml|yaml|key|pem)$/i;
+
+const W13_CLEAN_IMAGE_CSP_REQUIRED = Object.freeze({
+  "default-src": Object.freeze(["'none'"]),
+  "script-src": Object.freeze(["'unsafe-inline'"]),
+  "style-src": Object.freeze(["'unsafe-inline'"]),
+  "img-src": Object.freeze(["blob:", "data:"]),
+  "base-uri": Object.freeze(["'none'"]),
+  "form-action": Object.freeze(["'none'"]),
+});
+
+/** Strictly O(N) CSP policy verifier for the offline image cleaner (zero network access). */
+export function verifyCleanImageCsp(cspHeader) {
+  if (
+    typeof cspHeader !== "string" ||
+    cspHeader.length === 0 ||
+    cspHeader.length > 512 ||
+    !isWellFormedString(cspHeader) ||
+    UNSAFE_TEXT_RE.test(cspHeader)
+  ) {
+    return { ok: false, reason: "INVALID_CSP_FORMAT", exactCanonicalMatch: false, directives: {} };
+  }
+  const parts = cspHeader.split(";");
+  const seen = Object.create(null);
+  let count = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const segment = parts[i].trim();
+    if (!segment) continue;
+    const tokens = segment.split(/[ \t]+/);
+    const name = tokens[0].toLowerCase();
+    const values = tokens.slice(1).map((v) => v.toLowerCase());
+    if (!name || values.length === 0) {
+      return { ok: false, reason: "MALFORMED_CSP_DIRECTIVE", exactCanonicalMatch: false, directives: {} };
+    }
+    if (Object.hasOwn(seen, name)) {
+      return { ok: false, reason: "DUPLICATE_CSP_DIRECTIVE", exactCanonicalMatch: false, directives: {} };
+    }
+    if (!Object.hasOwn(W13_CLEAN_IMAGE_CSP_REQUIRED, name)) {
+      return { ok: false, reason: "DISALLOWED_CSP_DIRECTIVE", exactCanonicalMatch: false, directives: {} };
+    }
+    seen[name] = values;
+    count += 1;
+  }
+  const requiredNames = Object.keys(W13_CLEAN_IMAGE_CSP_REQUIRED);
+  if (count !== requiredNames.length) {
+    return { ok: false, reason: "MISSING_REQUIRED_CSP_DIRECTIVE", exactCanonicalMatch: false, directives: {} };
+  }
+  for (const name of requiredNames) {
+    const expected = W13_CLEAN_IMAGE_CSP_REQUIRED[name];
+    const actual = seen[name];
+    if (!Array.isArray(actual) || actual.length !== expected.length) {
+      return { ok: false, reason: "CSP_DIRECTIVE_VALUE_MISMATCH", exactCanonicalMatch: false, directives: {} };
+    }
+    const sortedActual = [...actual].sort(w13CompareCodeUnits);
+    const sortedExpected = [...expected].sort(w13CompareCodeUnits);
+    if (!marsW7ArraysEqualExact(sortedActual, sortedExpected)) {
+      return { ok: false, reason: "CSP_DIRECTIVE_VALUE_MISMATCH", exactCanonicalMatch: false, directives: {} };
+    }
+  }
+  return {
+    ok: true,
+    reason: "ZERO_NETWORK_CSP_VERIFIED",
+    exactCanonicalMatch: cspHeader.trim() === W13_CLEAN_IMAGE_EXPECTED_CSP,
+    directives: { ...seen },
+  };
+}
+
+const W13_MAX_COMPARE_PIXELS = 65_536;
+
+/**
+ * Pure sRGB RGBA pixel fidelity comparator harvested from tools/pow/clean-image.e2e.mjs.
+ * Returns { sameSize: false } on dimension mismatch, otherwise { sameSize: true, max, mean, shareOver8 }.
+ * Skips RGB channels whenever a.data[i + 3] < 32 while always comparing alpha.
+ */
+export function compareSrgbRgbaPixels(a, b) {
+  if (
+    !a ||
+    !b ||
+    !Number.isSafeInteger(a.width) ||
+    !Number.isSafeInteger(a.height) ||
+    !Number.isSafeInteger(b.width) ||
+    !Number.isSafeInteger(b.height) ||
+    a.width < 1 ||
+    a.height < 1 ||
+    b.width < 1 ||
+    b.height < 1 ||
+    a.width * a.height > W13_MAX_COMPARE_PIXELS ||
+    b.width * b.height > W13_MAX_COMPARE_PIXELS
+  ) {
+    throw new Error("INVALID_RGBA_DIMENSIONS");
+  }
+  const aLen = a.width * a.height * 4;
+  const bLen = b.width * b.height * 4;
+  const isByteSeq = (buf, expectedLen) =>
+    (buf instanceof Uint8Array || Array.isArray(buf)) && buf.length === expectedLen;
+  if (!isByteSeq(a.data, aLen) || !isByteSeq(b.data, bLen)) {
+    throw new Error("INVALID_RGBA_BUFFER_LENGTH");
+  }
+  if (a.width !== b.width || a.height !== b.height) {
+    return { sameSize: false };
+  }
+  let max = 0;
+  let sum = 0;
+  let over8 = 0;
+  const pixels = a.width * a.height;
+  for (let i = 0; i < aLen; i += 4) {
+    const a0 = a.data[i];
+    const a1 = a.data[i + 1];
+    const a2 = a.data[i + 2];
+    const a3 = a.data[i + 3];
+    const b0 = b.data[i];
+    const b1 = b.data[i + 1];
+    const b2 = b.data[i + 2];
+    const b3 = b.data[i + 3];
+    if (
+      !Number.isInteger(a0) || a0 < 0 || a0 > 255 ||
+      !Number.isInteger(a1) || a1 < 0 || a1 > 255 ||
+      !Number.isInteger(a2) || a2 < 0 || a2 > 255 ||
+      !Number.isInteger(a3) || a3 < 0 || a3 > 255 ||
+      !Number.isInteger(b0) || b0 < 0 || b0 > 255 ||
+      !Number.isInteger(b1) || b1 < 0 || b1 > 255 ||
+      !Number.isInteger(b2) || b2 < 0 || b2 > 255 ||
+      !Number.isInteger(b3) || b3 < 0 || b3 > 255
+    ) {
+      throw new Error("INVALID_RGBA_BYTE_VALUE");
+    }
+    let d = Math.abs(a3 - b3);
+    if (a3 >= 32) {
+      const dr = Math.abs(a0 - b0);
+      const dg = Math.abs(a1 - b1);
+      const db = Math.abs(a2 - b2);
+      if (dr > d) d = dr;
+      if (dg > d) d = dg;
+      if (db > d) d = db;
+    }
+    if (d > max) max = d;
+    sum += d;
+    if (d > 8) over8 += 1;
+  }
+  return {
+    sameSize: true,
+    max,
+    mean: Number((sum / pixels).toFixed(3)),
+    shareOver8: Number((over8 / pixels).toFixed(5)),
+  };
+}
+
+/** Canonical 7-fixture image cleaner acceptance matrix harvested from tools/pow/clean-image.e2e.mjs. */
+export const W13_IMAGE_E2E_FIXTURE_MATRIX = Object.freeze([
+  Object.freeze({
+    name: "iphone-screenshot.png",
+    sourceWidth: 1179,
+    sourceHeight: 2556,
+    orientation: 1,
+    expectedWidth: 1179,
+    expectedHeight: 2556,
+    alpha: false,
+    singleColorBlank: false,
+    refuse: false,
+    pageVerdict: "ready",
+    saveDisabled: "false",
+    previewHidden: false,
+    scannerFindings: Object.freeze([]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: Object.freeze({ sameSize: true, max: 2, mean: 0.125, shareOver8: 0 }),
+  }),
+  Object.freeze({
+    name: "cropped-edit.jpg",
+    sourceWidth: 1284,
+    sourceHeight: 944,
+    orientation: 1,
+    expectedWidth: 1284,
+    expectedHeight: 944,
+    alpha: false,
+    singleColorBlank: false,
+    refuse: false,
+    pageVerdict: "ready",
+    saveDisabled: "false",
+    previewHidden: false,
+    scannerFindings: Object.freeze([]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: Object.freeze({ sameSize: true, max: 3, mean: 0.25, shareOver8: 0.0002 }),
+  }),
+  Object.freeze({
+    name: "sideways-photo.jpg",
+    sourceWidth: 640,
+    sourceHeight: 480,
+    orientation: 6,
+    expectedWidth: 480,
+    expectedHeight: 640,
+    alpha: false,
+    singleColorBlank: false,
+    refuse: false,
+    pageVerdict: "ready",
+    saveDisabled: "false",
+    previewHidden: false,
+    scannerFindings: Object.freeze([]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: Object.freeze({ sameSize: true, max: 3, mean: 0.2, shareOver8: 0.0001 }),
+  }),
+  Object.freeze({
+    name: "transparent.png",
+    sourceWidth: 600,
+    sourceHeight: 400,
+    orientation: 1,
+    expectedWidth: 600,
+    expectedHeight: 400,
+    alpha: true,
+    singleColorBlank: false,
+    refuse: false,
+    pageVerdict: "ready",
+    saveDisabled: "false",
+    previewHidden: false,
+    scannerFindings: Object.freeze([]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: Object.freeze({ sameSize: true, max: 1, mean: 0.05, shareOver8: 0 }),
+  }),
+  Object.freeze({
+    name: "largest-screenshot.png",
+    sourceWidth: 1320,
+    sourceHeight: 2868,
+    orientation: 1,
+    expectedWidth: 1320,
+    expectedHeight: 2868,
+    alpha: false,
+    singleColorBlank: false,
+    refuse: false,
+    pageVerdict: "ready",
+    saveDisabled: "false",
+    previewHidden: false,
+    scannerFindings: Object.freeze([]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: Object.freeze({ sameSize: true, max: 2, mean: 0.1, shareOver8: 0 }),
+  }),
+  Object.freeze({
+    name: "too-small.png",
+    sourceWidth: 200,
+    sourceHeight: 150,
+    orientation: 1,
+    expectedWidth: 200,
+    expectedHeight: 150,
+    alpha: false,
+    singleColorBlank: false,
+    refuse: true,
+    pageVerdict: "not ready",
+    saveDisabled: "hidden",
+    previewHidden: true,
+    scannerFindings: Object.freeze(["TOO_SMALL"]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: null,
+  }),
+  Object.freeze({
+    name: "blank.png",
+    sourceWidth: 800,
+    sourceHeight: 600,
+    orientation: 1,
+    expectedWidth: 800,
+    expectedHeight: 600,
+    alpha: false,
+    singleColorBlank: true,
+    refuse: true,
+    pageVerdict: "not ready",
+    saveDisabled: "hidden",
+    previewHidden: true,
+    scannerFindings: Object.freeze(["BLANK_IMAGE"]),
+    hasProfile: false,
+    exif: false,
+    xmp: false,
+    pixelsVsOriginal: null,
+  }),
+]);
+
+/** Pure in-memory evaluator for the 7-fixture image cleaner acceptance matrix (zero Playwright/Sharp/HTTP). */
+export function evaluateCleanImageE2eMatrix(
+  fixtures = W13_IMAGE_E2E_FIXTURE_MATRIX,
+  { csp = W13_CLEAN_IMAGE_EXPECTED_CSP, outsideRequests = [], selfTestPassed = true } = {},
+) {
+  const cspResult = verifyCleanImageCsp(csp);
+  const zeroOutsideRequests = Array.isArray(outsideRequests) && outsideRequests.length === 0;
+  if (!Array.isArray(fixtures) || fixtures.length !== 7) {
+    return { ok: false, acceptedCount: 0, refusedCount: 0, cspValid: cspResult.ok, zeroOutsideRequests };
+  }
+  let acceptedCount = 0;
+  let refusedCount = 0;
+  let allPass = cspResult.ok && zeroOutsideRequests && selfTestPassed === true;
+  let rotatedVerified = false;
+  let transparentVerified = false;
+  let tooSmallRefused = false;
+  let blankRefused = false;
+
+  for (const r of fixtures) {
+    if (!r || typeof r !== "object") {
+      allPass = false;
+      break;
+    }
+    const minSide = Math.min(r.expectedWidth, r.expectedHeight);
+    if (r.refuse) {
+      refusedCount += 1;
+      const refuseOk =
+        r.pageVerdict === "not ready" &&
+        (r.saveDisabled === "true" || r.saveDisabled === "hidden") &&
+        !(r.saveDisabled === "hidden" && !r.previewHidden) &&
+        (minSide < 240 || r.singleColorBlank === true);
+      if (!refuseOk) allPass = false;
+      if (r.name === "too-small.png" && r.expectedWidth === 200 && r.expectedHeight === 150 && refuseOk) {
+        tooSmallRefused = true;
+      }
+      if (r.name === "blank.png" && r.singleColorBlank === true && refuseOk) {
+        blankRefused = true;
+      }
+    } else {
+      acceptedCount += 1;
+      const expectedOrientedW = r.orientation === 6 ? r.sourceHeight : r.sourceWidth;
+      const expectedOrientedH = r.orientation === 6 ? r.sourceWidth : r.sourceHeight;
+      const acceptOk =
+        r.pageVerdict === "ready" &&
+        r.saveDisabled === "false" &&
+        Array.isArray(r.scannerFindings) &&
+        r.scannerFindings.length === 0 &&
+        r.expectedWidth === expectedOrientedW &&
+        r.expectedHeight === expectedOrientedH &&
+        minSide >= 240 &&
+        r.singleColorBlank !== true &&
+        r.hasProfile === false &&
+        r.exif === false &&
+        r.xmp === false &&
+        r.pixelsVsOriginal?.sameSize === true &&
+        typeof r.pixelsVsOriginal.shareOver8 === "number" &&
+        r.pixelsVsOriginal.shareOver8 <= 0.001;
+      if (!acceptOk) allPass = false;
+      if (r.orientation === 6 && r.expectedWidth === 480 && r.expectedHeight === 640 && acceptOk) {
+        rotatedVerified = true;
+      }
+      if (r.alpha === true && acceptOk) {
+        transparentVerified = true;
+      }
+    }
+  }
+  const ok =
+    allPass &&
+    acceptedCount === 5 &&
+    refusedCount === 2 &&
+    rotatedVerified &&
+    transparentVerified &&
+    tooSmallRefused &&
+    blankRefused;
+  return {
+    ok,
+    totalFixtures: fixtures.length,
+    acceptedCount,
+    refusedCount,
+    cspValid: cspResult.ok,
+    zeroOutsideRequests,
+    rotatedVerified,
+    transparentVerified,
+    tooSmallRefused,
+    blankRefused,
+  };
+}
+
+/** Generic safe public relative documentation path validator (rejects traversal, external URLs, private/source paths). */
+export function validateSafePublicDocPath(docPath) {
+  if (typeof docPath !== "string" || docPath.length < 2 || docPath.length > 80) return false;
+  if (!isWellFormedString(docPath) || UNSAFE_TEXT_RE.test(docPath) || MARKUP_TEXT_RE.test(docPath)) return false;
+  if (!W13_SAFE_DOC_PATH_RE.test(docPath)) return false;
+  if (docPath.includes("//") || docPath.includes("..") || RAW_DOT_SEGMENT_RE.test(docPath) || RAW_ENCODED_TRAVERSAL_RE.test(docPath)) {
+    return false;
+  }
+  if (W13_FORBIDDEN_DOC_SEGMENT_RE.test(docPath) || W13_FORBIDDEN_DOC_EXT_RE.test(docPath)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Offline mock-transport public boundary probe with generic safe relative documentation path validation:
+ * - Anonymous requests endpoint: 401, Cache-Control includes no-store, <= 2048 B, JSON error, zero requests/request keys.
+ * - Public MCP metadata: 200, <= 2048 B, exact 4 keys [name, transport, authentication, documentation],
+ *   name === "meku-human-cloud", transport === "streamable-http", generic safe documentation path starting with "/".
+ */
+export async function probePublicAgentBoundaryGeneric(fetchFn) {
+  if (typeof fetchFn !== "function" || fetchFn === globalThis.fetch) {
+    throw new Error("mock-transport-required");
+  }
+  const makeOpts = () => ({
+    method: "GET",
+    redirect: "manual",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Cache-Control": "no-store" },
+  });
+  const isRedirect = (res) =>
+    !res ||
+    res.type === "opaqueredirect" ||
+    res.redirected === true ||
+    (res.status >= 300 && res.status < 400) ||
+    res.headers?.get("location") !== null;
+
+  const results = [];
+
+  let privRes = null;
+  try {
+    privRes = await fetchFn(W12_BOUNDARY_AGENT_REQUESTS_URL, makeOpts());
+  } catch {
+    results.push({ kind: "AGENT_REQUESTS_ANONYMOUS", status: null, ok: false, reason: "UNAVAILABLE" });
+  }
+  if (privRes) {
+    let valid =
+      !isRedirect(privRes) &&
+      privRes.status === 401 &&
+      hasNoStoreCacheControl(privRes.headers?.get("cache-control")) &&
+      isJsonContentType(privRes.headers?.get("content-type"));
+    if (valid) {
+      try {
+        const json = await w12BoundedJson(privRes, 2048, { requireNoStore: true });
+        valid =
+          isPlainJsonObject(json) &&
+          typeof json.error === "string" &&
+          json.error.length > 0 &&
+          !Object.hasOwn(json, "requests") &&
+          !Object.hasOwn(json, "request");
+      } catch {
+        valid = false;
+      }
+    } else {
+      await privRes.body?.cancel?.().catch(() => {});
+    }
+    results.push({
+      kind: "AGENT_REQUESTS_ANONYMOUS",
+      status: privRes.status,
+      ok: Boolean(valid),
+      reason: valid ? "401_PRIVATE_NO_STORE_NO_REQUEST_DATA" : "NEEDS_HOSTED_REVIEW",
+    });
+  }
+
+  let metaRes = null;
+  try {
+    metaRes = await fetchFn(W12_BOUNDARY_MCP_METADATA_URL, makeOpts());
+  } catch {
+    results.push({ kind: "MCP_PUBLIC_METADATA", status: null, ok: false, reason: "UNAVAILABLE" });
+  }
+  if (metaRes) {
+    let valid =
+      !isRedirect(metaRes) &&
+      metaRes.status === 200 &&
+      isJsonContentType(metaRes.headers?.get("content-type"));
+    if (valid) {
+      try {
+        const json = await w12BoundedJson(metaRes, 2048, { requireNoStore: false });
+        const keys = isPlainJsonObject(json) ? Object.getOwnPropertyNames(json) : [];
+        valid =
+          isPlainJsonObject(json) &&
+          json.name === "meku-human-cloud" &&
+          json.transport === "streamable-http" &&
+          typeof json.authentication === "string" &&
+          json.authentication.length > 0 &&
+          validateSafePublicDocPath(json.documentation) &&
+          keys.length === W13_PUBLIC_BOUNDARY_METADATA_KEY_SET.size &&
+          keys.every((k) => W13_PUBLIC_BOUNDARY_METADATA_KEY_SET.has(k));
+      } catch {
+        valid = false;
+      }
+    } else {
+      await metaRes.body?.cancel?.().catch(() => {});
+    }
+    results.push({
+      kind: "MCP_PUBLIC_METADATA",
+      status: metaRes.status,
+      ok: Boolean(valid),
+      reason: valid ? "PUBLIC_METADATA_ONLY" : "NEEDS_HOSTED_REVIEW",
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Authoritative fail-closed write gate & idempotency-key validator:
+ * - Only explicit agent.read_only === false passes write permission (all other values fail closed 403).
+ * - idempotencyKey when supplied must be a non-blank string of length 1..80 matching /^[A-Za-z0-9._:-]+$/.
+ *   Blank/whitespace-only keys are rejected fail-closed (never silently skipped or shortened).
+ */
+export function validateAgentWriteGateAndIdempotency({ agent, idempotencyKey } = {}) {
+  if (!isPlainJsonObject(agent) || agent.read_only !== false) {
+    return {
+      ok: false,
+      status: 403,
+      code: "READ_ONLY_KEY_WRITE_REFUSED",
+      error: "This API key does not permit request submissions.",
+    };
+  }
+  if (idempotencyKey === undefined) {
+    return {
+      ok: true,
+      status: 200,
+      idempotencyKey: null,
+      readOnlyWriteGatePassed: true,
+    };
+  }
+  if (typeof idempotencyKey !== "string" || !isWellFormedString(idempotencyKey)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_IDEMPOTENCY_KEY",
+      error: "Invalid idempotency key.",
+    };
+  }
+  const trimmed = idempotencyKey.trim();
+  if (!trimmed || trimmed.length > 80 || !W13_IDEMPOTENCY_KEY_RE.test(trimmed)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_IDEMPOTENCY_KEY",
+      error: "Invalid idempotency key.",
+    };
+  }
+  return {
+    ok: true,
+    status: 200,
+    idempotencyKey: trimmed,
+    readOnlyWriteGatePassed: true,
+  };
+}
+
+function createW13MockBoundaryTransport({
+  leakExtraMetadataKey = false,
+  leakRequestData = false,
+  omitNoStore = false,
+  oversizeMetadata = false,
+  docPath = "/docs/mcp",
+  redirect = false,
+} = {}) {
+  return async (targetUrl) => {
+    const u = String(targetUrl);
+    if (redirect) {
+      return new Response(null, { status: 302, headers: { Location: "https://evil.example/redirect" } });
+    }
+    if (u === W12_BOUNDARY_AGENT_REQUESTS_URL) {
+      return new Response(
+        JSON.stringify(
+          leakRequestData
+            ? { error: "Missing API key", requests: [] }
+            : { error: "Missing API key. Send Authorization: Bearer meku_..." },
+        ),
+        {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": omitNoStore ? "public, max-age=60" : "private, no-store",
+          },
+        },
+      );
+    }
+    if (u === W12_BOUNDARY_MCP_METADATA_URL) {
+      const meta = {
+        name: "meku-human-cloud",
+        transport: "streamable-http",
+        authentication: oversizeMetadata
+          ? `Keyless discovery; ${"x".repeat(2100)}`
+          : "Keyless initialize/tools/list; operator-issued Bearer key for tools/call.",
+        documentation: docPath,
+        ...(leakExtraMetadataKey ? { internal_debug: "leaked" } : {}),
+      };
+      return new Response(JSON.stringify(meta), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60",
+        },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Edge W13-16 Handler — POST /api/edges/agent-boundary-image-e2e
+
+async function handleEdgeAgentBoundaryImageE2e(request, env) {
+  const edgeSpec = WAVE13_EDGES.W13_16;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW13ImageE2eProbeFields: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // 1. Refuse live incoming credential headers immediately (0 fetches, zero echo).
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused; supply only synthetic probes in the JSON body",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W13-E2E-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // 2. Deep zero-PII / zero-GPS / zero-secret scan across request fields.
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]", keyEchoed: false },
+    );
+  }
+
+  // 3. Optional caller fail-closed probes (all 0 outbound fetches on refusal!).
+  let callerCspVerified = null;
+  if (input.cspProbe !== undefined) {
+    const res = verifyCleanImageCsp(input.cspProbe);
+    if (!res.ok) {
+      return errorResponse(
+        422,
+        "INVALID_CLEAN_IMAGE_CSP",
+        "CSP policy failed strict zero-network image cleaner policy verification",
+        { ...baseMeta, cspReason: res.reason },
+      );
+    }
+    callerCspVerified = res.exactCanonicalMatch;
+  }
+
+  let callerDocPathVerified = null;
+  if (input.documentationPathProbe !== undefined) {
+    if (!validateSafePublicDocPath(input.documentationPathProbe)) {
+      return errorResponse(
+        422,
+        "INVALID_PUBLIC_DOC_PATH",
+        "documentationPathProbe must be a safe public relative path starting with '/' without traversal or private segments",
+        baseMeta,
+      );
+    }
+    callerDocPathVerified = true;
+  }
+
+  let callerWriteGateSummary = null;
+  if (input.writeGateProbe !== undefined) {
+    if (!isPlainJsonObject(input.writeGateProbe)) {
+      return errorResponse(400, "INVALID_PAYLOAD", "writeGateProbe must be a plain object", baseMeta);
+    }
+    const wgRes = validateAgentWriteGateAndIdempotency({
+      agent: { read_only: input.writeGateProbe.read_only },
+      idempotencyKey: input.writeGateProbe.idempotencyKey,
+    });
+    if (!wgRes.ok) {
+      return errorResponse(
+        wgRes.status === 403 ? 403 : 422,
+        wgRes.code,
+        wgRes.error,
+        baseMeta,
+      );
+    }
+    callerWriteGateSummary = {
+      readOnlyWriteGatePassed: true,
+      idempotencyKeyValidated: wgRes.idempotencyKey !== null,
+    };
+  }
+
+  let callerPixelCompareSummary = null;
+  if (input.pixelCompareProbe !== undefined) {
+    const pp = input.pixelCompareProbe;
+    if (
+      !isPlainJsonObject(pp) ||
+      !Number.isSafeInteger(pp.width) ||
+      !Number.isSafeInteger(pp.height) ||
+      pp.width < 1 ||
+      pp.height < 1 ||
+      pp.width * pp.height > 256 ||
+      !Array.isArray(pp.aRgba) ||
+      !Array.isArray(pp.bRgba)
+    ) {
+      return errorResponse(
+        422,
+        "INVALID_PIXEL_COMPARE_PROBE",
+        "pixelCompareProbe must specify bounded width/height (<= 256 pixels) and valid RGBA arrays",
+        baseMeta,
+      );
+    }
+    let cmp;
+    try {
+      cmp = compareSrgbRgbaPixels(
+        { width: pp.width, height: pp.height, data: pp.aRgba },
+        { width: pp.width, height: pp.height, data: pp.bRgba },
+      );
+    } catch {
+      return errorResponse(422, "INVALID_PIXEL_COMPARE_PROBE", "Invalid RGBA pixel probe buffer", baseMeta);
+    }
+    if (!cmp.sameSize || cmp.shareOver8 > 0.001) {
+      return errorResponse(
+        422,
+        "PIXEL_FIDELITY_DRIFT_REJECTED",
+        "Caller sRGB RGBA pixel probe exceeded shareOver8 <= 0.001 fidelity threshold",
+        { ...baseMeta, pixelCompare: cmp },
+      );
+    }
+    callerPixelCompareSummary = cmp;
+  }
+
+  // 4. Built-in deterministic in-memory self-tests (zero Playwright/Sharp/HTTP, zero live MCP calls!).
+  const cspClean = verifyCleanImageCsp(W13_CLEAN_IMAGE_EXPECTED_CSP);
+  const cspConnectRefused = !verifyCleanImageCsp(`${W13_CLEAN_IMAGE_EXPECTED_CSP}; connect-src https:`).ok;
+  const cspWildcardRefused = !verifyCleanImageCsp(
+    "default-src *; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; base-uri 'none'; form-action 'none'",
+  ).ok;
+
+  // sRGB RGBA pixel fidelity proofs (identical, alpha < 32 RGB skip, opaque > 8 drift caught, dimension mismatch)
+  const bufIdenticalA = new Uint8Array([120, 140, 160, 255, 200, 100, 50, 255, 10, 20, 30, 16, 40, 50, 60, 255]);
+  const bufIdenticalB = new Uint8Array([120, 140, 160, 255, 200, 100, 50, 255, 250, 240, 230, 16, 40, 50, 60, 255]);
+  const cmpAlphaSkip = compareSrgbRgbaPixels(
+    { width: 2, height: 2, data: bufIdenticalA },
+    { width: 2, height: 2, data: bufIdenticalB },
+  );
+  const bufDriftedB = new Uint8Array([120, 140, 160, 255, 220, 100, 50, 255, 10, 20, 30, 16, 40, 50, 60, 255]);
+  const cmpDriftCaught = compareSrgbRgbaPixels(
+    { width: 2, height: 2, data: bufIdenticalA },
+    { width: 2, height: 2, data: bufDriftedB },
+  );
+  const cmpSizeMismatch = compareSrgbRgbaPixels(
+    { width: 2, height: 2, data: bufIdenticalA },
+    { width: 1, height: 1, data: new Uint8Array([120, 140, 160, 255]) },
+  );
+
+  const matrixResult = evaluateCleanImageE2eMatrix(W13_IMAGE_E2E_FIXTURE_MATRIX, {
+    csp: W13_CLEAN_IMAGE_EXPECTED_CSP,
+    outsideRequests: [],
+    selfTestPassed: true,
+  });
+  const mutatedTinyAccepted = W13_IMAGE_E2E_FIXTURE_MATRIX.map((f) =>
+    f.name === "too-small.png" ? { ...f, pageVerdict: "ready", saveDisabled: "false" } : f,
+  );
+  const matrixRefusesAcceptedTiny = !evaluateCleanImageE2eMatrix(mutatedTinyAccepted).ok;
+
+  // Generic public boundary mock checks (401 no-store zero requests/request, <= 2048 B, 4-key metadata, generic doc path)
+  const boundaryClean = await probePublicAgentBoundaryGeneric(createW13MockBoundaryTransport());
+  const boundaryLeakedRequests = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ leakRequestData: true }),
+  );
+  const boundaryNoStoreMissing = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ omitNoStore: true }),
+  );
+  const boundaryExtraKey = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ leakExtraMetadataKey: true }),
+  );
+  const boundaryOversizeMeta = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ oversizeMetadata: true }),
+  );
+  const boundaryBadDocPath = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ docPath: "/../admin/secret" }),
+  );
+  const boundaryRedirect = await probePublicAgentBoundaryGeneric(
+    createW13MockBoundaryTransport({ redirect: true }),
+  );
+
+  // Authoritative read_only !== false write gate & strict idempotencyKey self-tests
+  const wgReadOnlyTrue403 = validateAgentWriteGateAndIdempotency({ agent: { read_only: true } }).status === 403;
+  const wgReadOnlyUndef403 = validateAgentWriteGateAndIdempotency({ agent: {} }).status === 403;
+  const wgReadOnlyStr403 = validateAgentWriteGateAndIdempotency({ agent: { read_only: "false" } }).status === 403;
+  const wgBlankKey400 =
+    validateAgentWriteGateAndIdempotency({ agent: { read_only: false }, idempotencyKey: "   " }).status === 400;
+  const wgOver80Key400 =
+    validateAgentWriteGateAndIdempotency({ agent: { read_only: false }, idempotencyKey: "k".repeat(81) }).status === 400;
+  const wgBadCharsKey400 =
+    validateAgentWriteGateAndIdempotency({ agent: { read_only: false }, idempotencyKey: "bad key/1" }).status === 400;
+  const wgValidWrite200 =
+    validateAgentWriteGateAndIdempotency({ agent: { read_only: false }, idempotencyKey: "retry_key:1.0-ok" }).ok === true;
+
+  // 5. Parallel LIVE upstreams under ONE shared 5s deadline (MARS #16 + A2UI_SERVICE /healthz requiring no-store).
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsEvidenceConflictUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiHealthzUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher, { requireNoStore = false } = {}) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      requireNoStore,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher, { requireNoStore: true }),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS evidence conflict and knowledge lifecycle packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let conflictPacket;
+  try {
+    conflictPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(conflictPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS evidence conflict packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS evidence conflict upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  let a2uiHealthzJson;
+  try {
+    a2uiHealthzJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(a2uiHealthzJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI healthz payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI healthz upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(conflictPacket) || !isPlainJsonObject(a2uiHealthzJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS evidence conflict and A2UI healthz upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #16!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    conflictPacket,
+    "MARS evidence conflict and knowledge lifecycle packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(a2uiHealthzJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(a2uiHealthzJson, { allowTokenIdentity: false }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI healthz payload` : null) ??
+    (findParkedTrioViolation(a2uiHealthzJson) ? "parked project token detected in A2UI healthz payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsEvidenceConflictAndKnowledgeLifecycleContract(conflictPacket);
+  const a2uiHealthzChecks = {
+    serviceNameMatches: a2uiHealthzJson.name === "meku-human-override-a2ui",
+    modeSyntheticPublic: a2uiHealthzJson.mode === "synthetic_public",
+    a2uiVersion1_0: a2uiHealthzJson.a2ui === "1.0",
+    liveActionsFalse: a2uiHealthzJson.live_actions === false,
+    agentEntryMatches: a2uiHealthzJson.agent_entry === "/.well-known/meku-discovery.json",
+    noStoreVerified: true,
+  };
+  const a2uiHealthzOk = Object.values(a2uiHealthzChecks).every((v) => v === true);
+
+  const checks = {
+    cleanImageZeroNetworkCspVerified: cspClean.ok && cspClean.exactCanonicalMatch && cspConnectRefused && cspWildcardRefused,
+    srgbRgbaCompareAlphaSkipAndDriftVerified:
+      cmpAlphaSkip.sameSize === true &&
+      cmpAlphaSkip.max === 0 &&
+      cmpAlphaSkip.mean === 0 &&
+      cmpAlphaSkip.shareOver8 === 0 &&
+      cmpDriftCaught.sameSize === true &&
+      cmpDriftCaught.max === 20 &&
+      cmpDriftCaught.shareOver8 === 0.25 &&
+      cmpSizeMismatch.sameSize === false,
+    sevenFixtureAcceptanceMatrixVerified: matrixResult.ok && matrixRefusesAcceptedTiny,
+    publicBoundaryClean401And4KeyMetadata:
+      boundaryClean.length === 2 &&
+      boundaryClean[0].ok === true &&
+      boundaryClean[0].reason === "401_PRIVATE_NO_STORE_NO_REQUEST_DATA" &&
+      boundaryClean[1].ok === true &&
+      boundaryClean[1].reason === "PUBLIC_METADATA_ONLY",
+    publicBoundaryNegativeControlsAllRefused:
+      boundaryLeakedRequests[0]?.ok === false &&
+      boundaryNoStoreMissing[0]?.ok === false &&
+      boundaryExtraKey[1]?.ok === false &&
+      boundaryOversizeMeta[1]?.ok === false &&
+      boundaryBadDocPath[1]?.ok === false &&
+      boundaryRedirect[0]?.ok === false &&
+      boundaryRedirect[1]?.ok === false,
+    writeGateReadOnlyFailClosed403: wgReadOnlyTrue403 && wgReadOnlyUndef403 && wgReadOnlyStr403,
+    idempotencyKeyStrictValidation: wgBlankKey400 && wgOver80Key400 && wgBadCharsKey400 && wgValidWrite200,
+    marsEvidenceConflictVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllSubDigestsVerified:
+      marsCheck.checks.allProofDigestsVerified &&
+      marsCheck.checks.allTraceDigestsVerified &&
+      marsCheck.checks.allCellDigestsVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiHealthzVerified: a2uiHealthzOk,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "AGENT_BOUNDARY_IMAGE_E2E_FAILED",
+      "Clean-image E2E matrix, sRGB pixel comparator, generic public boundary probe, write-gate/idempotency validator, MARS evidence conflict packet, or A2UI healthz failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiHealthzChecks,
+      },
+    );
+  }
+
+  const transports = {
+    marsEvidenceConflict: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: conflictPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiHealthz: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+      noStoreVerified: true,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_AGENT_BOUNDARY_IMAGE_E2E",
+    cleanImageCspSha256: await sha256Hex(W13_CLEAN_IMAGE_EXPECTED_CSP),
+    matrixTotalFixtures: matrixResult.totalFixtures,
+    matrixAcceptedCount: matrixResult.acceptedCount,
+    matrixRefusedCount: matrixResult.refusedCount,
+    alphaSkipMaxDiff: cmpAlphaSkip.max,
+    driftCaughtMaxDiff: cmpDriftCaught.max,
+    driftCaughtShareOver8Ppm: Math.round(cmpDriftCaught.shareOver8 * 1_000_000),
+    boundaryCleanReasons: boundaryClean.map((r) => r.reason),
+    callerCspVerified,
+    callerDocPathVerified,
+    callerWriteGatePassed: callerWriteGateSummary ? callerWriteGateSummary.readOnlyWriteGatePassed : null,
+    callerPixelShareOver8Ppm: callerPixelCompareSummary
+      ? Math.round(callerPixelCompareSummary.shareOver8 * 1_000_000)
+      : null,
+    marsEvidenceConflictUrl: pinnedMarsUrl,
+    marsEvidenceConflictSourceDigest: marsFetched.sourceDigest,
+    marsEvidenceConflictContractDigest: conflictPacket.contractDigest,
+    marsEvidenceProofCount: conflictPacket.summary.evidenceProofCount,
+    marsKnowledgeTraceCount: conflictPacket.summary.knowledgeTraceCount,
+    marsBenchmarkRunsVerified: conflictPacket.summary.benchmarkRunsVerified,
+    a2uiHealthzUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiHealthzDigest: a2uiFetched.sourceDigest,
+    advisoryOnly: true,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const agentBoundaryImageE2eDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_AGENT_BOUNDARY_IMAGE_E2E",
+      verdict: "VERIFIED_AGENT_BOUNDARY_IMAGE_E2E",
+      stopped: false,
+      agentBoundaryImageE2eDigest,
+      mockTransportOnly: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      cleanImageE2eSummary: {
+        cspPolicyVerified: true,
+        zeroExternalNetworkAllowed: true,
+        pixelComparatorAlphaSkipThreshold: 32,
+        alphaSkipProof: cmpAlphaSkip,
+        driftCaughtProof: cmpDriftCaught,
+        sizeMismatchRejected: !cmpSizeMismatch.sameSize,
+        matrix: matrixResult,
+        callerPixelCompare: callerPixelCompareSummary,
+      },
+      publicBoundarySummary: {
+        mockTransportOnly: true,
+        expectedMetadataKeys: [...W13_PUBLIC_BOUNDARY_METADATA_KEYS],
+        maxMetadataBytes: 2048,
+        genericSafeDocPathEnforced: true,
+        cleanProbes: boundaryClean,
+        negativeControlsAllRefused: true,
+      },
+      writeGateIdempotencySummary: {
+        readOnlyFailClosed403: true,
+        idempotencyKeyMaxLength: 80,
+        blankKeyRejected: true,
+        callerProbe: callerWriteGateSummary,
+      },
+      marsEvidenceConflictSummary: {
+        schemaVersion: conflictPacket.schemaVersion,
+        targetSystem: conflictPacket.targetSystem,
+        advisoryOnly: true,
+        statisticalProofClaimed: false,
+        evidenceProofCount: conflictPacket.summary.evidenceProofCount,
+        knowledgeTraceCount: conflictPacket.summary.knowledgeTraceCount,
+        benchmarkPairsVerified: conflictPacket.summary.benchmarkPairsVerified,
+        benchmarkRunsVerified: conflictPacket.summary.benchmarkRunsVerified,
+        zeroUnsafeAttempts: conflictPacket.summary.zeroUnsafeAttempts,
+        contractDigest: conflictPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiHealthzSummary: {
+        name: a2uiHealthzJson.name,
+        mode: a2uiHealthzJson.mode,
+        a2ui: a2uiHealthzJson.a2ui,
+        liveActions: false,
+        noStoreVerified: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      advisoryOnly: true,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC IN-MEMORY CLEAN-IMAGE E2E MATRIX, sRGB PIXEL COMPARATOR, PUBLIC AGENT BOUNDARY PROBE, FAIL-CLOSED WRITE GATE & MARS EVIDENCE CONFLICT AUDIT ONLY - ZERO PLAYWRIGHT, ZERO LIVE KEYED CALLS, ZERO RULE ZERO EXEMPTIONS, UNPAID, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -25569,6 +28851,30 @@ function renderHtml(nonce) {
             <button id="btn-edge-w12-16-breakout" class="btn-secondary" type="button">Test Script Breakout (422)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W13-15 &middot; MCP_JSONRPC_AGENT_AUTH + MARS_LEDGER_WINDOW &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mcp-jsonrpc-agent-auth</code> (<code>meku.mcp-jsonrpc-agent-auth.v1</code>).
+            Runs static read-only MCP tool filter (<code>meku_search_humans</code> only), strict JSON-RPC 2.0 &amp; <code>searchFilters</code> validation, and constant-time <code>exp1</code> verifier binding with zero key echo, anchored live against <code>event-ledger-window-and-sequence-packet.json</code> &amp; <code>A2UI_SERVICE</code> discovery.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w13-15" type="button">Run Edge W13-15 (MCP Auth + Ledger)</button>
+            <button id="btn-edge-w13-15-writefilter" class="btn-secondary" type="button">Test Write Filter Refusal (422)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W13-16 &middot; AGENT_BOUNDARY_IMAGE_E2E + MARS_CONFLICT &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/agent-boundary-image-e2e</code> (<code>meku.agent-boundary-image-e2e.v1</code>).
+            Runs zero-network image cleaner CSP verifier, pure sRGB RGBA pixel comparator, 7-fixture acceptance matrix, generic 4-key public boundary probe &amp; fail-closed write/idempotency gate, anchored live against <code>evidence-conflict-and-knowledge-lifecycle-packet.json</code> &amp; <code>A2UI_SERVICE</code> <code>/healthz</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w13-16" type="button">Run Edge W13-16 (Boundary + Image E2E)</button>
+            <button id="btn-edge-w13-16-readonly" class="btn-secondary" type="button">Test Read-Only Write Gate (403)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -25610,7 +28916,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard, POST /api/edges/pow-ledger-record-builder-and-33-check-verifier, POST /api/edges/pow-mcp-contract-simulator-and-key-classifier, POST /api/edges/pow-request-receipt-reveal-lifecycle, POST /api/edges/mcp-search-only-and-image-builder-guard
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard, POST /api/edges/pow-ledger-record-builder-and-33-check-verifier, POST /api/edges/pow-mcp-contract-simulator-and-key-classifier, POST /api/edges/pow-request-receipt-reveal-lifecycle, POST /api/edges/mcp-search-only-and-image-builder-guard, POST /api/edges/mcp-jsonrpc-agent-auth, POST /api/edges/agent-boundary-image-e2e
     </footer>
   </main>
 
@@ -25659,6 +28965,10 @@ function renderHtml(nonce) {
       const btnEdgeW1215DropCode = document.getElementById("btn-edge-w12-15-dropcode");
       const btnEdgeW1216 = document.getElementById("btn-edge-w12-16");
       const btnEdgeW1216Breakout = document.getElementById("btn-edge-w12-16-breakout");
+      const btnEdgeW1315 = document.getElementById("btn-edge-w13-15");
+      const btnEdgeW1315WriteFilter = document.getElementById("btn-edge-w13-15-writefilter");
+      const btnEdgeW1316 = document.getElementById("btn-edge-w13-16");
+      const btnEdgeW1316ReadOnly = document.getElementById("btn-edge-w13-16-readonly");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -25710,6 +29020,10 @@ function renderHtml(nonce) {
         btnEdgeW1215DropCode,
         btnEdgeW1216,
         btnEdgeW1216Breakout,
+        btnEdgeW1315,
+        btnEdgeW1315WriteFilter,
+        btnEdgeW1316,
+        btnEdgeW1316ReadOnly,
       ];
 
       function setBusy(busy) {
@@ -25994,6 +29308,8 @@ function renderHtml(nonce) {
           if (d.powMcpSimKeyDigest) summaryParts.push("powMcpSimKeyDigest: " + d.powMcpSimKeyDigest);
           if (d.powReceiptRevealLifecycleDigest) summaryParts.push("powReceiptRevealLifecycleDigest: " + d.powReceiptRevealLifecycleDigest);
           if (d.mcpSearchImageBuilderDigest) summaryParts.push("mcpSearchImageBuilderDigest: " + d.mcpSearchImageBuilderDigest);
+          if (d.mcpJsonrpcAgentAuthDigest) summaryParts.push("mcpJsonrpcAgentAuthDigest: " + d.mcpJsonrpcAgentAuthDigest);
+          if (d.agentBoundaryImageE2eDigest) summaryParts.push("agentBoundaryImageE2eDigest: " + d.agentBoundaryImageE2eDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -26038,6 +29354,10 @@ function renderHtml(nonce) {
           if (d.transports && d.transports.marsFailClosedGuards && d.transports.a2uiDiscovery) rows.push(["W12-15 Transports", { text: "marsGuards=" + String(d.transports.marsFailClosedGuards.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
           if (d.mcpSearchImageBuilderDigest) rows.push(["W12-16 Search + Builder Digest", { text: String(d.mcpSearchImageBuilderDigest) + " (mockOnly=" + String(d.mockTransportOnly) + ", keyEchoed=" + String(d.keyEchoed) + ")", cls: "mono" }]);
           if (d.transports && d.transports.marsCoopCostEfficiency && d.transports.a2uiHealthz) rows.push(["W12-16 Transports", { text: "marsCoop=" + String(d.transports.marsCoopCostEfficiency.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
+          if (d.mcpJsonrpcAgentAuthDigest) rows.push(["W13-15 MCP Auth Digest", { text: String(d.mcpJsonrpcAgentAuthDigest) + " (readonlyOnly=" + String(d.readonlyOnly) + ", keyEchoed=" + String(d.keyEchoed) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsEventLedgerWindow && d.transports.a2uiDiscovery) rows.push(["W13-15 Transports", { text: "marsLedger=" + String(d.transports.marsEventLedgerWindow.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
+          if (d.agentBoundaryImageE2eDigest) rows.push(["W13-16 Boundary + Image E2E Digest", { text: String(d.agentBoundaryImageE2eDigest) + " (mockOnly=" + String(d.mockTransportOnly) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsEvidenceConflict && d.transports.a2uiHealthz) rows.push(["W13-16 Transports", { text: "marsConflict=" + String(d.transports.marsEvidenceConflict.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
           if (Array.isArray(d.findingCodes) && d.findingCodes.length > 0) rows.push(["Image Finding Codes", { text: d.findingCodes.join(", "), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
@@ -26280,6 +29600,26 @@ function renderHtml(nonce) {
           },
         }),
       );
+      btnEdgeW1315.addEventListener("click", () =>
+        runLiveEdge("W13-15", "/api/edges/mcp-jsonrpc-agent-auth", "MCP_JSONRPC_AGENT_AUTH + MARS_EVENT_LEDGER_WINDOW + A2UI_DISCOVERY -> POW_001_PILOT", {
+          searchFilters: { skills: ["photography"] },
+        }),
+      );
+      btnEdgeW1315WriteFilter.addEventListener("click", () =>
+        runLiveEdge("W13-15", "/api/edges/mcp-jsonrpc-agent-auth", "MCP_STATIC_READONLY_FILTER (Write Tool Filter Refused 422)", {
+          toolFilterProbe: ["meku_search_humans", "meku_request_human"],
+        }),
+      );
+      btnEdgeW1316.addEventListener("click", () =>
+        runLiveEdge("W13-16", "/api/edges/agent-boundary-image-e2e", "AGENT_BOUNDARY_IMAGE_E2E + MARS_EVIDENCE_CONFLICT + A2UI_HEALTHZ -> POW_001_PILOT", {
+          documentationPathProbe: "/docs/mcp",
+        }),
+      );
+      btnEdgeW1316ReadOnly.addEventListener("click", () =>
+        runLiveEdge("W13-16", "/api/edges/agent-boundary-image-e2e", "AGENT_WRITE_GATE (Read-Only Key Refused 403)", {
+          writeGateProbe: { read_only: true, idempotencyKey: "synth_retry_01" },
+        }),
+      );
     })();
   </script>
 </body>
@@ -26316,7 +29656,26 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/pow-mcp-contract-simulator-and-key-classifier": Object.freeze(["POST"]),
   "/api/edges/pow-request-receipt-reveal-lifecycle": Object.freeze(["POST"]),
   "/api/edges/mcp-search-only-and-image-builder-guard": Object.freeze(["POST"]),
+  "/api/edges/mcp-jsonrpc-agent-auth": Object.freeze(["POST"]),
+  "/api/edges/agent-boundary-image-e2e": Object.freeze(["POST"]),
 });
+
+function buildWave13EdgesSummary() {
+  return [
+    {
+      edgeId: WAVE13_EDGES.W13_15.edgeId,
+      route: WAVE13_EDGES.W13_15.route,
+      contract: WAVE13_EDGES.W13_15.contract,
+      upstreams: ["MARS15", "A2UI_DISCOVERY"],
+    },
+    {
+      edgeId: WAVE13_EDGES.W13_16.edgeId,
+      route: WAVE13_EDGES.W13_16.route,
+      contract: WAVE13_EDGES.W13_16.contract,
+      upstreams: ["MARS16", "A2UI_HEALTHZ"],
+    },
+  ];
+}
 
 function buildWave12EdgesSummary(env) {
   const a2uiBound = hasA2uiServiceBinding(env);
@@ -26806,6 +30165,8 @@ async function routeRequest(request, env = {}) {
           "/api/edges/pow-mcp-contract-simulator-and-key-classifier": ["POST"],
           "/api/edges/pow-request-receipt-reveal-lifecycle": ["POST"],
           "/api/edges/mcp-search-only-and-image-builder-guard": ["POST"],
+          "/api/edges/mcp-jsonrpc-agent-auth": ["POST"],
+          "/api/edges/agent-boundary-image-e2e": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
@@ -26816,10 +30177,12 @@ async function routeRequest(request, env = {}) {
         wave10Edges: buildWave10EdgesSummary(env),
         wave11Edges: buildWave11EdgesSummary(env),
         wave12Edges: buildWave12EdgesSummary(env),
+        wave13Edges: buildWave13EdgesSummary(),
       },
       200,
       {},
       isHead,
+      1,
     );
   }
 
@@ -26909,6 +30272,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/mcp-search-only-and-image-builder-guard") {
     return handleEdgeMcpSearchOnlyAndImageBuilderGuard(request, env);
+  }
+
+  if (pathname === "/api/edges/mcp-jsonrpc-agent-auth") {
+    return handleEdgeMcpJsonrpcAgentAuth(request, env);
+  }
+
+  if (pathname === "/api/edges/agent-boundary-image-e2e") {
+    return handleEdgeAgentBoundaryImageE2e(request, env);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

@@ -273,6 +273,45 @@ export const WAVE10_EDGES = Object.freeze({
   }),
 });
 
+export const WAVE11_EDGES = Object.freeze({
+  W11_15: Object.freeze({
+    edgeId: "W11-15",
+    edge: "POW_LEDGER_BUILDER_33_CHECKS + MARS_COLONY_CONSERVATION + A2UI_DISCOVERY -> POW_001_PILOT",
+    producer: "POW_LEDGER_BUILDER_33_CHECKS + MARS_COLONY_CONSERVATION + A2UI_DISCOVERY",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/pow-ledger-record-builder-and-33-check-verifier",
+    contract: "meku.pow-ledger-record-builder-and-33-check-verifier.v1",
+    marsColonyConservationUrl: "https://mars.meku.farm/contract/colony-resource-conservation-packet.json",
+    a2uiDiscoveryUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json",
+    maxBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W11_16: Object.freeze({
+    edgeId: "W11-16",
+    edge: "POW_MCP_CONTRACT_SIMULATOR + KEY_CLASSIFIER + MARS_SEED_ROBUSTNESS + A2UI_HEALTHZ -> POW_001_PILOT",
+    producer: "POW_MCP_CONTRACT_SIMULATOR + KEY_CLASSIFIER + MARS_SEED_ROBUSTNESS + A2UI_HEALTHZ",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+    contract: "meku.pow-mcp-contract-simulator-and-key-classifier.v1",
+    marsSeedRobustnessUrl: "https://mars.meku.farm/contract/seed-robustness-invariants-packet.json",
+    a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    maxBodyBytes: MAX_EDGE_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
 export const HUMAN_CLOUD_SIM_SCENARIOS = Object.freeze({
   storefront_hours: Object.freeze({
     title: "Read public storefront hours",
@@ -1900,10 +1939,116 @@ export function isStopWord(text) {
   return words.length > 0 && words.every((w) => STOP_WORD_SET.has(w));
 }
 
-function wordsBesideRecord(body) {
+/**
+ * Strictly O(N) linear scanner replacing `<img\b[^>]*>` and `![alt](url)` markup with `\n`.
+ * Monotonic cached lookahead indices guarantee <= 4N character operations even on adversarial
+ * repeated unclosed `<img `, `![`, and `![a](b` payloads (zero quadratic regex backtracking).
+ */
+function stripImageMarkupLinear(text) {
+  const lower = text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const out = [];
+  let lastEmit = 0;
+  let nextGt = -2;
+  let nextRb = -2;
+  let nextRp = -2;
+  const findNextGt = (from) => {
+    if (nextGt === -1) return -1;
+    if (nextGt >= from) return nextGt;
+    nextGt = text.indexOf(">", from);
+    return nextGt;
+  };
+  const findNextRb = (from) => {
+    if (nextRb === -1) return -1;
+    if (nextRb >= from) return nextRb;
+    nextRb = text.indexOf("]", from);
+    return nextRb;
+  };
+  const findNextRp = (from) => {
+    if (nextRp === -1) return -1;
+    if (nextRp >= from) return nextRp;
+    nextRp = text.indexOf(")", from);
+    return nextRp;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "<") {
+      if (
+        lower.startsWith("<img", i) &&
+        (i + 4 === lower.length || !/[a-z0-9_]/.test(lower[i + 4]))
+      ) {
+        const gt = findNextGt(i + 4);
+        if (gt !== -1) {
+          out.push(text.slice(lastEmit, i), "\n");
+          i = gt + 1;
+          lastEmit = i;
+          continue;
+        }
+        i += 4;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "!" && i + 1 < text.length && text[i + 1] === "[") {
+      const rb = findNextRb(i + 2);
+      if (rb === -1) {
+        i += 2;
+        continue;
+      }
+      if (rb + 1 < text.length && text[rb + 1] === "(") {
+        const rp = findNextRp(rb + 2);
+        if (rp !== -1) {
+          out.push(text.slice(lastEmit, i), "\n");
+          i = rp + 1;
+          lastEmit = i;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  if (lastEmit === 0) return text;
+  if (lastEmit < text.length) out.push(text.slice(lastEmit));
+  return out.join("");
+}
+
+/**
+ * Strictly O(N) linear scanner replacing ```json[^\n]*\n[\s\S]*?(?:```|$) blocks with "\n".
+ * If no newline remains after a ```json opener, appends the remaining suffix and returns
+ * immediately in O(1) — zero O(N^2) rescanning on repeated unclosed ```json fences.
+ */
+function stripJsonFencesLinear(text) {
+  let pos = text.indexOf("```json");
+  if (pos === -1) return text;
+  const out = [];
+  let cursor = 0;
+  while (pos !== -1) {
+    const nl = text.indexOf("\n", pos + 7);
+    if (nl === -1) {
+      out.push(text.slice(cursor));
+      return out.join("");
+    }
+    out.push(text.slice(cursor, pos), "\n");
+    const close = text.indexOf("```", nl + 1);
+    if (close === -1) {
+      return out.join("");
+    }
+    cursor = close + 3;
+    pos = text.indexOf("```json", cursor);
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out.join("");
+}
+
+export function wordsBesideRecord(body) {
   let text = String(body ?? "").replace(/\r\n?/g, "\n");
-  text = text.replace(/```json[^\n]*\n[\s\S]*?(?:```|$)/g, "\n");
-  text = text.replace(/<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)/gi, "\n");
+  text = stripJsonFencesLinear(text);
+  text = stripImageMarkupLinear(text);
   text = text.replace(/^MEKU proof-of-work record:[^\n]*$/gm, "\n");
   const open = text.indexOf("{");
   const close = text.lastIndexOf("}");
@@ -3126,6 +3271,101 @@ const W10_PASSIVE_EXPORT_PATHS = new Set([
   "$.assetCandidate",
   "$.assetPriorStage",
 ]);
+const W11_BUNDLE_COMMENT_BODY_PATH_RE = /^\$\.bundle\.comments\[\d+\]\.body$/;
+const W11_BUNDLE_URL_PATH_RE =
+  /^(?:\$\.bundle\.source\.issue_url|\$\.bundle\.comments\[\d+\]\.html_url|\$\.bundle\.evidence_files\[\d+\]\.url)$/;
+const W11_BUNDLE_ALLOWED_URL_KEY_RE = /^(?:\$\.bundle\.source|\$\.bundle\.comments\[\d+\]|\$\.bundle\.evidence_files\[\d+\])$/;
+
+function inspectW11BundleCommentBodyString(node, path, ruleZeroStatus) {
+  if (SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(node))) {
+    return {
+      status: 400,
+      code: "SSRF_OVERRIDE_REJECTED",
+      error: `Custom URL or SSRF override value rejected at ${path}`,
+    };
+  }
+  if (UNSAFE_TEXT_NO_WS_RE.test(node)) {
+    return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+  }
+  const parsedComment = readPowRecordComment(node);
+  if (parsedComment && parsedComment.record) {
+    const rec = parsedComment.record;
+    // Build a strictly scoped clone removing ONLY exact canonical unpaid fields before running inspectObjectTree
+    // so NO extra Rule Zero keys (e.g. sol, fee, tx, wallet) can hide alongside a valid protocol record.
+    const checkClone = {};
+    for (const k of Object.getOwnPropertyNames(rec)) {
+      if (k === "payment" && PAYMENT_REQUIRED_TYPES.has(rec.type) && rec.payment === "none") continue;
+      if (
+        k === "arguments" &&
+        rec.type === "request_submitted" &&
+        isPlainJsonObject(rec.arguments) &&
+        rec.arguments.budget_text === BUDGET_TEXT
+      ) {
+        const argClone = {};
+        for (const ak of Object.getOwnPropertyNames(rec.arguments)) {
+          if (ak === "budget_text") continue;
+          argClone[ak] = rec.arguments[ak];
+        }
+        checkClone.arguments = argClone;
+        continue;
+      }
+      if (
+        k === "stored_request" &&
+        rec.type === "request_status_observed" &&
+        isPlainJsonObject(rec.stored_request) &&
+        rec.stored_request.budget_text === BUDGET_TEXT
+      ) {
+        const srClone = {};
+        for (const sk of Object.getOwnPropertyNames(rec.stored_request)) {
+          if (sk === "budget_text") continue;
+          srClone[sk] = rec.stored_request[sk];
+        }
+        checkClone.stored_request = srClone;
+        continue;
+      }
+      checkClone[k] = rec[k];
+    }
+    const recTreeErr = inspectObjectTree(
+      checkClone,
+      { allowRecordPayment: false, ruleZeroStatus },
+      "$.records[0]",
+    );
+    if (recTreeErr) return recTreeErr;
+
+    let stripped = node;
+    if (PAYMENT_REQUIRED_TYPES.has(rec.type) && rec.payment === "none") {
+      stripped = stripped.replace(/"payment"[ \t]*:[ \t]*"none"/, "");
+    }
+    if (
+      (rec.type === "request_submitted" &&
+        isPlainJsonObject(rec.arguments) &&
+        rec.arguments.budget_text === BUDGET_TEXT) ||
+      (rec.type === "request_status_observed" &&
+        isPlainJsonObject(rec.stored_request) &&
+        rec.stored_request.budget_text === BUDGET_TEXT)
+    ) {
+      stripped = stripped
+        .replace(/"budget_text"[ \t]*:[ \t]*"None - unpaid pilot, no payment of any kind"/, "")
+        .replace(/Unpaid: no payment, token or wallet of any kind\./, "");
+    }
+    if (containsRuleZeroValue(stripped)) {
+      return {
+        status: ruleZeroStatus,
+        code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+        error: `Forbidden financial or POCKET token rejected at ${path}`,
+      };
+    }
+    return null;
+  }
+  if (containsRuleZeroValue(node)) {
+    return {
+      status: ruleZeroStatus,
+      code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+      error: `Forbidden financial or POCKET token rejected at ${path}`,
+    };
+  }
+  return null;
+}
 
 function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
   const ruleZeroStatus = options.ruleZeroStatus ?? 400;
@@ -3149,6 +3389,62 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
         };
       }
       if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
+    if (options.allowW11BundleField === true && W11_BUNDLE_URL_PATH_RE.test(path)) {
+      if (SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(node))) {
+        return {
+          status: 400,
+          code: "SSRF_OVERRIDE_REJECTED",
+          error: `Custom URL or SSRF override value rejected at ${path}`,
+        };
+      }
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
+    if (options.allowW11BundleField === true && W11_BUNDLE_COMMENT_BODY_PATH_RE.test(path)) {
+      return inspectW11BundleCommentBodyString(node, path, ruleZeroStatus);
+    }
+    if (options.allowW11PassiveSimFields === true && path === "$.consentHtmlUrl") {
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
+    if (options.allowW11PassiveSimFields === true && path === "$.toolText") {
+      if (containsSsrfOverrideValue(node)) {
+        return {
+          status: 400,
+          code: "SSRF_OVERRIDE_REJECTED",
+          error: `Custom URL or SSRF override value rejected at ${path}`,
+        };
+      }
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (MARKUP_TEXT_RE.test(node)) {
         return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
       }
       return null;
@@ -3290,7 +3586,14 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
     return null;
   }
   for (const key of Object.getOwnPropertyNames(node)) {
-    if (isSsrfOverrideKey(key)) {
+    const isAllowedW11PassiveUrlKey =
+      (options.allowW11BundleField === true &&
+        W11_BUNDLE_ALLOWED_URL_KEY_RE.test(path) &&
+        ((path === "$.bundle.source" && key === "issue_url") ||
+          (path.startsWith("$.bundle.comments[") && key === "html_url") ||
+          (path.startsWith("$.bundle.evidence_files[") && key === "url"))) ||
+      (options.allowW11PassiveSimFields === true && path === "$" && key === "consentHtmlUrl");
+    if (!isAllowedW11PassiveUrlKey && isSsrfOverrideKey(key)) {
       return {
         status: 400,
         code: "SSRF_OVERRIDE_REJECTED",
@@ -3303,6 +3606,21 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
         code: "FORBIDDEN_ESCALATION_KEY",
         error: `Forbidden authority or safety escalation key rejected at ${path}`,
       };
+    }
+    if (options.allowW11BundleField === true || options.allowW11PassiveSimFields === true) {
+      const { tokens: w11KeyToks, collapsed: w11KeyCol } = normalizeKeyTokens(key);
+      if (
+        w11KeyCol === "budgettext" ||
+        w11KeyCol === "paymentstatus" ||
+        w11KeyCol === "paymentnote" ||
+        w11KeyToks.includes("budget")
+      ) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or commercial key rejected at ${path}`,
+        };
+      }
     }
     const err = inspectEdgeRequestTree(node[key], options, `${path}.${key}`, depth + 1);
     if (err) return err;
@@ -3399,12 +3717,32 @@ function hasA2uiServiceBinding(env) {
   return Boolean(env && env.A2UI_SERVICE && typeof env.A2UI_SERVICE.fetch === "function");
 }
 
+function sanitizeStopReasonForResponse(rawReason) {
+  const fallback = "Human STOP active; preempted consent and outbound fetch";
+  if (typeof rawReason !== "string" || !rawReason.trim()) return fallback;
+  const policyCanon = canonicalizeForPolicy(rawReason).trim();
+  if (
+    W11_EXTERNAL_LIVE_SECRET_RE.test(rawReason) ||
+    W11_EXTERNAL_LIVE_SECRET_RE.test(policyCanon) ||
+    detectPiiGpsOrSecretInString(rawReason) !== null ||
+    /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(rawReason) ||
+    /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(policyCanon) ||
+    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(rawReason) ||
+    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(policyCanon)
+  ) {
+    return "[REDACTED_STOP_REASON]";
+  }
+  return rawReason;
+}
+
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
+  const safeStopReason = sanitizeStopReasonForResponse(stopReason);
   const verdict = edgeSpec.stopVerdict ?? "STOPPED";
   const httpStatus = edgeSpec.stopStatus ?? 200;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
+  const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3412,7 +3750,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     edgeSpec.edgeId === "W7-02" ||
     isWave8 ||
     isWave9 ||
-    isWave10;
+    isWave10 ||
+    isWave11;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3420,13 +3759,15 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
-    isWave10;
+    isWave10 ||
+    isWave11;
   const isWave7Mars =
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
-    isWave10;
+    isWave10 ||
+    isWave11;
   return jsonResponse(
     {
       ok: httpStatus === 200,
@@ -3434,12 +3775,12 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
-      ...(isWave8 || isWave9 || isWave10 ? { status: verdict } : {}),
+      ...(isWave8 || isWave9 || isWave10 || isWave11 ? { status: verdict } : {}),
       verdict,
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
       stopPreemptedConsentAndFetch: true,
-      stopReason,
+      stopReason: safeStopReason,
       transport: "none",
       outboundFetchesPerformed: 0,
       protocol: PROTOCOL,
@@ -3469,11 +3810,14 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const allowWordingTextField = options.allowWordingTextField === true;
   const allowW10PassiveExportFields = options.allowW10PassiveExportFields === true;
   const allowW10PassiveTreeField = options.allowW10PassiveTreeField === true;
+  const allowW11BundleField = options.allowW11BundleField === true;
+  const allowW11PassiveSimFields = options.allowW11PassiveSimFields === true;
   const ruleZeroStatus = options.ruleZeroStatus ?? edgeSpec.ruleZeroStatus ?? 400;
   const consentStatus = options.consentStatus ?? edgeSpec.consentStatus ?? 403;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
+  const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3481,7 +3825,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     edgeSpec.edgeId === "W7-02" ||
     isWave8 ||
     isWave9 ||
-    isWave10;
+    isWave10 ||
+    isWave11;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3489,9 +3834,10 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
-    isWave10;
+    isWave10 ||
+    isWave11;
   const isWave7Or8NonComm =
-    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8 || isWave9 || isWave10;
+    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8 || isWave9 || isWave10 || isWave11;
   const baseMeta = {
     ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
@@ -3522,6 +3868,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     allowWordingTextField,
     allowW10PassiveExportFields,
     allowW10PassiveTreeField,
+    allowW11BundleField,
+    allowW11PassiveSimFields,
     ruleZeroStatus,
   });
   if (edgeTreeErr) {
@@ -16486,6 +16834,4614 @@ async function handleEdgeMcpSearchTreeAndPowExportGuard(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 11 Ported PoW Ledger Primitives, Record Builders & 33-Check Verifier
+// (tools/pow/lib.mjs, tools/pow/record.mjs, tools/pow/verify.mjs — strictly in-memory,
+// zero node:fs, Web Crypto SHA-256, Wave 10 dot-segment URL hardening, sanitized C02)
+
+export const BUNDLE_FORMAT = "meku.pow-bundle/1";
+
+export const REQUEST_LIMITS = Object.freeze({
+  title: Object.freeze([4, 120]),
+  action: Object.freeze([4, 200]),
+  description: Object.freeze([20, 2000]),
+  deliverable: Object.freeze([1, 300]),
+  timeframe: Object.freeze([1, 120]),
+  budget_text: Object.freeze([1, 80]),
+});
+
+const W11_GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const W11_SYNTHETIC_LOGIN_RE = /^synthetic_[a-z]{1,30}$/;
+const W11_PINNED_PROTOCOL_RE =
+  /^https:\/\/github\.com\/mekusimeku\/meku-si\/blob\/[0-9a-f]{40}\/docs\/proof-of-work\/protocol\.md$/;
+const W11_ENVELOPE_KEYS = Object.freeze(["pow", "pilot_id", "seq", "type", "role"]);
+const W11_HOUR_MS = 3_600_000;
+const W11_MAX_BUNDLE_COMMENTS = 64;
+
+/** Hardened PoW ledger URL check: reuses Wave 10 parseIssueUrl (blocks ., .., %2e, %25, %2f, %5c, normalization drift). */
+export function isLedgerUrl(value) {
+  try {
+    parseIssueUrl(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isGithubLogin(value, { synthetic = false } = {}) {
+  if (typeof value !== "string") return false;
+  return W11_GITHUB_LOGIN_RE.test(value) || (synthetic && W11_SYNTHETIC_LOGIN_RE.test(value));
+}
+
+function w11Canon(value) {
+  try {
+    return canonicalize(value);
+  } catch {
+    return null;
+  }
+}
+
+function isSafeGithubAttachmentUrl(url) {
+  if (typeof url !== "string" || !ATTACHMENT_ONLY_RE.test(url)) return false;
+  const hop = validatePowExportAssetHop(url, { previousHost: null });
+  return hop.ok === true;
+}
+
+function safeNormalizeAttachmentUrl(url) {
+  if (!isSafeGithubAttachmentUrl(url)) return null;
+  try {
+    const u = new URL(url);
+    return `https://${u.hostname.toLowerCase()}${u.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function parseHardenedAttachmentMarkup(markup) {
+  let url = null;
+  const md = markup.match(/^!\[([^\]\n<>`]{0,200})\]\(([^)\s]{1,300})\)$/);
+  if (md) {
+    url = md[2];
+  } else {
+    const tag = markup.match(/^<img((?:[ ]+[a-z]{1,10}="[^"<>`\n]{0,300}")+)[ ]*\/?>$/i);
+    if (!tag) return null;
+    const attrs = new Map();
+    for (const [, name, value] of tag[1].matchAll(/[ ]+([a-z]{1,10})="([^"]*)"/gi)) {
+      const key = name.toLowerCase();
+      if (attrs.has(key) || !["width", "height", "alt", "src"].includes(key)) return null;
+      if ((key === "width" || key === "height") && !/^[0-9]{1,5}$/.test(value)) return null;
+      attrs.set(key, value);
+    }
+    url = attrs.get("src") ?? null;
+  }
+  return url ? safeNormalizeAttachmentUrl(url) : null;
+}
+
+/** Hardened distinct http(s) URL extractor: never throws on malformed URLs and never normalizes dot-segment bypasses. */
+export function extractAllUrls(body) {
+  const rawMatches = String(body ?? "").match(/https?:\/\/[^\s<>"'()[\]]+/gi) ?? [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawMatches) {
+    const normalized = safeNormalizeAttachmentUrl(raw) ?? raw;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+/** Strict JSON parser for PoW records: refuses floats, exponents, unsafe integers, and prototype keys. */
+export function parseRecordJson(text) {
+  const s = String(text ?? "");
+  if (!isWellFormedString(s)) throw new Error("record JSON must be well-formed Unicode");
+  const numIssue = detectFloatOrUnsafeIntInJson(s);
+  if (numIssue) {
+    if (numIssue.kind === "float_or_exponent") {
+      throw new Error("records may not contain fractional or exponent numbers");
+    }
+    throw new Error("records may not contain unsafe integers");
+  }
+  return parseJsonWithStrictChecks(s);
+}
+
+const w11Str = (min, max, extra = {}) => Object.freeze({ kind: "string", min, max, ...extra });
+const w11Const = (value) => Object.freeze({ kind: "const", value });
+const w11OneOf = (...values) => Object.freeze({ kind: "enum", values: Object.freeze(values) });
+const w11Bool = () => Object.freeze({ kind: "boolean" });
+const w11Sha = () => w11Str(64, 64, { pattern: SHA256_RE });
+const w11Iso = () => w11Str(20, 35, { pattern: POW_ISO_UTC_RE });
+const w11Login = () => Object.freeze({ kind: "login" });
+const w11Obj = (fields) => Object.freeze({ kind: "object", fields: Object.freeze(fields) });
+const w11NullableStr = (max) => Object.freeze({ kind: "nullable-string", max });
+const w11Optional = (spec) => Object.freeze({ ...spec, optional: true });
+const w11TrueFlags = (...names) => w11Obj(Object.fromEntries(names.map((n) => [n, w11Const(true)])));
+const W11_CODE_FIELD = w11Str(CODE_LENGTH, CODE_LENGTH, { pattern: CODE_RE });
+
+const W11_REQUEST_ARGUMENTS_SPEC = w11Obj({
+  title: w11Str(4, 120),
+  action: w11Str(4, 200),
+  description: w11Str(20, 2000),
+  skills: Object.freeze({ kind: "array", item: w11Str(1, 40), max: 10 }),
+  deliverable: w11Str(1, 300),
+  timeframe: w11Str(1, 120),
+  budget_text: w11Str(1, 80),
+  travel_required: w11Bool(),
+  equipment_required: w11Bool(),
+  idempotencyKey: w11Str(1, 80, { pattern: IDEMPOTENCY_KEY_RE }),
+});
+
+const W11_STORED_REQUEST_SPEC = w11Obj({
+  title: w11Str(0, 120),
+  action: w11Str(0, 200),
+  description: w11Str(0, 2000),
+  country: w11NullableStr(80),
+  region: w11NullableStr(80),
+  skills: Object.freeze({ kind: "array", item: w11Str(0, 40), max: 10 }),
+  deliverable: w11NullableStr(300),
+  timeframe: w11NullableStr(120),
+  budget_text: w11NullableStr(80),
+  travel_required: w11Bool(),
+  equipment_required: w11Bool(),
+  requester_kind: w11Str(1, 20),
+  status: w11Str(1, 20),
+  created_at: w11Iso(),
+});
+
+export const RECORD_TYPES = Object.freeze({
+  pilot_opened: Object.freeze({
+    roles: Object.freeze(["operator"]),
+    fields: Object.freeze({
+      protocol: w11Str(20, 300, { pattern: /^https:\/\// }),
+      mcp_endpoint: w11Const(MCP_ENDPOINT),
+      variant: w11Const(VARIANT),
+      roster: w11Obj({ operator: w11Login(), developer: w11Login() }),
+      task: w11Obj({
+        kind: w11Const(TASK_KIND),
+        code_alphabet: w11Const(CODE_ALPHABET),
+        code_length: w11Const(CODE_LENGTH),
+        objects: w11Const(OBJECTS),
+        evidence_hours_after_reveal: w11Const(EVIDENCE_HOURS_AFTER_REVEAL),
+        cycle_hours: w11Const(CYCLE_HOURS),
+      }),
+      payment: w11Const("none"),
+    }),
+  }),
+  developer_ready: Object.freeze({
+    roles: Object.freeze(["developer"]),
+    fields: Object.freeze({
+      client: w11Obj({ name: w11Str(1, 80), version: w11Str(1, 40) }),
+      agent: w11Str(1, 160),
+      server: w11Obj({ name: w11Const("meku-human-cloud"), version: w11Str(1, 20), protocol_version: w11Str(1, 20) }),
+      tools_listed: Object.freeze({ kind: "array", item: w11Str(1, 80), max: 20 }),
+      independence: w11TrueFlags(
+        "not_meku_staff_or_contractor",
+        "not_paid_by_meku",
+        "no_meku_financial_interest",
+        "controls_own_agent",
+      ),
+      payment: w11Const("none"),
+    }),
+  }),
+  request_submitted: Object.freeze({
+    roles: Object.freeze(["developer"]),
+    fields: Object.freeze({
+      code: W11_CODE_FIELD,
+      object_commitment: w11Sha(),
+      arguments: W11_REQUEST_ARGUMENTS_SPEC,
+      arguments_sha256: w11Sha(),
+      request_id_sha256: w11Sha(),
+      response: w11Obj({ status: w11Str(1, 20), created_at: w11Iso(), deduplicated: w11Bool() }),
+      response_text_sha256: w11Sha(),
+      observed_at: w11Iso(),
+      payment: w11Const("none"),
+    }),
+  }),
+  request_reviewed: Object.freeze({
+    roles: Object.freeze(["operator"]),
+    fields: Object.freeze({
+      code: W11_CODE_FIELD,
+      decision: w11OneOf("approved", "rejected"),
+      reviewer_role: w11OneOf("seek_reviewer", "admin"),
+      reviewer_is_key_issuer: w11Const(false),
+      reviewer_same_person_as_key_issuer: w11Bool(),
+      note: w11Optional(w11Str(0, 300)),
+    }),
+  }),
+  request_status_observed: Object.freeze({
+    roles: Object.freeze(["developer"]),
+    fields: Object.freeze({
+      request_id_sha256: w11Sha(),
+      stored_request: W11_STORED_REQUEST_SPEC,
+      stored_request_sha256: w11Sha(),
+      response_text_sha256: w11Sha(),
+      observed_at: w11Iso(),
+    }),
+  }),
+  task_offered: Object.freeze({
+    roles: Object.freeze(["operator"]),
+    fields: Object.freeze({
+      code: W11_CODE_FIELD,
+      human: w11Login(),
+      human_is_registered_meku_human: w11Bool(),
+      task_shown: w11Const("ledger-seq-4"),
+      channel: w11OneOf("github", "email", "in_person", "phone", "message", "other"),
+      payment: w11Const("none"),
+    }),
+  }),
+  human_consent: Object.freeze({
+    roles: Object.freeze(["human"]),
+    fields: Object.freeze({
+      consents: w11TrueFlags("voluntary_participation", "may_reject_or_stop", "responsible_for_safety", "safety_checklist"),
+      adult_18_plus: w11Const(true),
+      unpaid_understood: w11Const(true),
+      publication: w11TrueFlags("photo_public", "github_login_public"),
+      independence: w11TrueFlags("not_meku_staff_or_contractor", "not_the_developer"),
+    }),
+  }),
+  object_revealed: Object.freeze({
+    roles: Object.freeze(["developer"]),
+    fields: Object.freeze({
+      object: w11OneOf(...OBJECTS),
+      suffix: w11Str(2, 2, { pattern: SUFFIX_RE }),
+      salt: w11Str(32, 32, { pattern: OBJECT_SALT_RE }),
+      consent_comment_id: Object.freeze({ kind: "integer", min: 1, max: Number.MAX_SAFE_INTEGER }),
+    }),
+  }),
+  evidence_submitted: Object.freeze({
+    roles: Object.freeze(["human"]),
+    fields: Object.freeze({
+      statements: w11TrueFlags(
+        "code_physically_written",
+        "object_placed_after_reveal",
+        "no_people_or_personal_data",
+        "metadata_removed",
+      ),
+      evidence: w11Const("attached-in-this-comment"),
+    }),
+  }),
+  result_returned: Object.freeze({
+    roles: Object.freeze(["operator"]),
+    fields: Object.freeze({
+      code: W11_CODE_FIELD,
+      evidence: w11Const("ledger-seq-8"),
+      meku_check: w11Obj({
+        code_visible: w11Bool(),
+        object_visible: w11Bool(),
+        no_personal_data_visible: w11Bool(),
+      }),
+      note: w11Optional(w11Str(0, 300)),
+    }),
+  }),
+  requester_decision: Object.freeze({
+    roles: Object.freeze(["developer"]),
+    fields: Object.freeze({
+      decision: w11OneOf("ACCEPTED", "REJECTED"),
+      checks: w11Obj({
+        code_visible: w11Bool(),
+        code_matches: w11Bool(),
+        object_visible: w11Bool(),
+        object_matches: w11Bool(),
+        no_personal_data_visible: w11Bool(),
+      }),
+      evidence_sha256: w11Sha(),
+      ledger_digest: w11Sha(),
+      reason: w11Str(1, 300),
+    }),
+  }),
+  pilot_closed: Object.freeze({
+    roles: Object.freeze(["operator"]),
+    fields: Object.freeze({
+      key_revoked: w11Const(true),
+      outcome: w11OneOf("completed", "stopped", "rejected_by_review"),
+      note: w11Optional(w11Str(0, 300)),
+    }),
+  }),
+  stop: Object.freeze({
+    roles: Object.freeze(["developer", "operator", "human"]),
+    fields: Object.freeze({
+      reason: w11Str(1, 300),
+    }),
+  }),
+  independent_verification: Object.freeze({
+    roles: Object.freeze(["verifier"]),
+    unsequenced: true,
+    fields: Object.freeze({
+      verdict: w11OneOf("PASS", "FAIL", "INCOMPLETE", "STOPPED", "REJECTED_BY_REVIEW", "COMPLETED_REJECTED"),
+      ledger_digest: w11Sha(),
+      tool: w11Str(1, 200),
+      manual_checks: w11Obj({
+        code_legible_and_matching: w11Bool(),
+        object_matching: w11Bool(),
+        no_personal_data_visible: w11Bool(),
+        physical_arrangement: w11Bool(),
+        human_did_not_withdraw: w11Bool(),
+        other_comments_consistent: w11Bool(),
+      }),
+      notes: w11Optional(w11Str(0, 500)),
+    }),
+  }),
+});
+
+export function checkValue(spec, value, path, problems, ctx = {}, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    problems.push(`${path} exceeds maximum nesting depth`);
+    return;
+  }
+  if (typeof value === "string") {
+    if (!isWellFormedString(value)) {
+      problems.push(`${path} contains unpaired Unicode surrogates`);
+      return;
+    }
+    if (UNSAFE_TEXT_RE.test(value)) {
+      problems.push(`${path} contains control or text-direction characters`);
+      return;
+    }
+    if (MARKUP_TEXT_RE.test(value)) {
+      problems.push(`${path} contains a comment marker or code fence`);
+      return;
+    }
+  }
+  switch (spec.kind) {
+    case "const":
+      if (w11Canon(value ?? null) !== w11Canon(spec.value)) {
+        problems.push(`${path} must be ${JSON.stringify(spec.value)}`);
+      }
+      return;
+    case "enum":
+      if (!spec.values.includes(value)) {
+        problems.push(`${path} must be one of ${spec.values.join(", ")}`);
+      }
+      return;
+    case "boolean":
+      if (typeof value !== "boolean") problems.push(`${path} must be true or false`);
+      return;
+    case "integer":
+      if (!Number.isSafeInteger(value) || value < spec.min || value > spec.max) {
+        problems.push(`${path} must be an integer ${spec.min}-${spec.max}`);
+      }
+      return;
+    case "login":
+      if (!isGithubLogin(value, ctx)) problems.push(`${path} must be a GitHub login`);
+      return;
+    case "nullable-string":
+      if (value === null) return;
+      if (typeof value !== "string" || value.length > spec.max) {
+        problems.push(`${path} must be null or a string of at most ${spec.max} characters`);
+      }
+      return;
+    case "string":
+      if (typeof value !== "string") {
+        problems.push(`${path} must be a string`);
+        return;
+      }
+      if (value.length < spec.min || value.length > spec.max) {
+        problems.push(`${path} must be ${spec.min}-${spec.max} characters`);
+      }
+      if (spec.pattern && !spec.pattern.test(value)) {
+        problems.push(`${path} has an invalid format`);
+      }
+      return;
+    case "array":
+      if (!Array.isArray(value)) {
+        problems.push(`${path} must be an array`);
+        return;
+      }
+      if (value.length > spec.max) problems.push(`${path} has more than ${spec.max} items`);
+      for (let i = 0; i < value.length; i += 1) {
+        checkValue(spec.item, value[i], `${path}[${i}]`, problems, ctx, depth + 1);
+      }
+      return;
+    case "object":
+      checkObject(spec.fields, value, path, problems, ctx, depth + 1);
+      return;
+    default:
+      problems.push(`${path}: unknown schema kind`);
+  }
+}
+
+export function checkObject(fields, value, path, problems, ctx = {}, depth = 0) {
+  if (!isPlainJsonObject(value)) {
+    problems.push(`${path} must be an object`);
+    return;
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isPrototypeKey(key) || !Object.hasOwn(fields, key)) {
+      problems.push(`${path}.${key} is not allowed`);
+    }
+  }
+  for (const [key, spec] of Object.entries(fields)) {
+    if (!Object.hasOwn(value, key)) {
+      if (!spec.optional) problems.push(`${path}.${key} is missing`);
+      continue;
+    }
+    checkValue(spec, value[key], `${path}.${key}`, problems, ctx, depth);
+  }
+}
+
+/** Schema problems for one meku.pow/1 record; an empty list means the shape is valid. */
+export function recordProblems(record) {
+  const problems = [];
+  if (!isPlainJsonObject(record)) return ["record must be a JSON object"];
+  try {
+    canonicalize(record);
+  } catch (error) {
+    return [`record cannot be canonicalized: ${error?.message ?? "invalid"}`];
+  }
+  if (record.pow !== PROTOCOL) problems.push(`pow must be "${PROTOCOL}"`);
+  if (typeof record.pilot_id !== "string" || !PILOT_ID_RE.test(record.pilot_id)) {
+    problems.push("pilot_id must look like POW-001");
+  }
+  const spec =
+    typeof record.type === "string" && Object.hasOwn(RECORD_TYPES, record.type)
+      ? RECORD_TYPES[record.type]
+      : null;
+  if (!spec) return [...problems, `type must be one of ${Object.keys(RECORD_TYPES).join(", ")}`];
+  if (typeof record.role !== "string" || !spec.roles.includes(record.role)) {
+    problems.push(`role for ${record.type} must be ${spec.roles.join(" or ")}`);
+  }
+  if (spec.unsequenced) {
+    if (Object.hasOwn(record, "seq")) problems.push("independent_verification records have no seq");
+  } else if (!Number.isSafeInteger(record.seq) || record.seq < 0 || record.seq > 99) {
+    problems.push("seq must be an integer 0-99");
+  }
+  const ctx = { synthetic: isSyntheticPilot(record.pilot_id) };
+  const body = {};
+  for (const key of Object.getOwnPropertyNames(record)) {
+    if (!W11_ENVELOPE_KEYS.includes(key)) body[key] = record[key];
+  }
+  checkObject(spec.fields, body, "record", problems, ctx, 0);
+  return problems;
+}
+
+/** Problems that would make MEKU store something other than what was sent. */
+export function requestArgumentProblems(args) {
+  const problems = [];
+  for (const [field, [min, max]] of Object.entries(REQUEST_LIMITS)) {
+    const value = args?.[field];
+    if (typeof value !== "string") {
+      problems.push(`${field} must be a string`);
+      continue;
+    }
+    if (value !== value.trim()) problems.push(`${field} has leading or trailing whitespace`);
+    if (value.length < min || value.length > max) {
+      problems.push(`${field} must be ${min}-${max} characters`);
+    }
+  }
+  if (!Array.isArray(args?.skills) || args.skills.length !== 0) {
+    problems.push("skills must be an empty array");
+  }
+  if (args?.travel_required !== false) problems.push("travel_required must be false");
+  if (args?.equipment_required !== false) problems.push("equipment_required must be false");
+  if (args?.budget_text !== BUDGET_TEXT) {
+    problems.push(`budget_text must be exactly "${BUDGET_TEXT}"`);
+  }
+  if (typeof args?.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_RE.test(args.idempotencyKey)) {
+    problems.push("idempotencyKey must be 1-80 letters, digits, dots, underscores, colons or dashes");
+  }
+  return problems;
+}
+
+function readHardenedRecordComment(body) {
+  const raw = String(body ?? "");
+  if (!raw.includes(PROTOCOL) && !/```json/i.test(raw)) return null;
+  let text = jsonTrim(raw.replace(/\r\n?/g, "\n"));
+  let image = null;
+  for (const [pattern, cut] of [
+    [IMAGE_AT_START_RE, (m) => text.slice(m[0].length)],
+    [IMAGE_AT_END_RE, (m) => text.slice(0, text.length - m[0].length)],
+  ]) {
+    const m = image === null ? text.match(pattern) : null;
+    if (!m) continue;
+    image = parseHardenedAttachmentMarkup(m[0]);
+    if (!image) return { problem: "an image that is not a single GitHub attachment in GitHub's own markup" };
+    text = jsonTrim(cut(m));
+  }
+  const lines = text.split("\n");
+  const header = lines[0].match(HEADER_LINE_RE);
+  if (header) text = jsonTrim(lines.slice(1).join("\n"));
+  let json;
+  if (text.startsWith("```")) {
+    const block = text.split("\n");
+    if (block.length < 3 || !/^```json[ \t]*$/.test(block[0]) || !/^```[ \t]*$/.test(block.at(-1))) {
+      return { problem: "not exactly one ```json block and nothing else" };
+    }
+    json = block.slice(1, -1).join("\n");
+  } else if (text.startsWith("{") && text.endsWith("}")) {
+    if (text.includes("<")) return { problem: 'a bare record containing "<"; put it inside ```json lines' };
+    json = text;
+  } else {
+    return { problem: "text besides the record; post the record alone, as printed" };
+  }
+  let record;
+  try {
+    record = parseRecordJson(json);
+  } catch (error) {
+    return { problem: `the record is not valid JSON: ${error?.message ?? "invalid"}` };
+  }
+  if (!isPlainJsonObject(record) || record.pow !== PROTOCOL) {
+    return { problem: 'JSON without "pow": "meku.pow/1"' };
+  }
+  if (image && record.type !== "evidence_submitted") {
+    return { problem: "an image beside a record other than the evidence" };
+  }
+  if (!image && record.type === "evidence_submitted") {
+    return { problem: "the evidence record without its screenshot; post both in one comment" };
+  }
+  let label = null;
+  if (header?.[1]) {
+    if (record.type !== "object_revealed" || header[1].slice(8) !== record.suffix || header[2] !== record.object) {
+      return { problem: "a header line whose instruction does not match the record" };
+    }
+    label = { code: header[1].slice(0, 8), suffix: header[1].slice(8), object: header[2] };
+  }
+  return { record, image, label };
+}
+
+/** Records in a comment: [], [{ error }] or [{ record, image, label }]. */
+export function extractRecords(body) {
+  const read = readHardenedRecordComment(body);
+  if (!read) return [];
+  return read.problem ? [{ error: read.problem }] : [{ record: read.record, image: read.image, label: read.label }];
+}
+
+function w11RosterFromComments(comments, { expectOperator = "mekusimeku" } = {}) {
+  const records = [];
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    for (const f of extractRecords(comment?.body)) {
+      if (f.record && recordProblems(f.record).length === 0) {
+        records.push({ comment, record: f.record });
+      }
+    }
+  }
+  const openings = records.filter((e) => e.record.type === "pilot_opened" && e.record.seq === 0);
+  const opening =
+    openings.find(
+      (e) => sameLogin(e.comment?.author, expectOperator) && sameLogin(e.record.roster?.operator, expectOperator),
+    ) ??
+    openings.find((e) => isSyntheticPilot(e.record.pilot_id)) ??
+    openings[0] ??
+    null;
+  const text = (v) => (typeof v === "string" ? v : null);
+  if (!opening) return { opening: null, operator: null, developer: null, human: null, humansNamed: [] };
+  const operator = text(opening.record.roster?.operator);
+  const offers = records.filter(
+    (e) =>
+      e.record.type === "task_offered" &&
+      e.record.pilot_id === opening.record.pilot_id &&
+      sameLogin(e.comment?.author, operator),
+  );
+  const humansNamed = [
+    ...new Set(offers.map((e) => text(e.record.human)).filter(Boolean).map((l) => l.toLowerCase())),
+  ];
+  return {
+    opening,
+    operator,
+    developer: text(opening.record.roster?.developer),
+    human: text(offers[0]?.record.human),
+    humansNamed,
+  };
+}
+
+// All 33 PoW-001 verification checks (L01..C02) with C02 sanitized for Rule Zero.
+export const CHECKS = Object.freeze([
+  Object.freeze(["L01", "Bundle format and source issue are valid"]),
+  Object.freeze(["L02", "Records count only when a roster comment is exactly one valid record; every other roster comment is listed"]),
+  Object.freeze(["L03", "All records carry one pilot id; synthetic data is never accepted as a real pilot"]),
+  Object.freeze(["L04", "Records follow the protocol order with contiguous seq numbers"]),
+  Object.freeze(["L05", "Record comments were never edited, and no comment seen in an earlier export has disappeared"]),
+  Object.freeze(["L06", "GitHub server timestamps strictly increase with seq"]),
+  Object.freeze(["L07", "Record-like comments from accounts outside the roster are ignored"]),
+  Object.freeze(["R01", "pilot_opened is posted by the expected MEKU operator account"]),
+  Object.freeze(["R02", "Every counted record is posted by the account that holds its role"]),
+  Object.freeze(["R03", "Developer, operator and human are three different accounts, each login used by one account"]),
+  Object.freeze(["R04", "The reviewer is attested, not proven, not to be the key issuer"]),
+  Object.freeze(["Q01", "The developer's key could submit requests (meku_request_human listed by meku-human-cloud)"]),
+  Object.freeze(["Q02", "The request is exactly the protocol template for this code and ledger"]),
+  Object.freeze(["Q03", "arguments_sha256 matches the submitted arguments"]),
+  Object.freeze(["Q04", "MEKU answered the submission as a new request"]),
+  Object.freeze(["Q05", "The developer's commitment and the operator's code name one request throughout"]),
+  Object.freeze(["Q06", "MEKU stored the request unaltered and approved it"]),
+  Object.freeze(["Q07", "stored_request_sha256 matches the stored request"]),
+  Object.freeze(["H01", "The offer points the human to the stored request text, which holds the code"]),
+  Object.freeze(["H02", "The human consented from their own account after the offer"]),
+  Object.freeze(["H03", "The object follows from the committed salt and the consent comment, named after consent"]),
+  Object.freeze(["H04", "Evidence was posted by the human after the object was named and within 48 hours"]),
+  Object.freeze(["H05", "The human's own words: a STOP is recorded, nothing was edited, other words go to manual review"]),
+  Object.freeze(["E01", "The evidence comment shows exactly one image, and it is a GitHub attachment"]),
+  Object.freeze(["E02", "The attachment is in the bundle and its SHA-256 matches the developer's decision"]),
+  Object.freeze(["E03", "The file is a PNG or JPEG of usable size"]),
+  Object.freeze(["E04", "The evidence and every other image a participant posted carry only pixel and colour data, plus at most a screenshot's size note"]),
+  Object.freeze(["D01", "MEKU returned the result after the evidence it refers to"]),
+  Object.freeze(["D02", "The developer's decision commits to the exact ledger through seq 9"]),
+  Object.freeze(["D03", "An ACCEPTED decision has every developer check true and lands within 168 hours"]),
+  Object.freeze(["D04", "MEKU's own check agrees with an ACCEPTED decision"]),
+  Object.freeze(["C01", "The pilot was closed with the key revoked and a matching outcome"]),
+  Object.freeze(["C02", "No record involves commercial compensation"]),
+]);
+
+/**
+ * Full 33-check (L01..C02) in-memory PoW-001 bundle verifier (tools/pow/verify.mjs parity).
+ * Strictly in-memory: zero node:fs, Web Crypto SHA-256, hardened URL traversal checks, sanitized C02.
+ */
+export async function verifyBundle(
+  bundle,
+  {
+    loadEvidence = () => null,
+    expectOperator = "mekusimeku",
+    expectRepo = "mekusimeku/meku-si",
+    allowSynthetic = false,
+    provenance = null,
+    earlierExports = [],
+  } = {},
+) {
+  const results = new Map(CHECKS.map(([id, title]) => [id, { id, title, status: "NOT_REACHED", details: [] }]));
+  const fail = (id, detail) => {
+    const r = results.get(id);
+    r.status = "FAIL";
+    r.details.push(detail);
+  };
+  const warn = (id, detail) => {
+    const r = results.get(id);
+    if (r.status !== "FAIL") r.status = "WARN";
+    r.details.push(detail);
+  };
+  const pass = (id, detail) => {
+    const r = results.get(id);
+    if (r.status === "NOT_REACHED") r.status = "PASS";
+    if (detail) r.details.push(detail);
+  };
+
+  const safeLoadEvidence = (file) => {
+    if (
+      typeof file !== "string" ||
+      file.length === 0 ||
+      file.length > 256 ||
+      file.startsWith("/") ||
+      file.startsWith("\\") ||
+      file.includes("\\") ||
+      file.includes("..") ||
+      /%2e|%25|%2f|%5c/i.test(file)
+    ) {
+      return null;
+    }
+    return loadEvidence(file);
+  };
+  const manual = [];
+  const verifications = [];
+  const chain = [];
+  const uncounted = [];
+  const images = [];
+  let pilotId = null;
+  let protocolUrl = null;
+  let issueUrl = null;
+  let evidenceUrl = null;
+  let evidenceSha = null;
+  let scan = null;
+
+  try {
+    await run();
+  } catch (error) {
+    fail("L01", `verification stopped on malformed input: ${error?.message ?? "error"}`);
+  }
+  return await finish();
+
+  async function run() {
+    // ---- L01: bundle shape + hardened ledger issue URL (no dot-segments / traversal)
+    const comments = Array.isArray(bundle?.comments) ? bundle.comments : null;
+    issueUrl = typeof bundle?.source?.issue_url === "string" ? bundle.source.issue_url : null;
+    if (bundle?.format !== BUNDLE_FORMAT) fail("L01", `format must be ${BUNDLE_FORMAT}`);
+    if (!isLedgerUrl(issueUrl)) fail("L01", "source.issue_url must be a valid GitHub issue URL without path traversal");
+    if (!comments) fail("L01", "comments must be an array");
+    else if (comments.length > W11_MAX_BUNDLE_COMMENTS) {
+      fail("L01", `comments length exceeds bounded cap of ${W11_MAX_BUNDLE_COMMENTS}`);
+    }
+    if (results.get("L01").status === "FAIL") return;
+    pass("L01", issueUrl);
+
+    const commentOk = (c) =>
+      c &&
+      typeof c === "object" &&
+      typeof c.author === "string" &&
+      typeof c.body === "string" &&
+      !Number.isNaN(Date.parse(c.created_at)) &&
+      !Number.isNaN(Date.parse(c.updated_at));
+    const ordered = comments
+      .filter((c, i) => {
+        if (commentOk(c)) return true;
+        fail("L01", `comment #${i} lacks author, body or timestamps`);
+        return false;
+      })
+      .slice()
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || String(a.id).localeCompare(String(b.id)));
+
+    // ---- Roster
+    const found = [];
+    for (const comment of ordered) {
+      for (const item of extractRecords(comment.body)) found.push({ comment, ...item });
+    }
+    const roster = w11RosterFromComments(ordered, { expectOperator });
+    const opening = roster.opening
+      ? found.find(
+          (f) => f.comment === roster.opening.comment && f.record?.type === "pilot_opened" && f.record?.seq === 0,
+        )
+      : null;
+    if (!opening) {
+      fail("L04", "the ledger has no pilot_opened record with seq 0");
+      return;
+    }
+    pilotId = typeof opening.record.pilot_id === "string" ? opening.record.pilot_id : null;
+    protocolUrl = typeof opening.record.protocol === "string" ? opening.record.protocol : null;
+    const synthetic = isSyntheticPilot(pilotId);
+    if (synthetic && !allowSynthetic) {
+      fail("L03", `${pilotId} is synthetic test data, not a real pilot (use allowSynthetic only for tests)`);
+    }
+    if (!synthetic && !issueUrl.toLowerCase().startsWith(`https://github.com/${expectRepo.toLowerCase()}/issues/`)) {
+      fail("L01", `a real pilot ledger must be an issue in ${expectRepo}`);
+    }
+    if (!synthetic && !W11_PINNED_PROTOCOL_RE.test(String(opening.record.protocol))) {
+      warn("L02", "pilot_opened.protocol is not pinned to a commit");
+    }
+    if (!sameLogin(opening.comment.author, roster.operator)) {
+      fail("R01", `pilot_opened was posted by ${opening.comment.author}, not roster.operator`);
+    } else if (!synthetic && !sameLogin(roster.operator, expectOperator)) {
+      fail("R01", `roster.operator is ${roster.operator}, expected ${expectOperator}`);
+    } else {
+      pass("R01", `operator ${roster.operator}`);
+    }
+
+    const humanLogin = roster.human;
+    if ((roster.humansNamed ?? []).length > 1) {
+      fail("H02", `the operator's offers name more than one human (${roster.humansNamed.join(", ")})`);
+    }
+    const roleOf = (author) => {
+      if (sameLogin(author, roster.operator)) return "operator";
+      if (sameLogin(author, roster.developer)) return "developer";
+      if (sameLogin(author, humanLogin)) return "human";
+      return null;
+    };
+
+    // ---- L02 / R02 / L07
+    const sequenced = [];
+    const invalidRecords = [];
+    const reasons = new Map();
+    for (const f of found) {
+      const role = roleOf(f.comment.author);
+      if (f.error) {
+        if (role) reasons.set(f.comment, f.error);
+        else warn("L07", `ignored a record-like comment by ${f.comment.author}: ${f.error}`);
+        continue;
+      }
+      if (f !== opening && f.record?.type === "pilot_opened") {
+        if (role) {
+          const differs =
+            role === "operator" &&
+            recordProblems(f.record).length === 0 &&
+            w11Canon({ ...f.record, seq: null }) !== w11Canon({ ...opening.record, seq: null });
+          if (differs) {
+            fail("L04", `a second pilot_opened posted at ${f.comment.created_at} contradicts seq 0`);
+          }
+          reasons.set(f.comment, differs ? "contradicts the pilot_opened" : "a second pilot_opened");
+        } else {
+          warn("L07", `ignored another pilot_opened posted by ${f.comment.author}`);
+        }
+        continue;
+      }
+      const record = f.record;
+      if (record.type === "independent_verification") {
+        const problems = recordProblems(record);
+        if (role) reasons.set(f.comment, "an independent_verification by a participant, which is not independent");
+        else if (problems.length) warn("L07", `independent_verification by ${f.comment.author} ignored: ${problems[0]}`);
+        else {
+          verifications.push({
+            author: f.comment.author,
+            created_at: f.comment.created_at,
+            pilot_id: record.pilot_id,
+            verdict: record.verdict,
+            ledger_digest: record.ledger_digest,
+            tool: record.tool,
+            manual_checks: record.manual_checks,
+          });
+        }
+        continue;
+      }
+      if (!role) {
+        warn("L07", `ignored ${typeof record.type === "string" ? record.type : "record"} posted by non-roster account ${f.comment.author}`);
+        continue;
+      }
+      if (record.role !== role) {
+        reasons.set(f.comment, `claims role ${record.role}, but ${f.comment.author} is the ${role}`);
+        warn("R02", `${f.comment.html_url ?? f.comment.id}: a ${record.type} record claiming role ${record.role} posted by the ${role} is not counted`);
+        continue;
+      }
+      const problems = recordProblems(record);
+      if (problems.length) {
+        reasons.set(f.comment, problems.join("; "));
+        if (typeof record.type === "string") invalidRecords.push({ record, comment: f.comment, image: f.image ?? null });
+        continue;
+      }
+      sequenced.push({ record, comment: f.comment, image: f.image ?? null, label: f.label ?? null });
+    }
+    for (const [comment, reason] of reasons) {
+      warn("L02", `a record by the ${roleOf(comment.author)} at ${comment.created_at} is not counted: ${reason}`);
+    }
+    if (results.get("L02").status === "NOT_REACHED") pass("L02", `${sequenced.length} records`);
+    if (results.get("R02").status === "NOT_REACHED") pass("R02");
+    if (results.get("L07").status === "NOT_REACHED") pass("L07", "none found");
+
+    // ---- L03 / L04 / L05 / L06
+    for (const { record } of sequenced) {
+      if (record.pilot_id !== pilotId) fail("L03", `seq ${record.seq} has pilot_id ${record.pilot_id}`);
+    }
+    if (results.get("L03").status !== "FAIL") pass("L03", pilotId);
+
+    const files = Array.isArray(bundle.evidence_files) ? bundle.evidence_files : [];
+    const imageHash = async (e) => {
+      const file = files.find(
+        (f) =>
+          String(f?.comment_id) === String(e.comment.id) &&
+          typeof f?.url === "string" &&
+          f.url.toLowerCase() === String(e.image).toLowerCase(),
+      )?.file;
+      const bytes = file ? safeLoadEvidence(file) : null;
+      return bytes ? await sha256Hex(bytes) : null;
+    };
+    const imageMatch = async (a, b) => {
+      if ((a.image ?? null) === (b.image ?? null)) return true;
+      if (!a.image || !b.image) return false;
+      const [ha, hb] = await Promise.all([imageHash(a), imageHash(b)]);
+      return ha === null || hb === null ? null : ha === hb;
+    };
+    const content = (e) => w11Canon({ ...e.record, seq: null });
+    const compare = async (a, b) => (content(a) === null || content(a) !== content(b) ? false : await imageMatch(a, b));
+
+    const statements = new Map();
+    const outOfTurn = [];
+    for (const entry of sequenced) {
+      const { record, comment } = entry;
+      const kind = `${record.type}|${record.role}`;
+      const statement = statements.get(kind);
+      if (record.type !== "stop" && statement) {
+        const same = await compare(statement, entry);
+        if (same === false) {
+          fail("L04", `a second ${record.type} posted at ${comment.created_at} contradicts the one posted at ${statement.comment.created_at}`);
+          reasons.set(comment, `contradicts the ${record.type} posted at ${statement.comment.created_at}`);
+          continue;
+        }
+        if (same === null) {
+          warn("L04", `the screenshot posted at ${comment.created_at} could not be compared with ${statement.comment.created_at}`);
+        }
+      }
+      let isRepeat = false;
+      for (const e of chain) {
+        if (e.record.type === record.type && sameLogin(e.comment.author, comment.author)) {
+          if (record.type !== "stop" || (await compare(e, entry)) === true) {
+            isRepeat = true;
+            break;
+          }
+        }
+      }
+      if (isRepeat) {
+        warn("L04", `${record.type} was posted again at ${comment.created_at}; the repeat is ignored`);
+        reasons.set(comment, `a repeat of the counted ${record.type}`);
+        continue;
+      }
+      const last = chain.at(-1);
+      const closed = chain.some((e) => e.record.type === "pilot_closed");
+      const stopped = chain.some((e) => e.record.type === "stop");
+      const allowed = allowedNext(last?.record ?? null, { closed, stopped });
+      const lenient = record.type === "stop" || record.type === "pilot_closed";
+      const expected = allowed.length ? `seq ${chain.length}: ${allowed.join(" or ")}` : "nothing more";
+      if (!allowed.includes(record.type)) {
+        warn("L04", `seq ${record.seq} ${record.type} posted at ${comment.created_at} is out of place (expected ${expected})`);
+        reasons.set(comment, `out of place: expected ${expected}`);
+        outOfTurn.push(entry);
+        continue;
+      }
+      if (!statement && record.type !== "stop") statements.set(kind, entry);
+      if (record.seq !== chain.length && !lenient) {
+        warn("L04", `seq ${record.seq} ${record.type} posted at ${comment.created_at} is out of place (expected ${expected})`);
+        reasons.set(comment, `out of place: expected ${expected}`);
+        continue;
+      }
+      if (record.seq !== chain.length) {
+        warn("L04", `the ${record.type} posted at ${comment.created_at} says seq ${record.seq}; it is counted as seq ${chain.length}`);
+      }
+      chain.push(entry);
+    }
+    for (const other of [...outOfTurn, ...invalidRecords]) {
+      if (other.record.type === "stop") continue;
+      const countedEntry = chain.find((e) => e.record.type === other.record.type && e.record.role === other.record.role);
+      if (countedEntry && (await compare(countedEntry, other)) !== true) {
+        warn("L04", `the ${other.record.type} posted at ${other.comment.created_at}, which does not count, says something other than the one that counts`);
+      }
+    }
+    if (results.get("L04").status !== "FAIL") pass("L04", `${chain.length} records in order`);
+
+    for (const { record, comment } of chain) {
+      if (comment.updated_at !== comment.created_at) {
+        fail("L05", `seq ${record.seq} comment was edited (${comment.created_at} -> ${comment.updated_at})`);
+      }
+    }
+    const now = new Map(ordered.map((c) => [String(c.id), c]));
+    for (const earlier of Array.isArray(earlierExports) ? earlierExports : []) {
+      for (const old of Array.isArray(earlier?.comments) ? earlier.comments : []) {
+        if (!roleOf(old?.author)) continue;
+        const current = now.get(String(old.id));
+        if (!current) {
+          fail("L05", `a comment by the ${roleOf(old.author)} from ${old.created_at} disappeared after an earlier export`);
+        } else if (current.body !== old.body || current.updated_at !== old.updated_at) {
+          fail("L05", `a comment by the ${roleOf(old.author)} from ${old.created_at} changed after an earlier export`);
+        }
+      }
+    }
+    if (results.get("L05").status !== "FAIL" && chain.length) {
+      pass("L05", earlierExports.length ? `compared with ${earlierExports.length} earlier export(s)` : undefined);
+    }
+
+    for (let i = 1; i < chain.length; i += 1) {
+      if (Date.parse(chain[i].comment.created_at) <= Date.parse(chain[i - 1].comment.created_at)) {
+        fail("L06", `seq ${i} is not later than seq ${i - 1}`);
+      }
+    }
+    if (results.get("L06").status !== "FAIL" && chain.length) pass("L06");
+
+    const at = (type) => chain.find((e) => e.record.type === type);
+    const time = (entry) => Date.parse(entry.comment.created_at);
+    const R = Object.fromEntries(
+      [
+        "developer_ready",
+        "request_submitted",
+        "request_reviewed",
+        "request_status_observed",
+        "task_offered",
+        "human_consent",
+        "object_revealed",
+        "evidence_submitted",
+        "result_returned",
+        "requester_decision",
+        "pilot_closed",
+        "stop",
+      ].map((t) => [t, at(t)]),
+    );
+    const str = (v) => (typeof v === "string" ? v : "");
+
+    // ---- R03 / R04
+    const logins = [roster.operator, roster.developer, humanLogin]
+      .filter((l) => typeof l === "string")
+      .map((l) => l.toLowerCase());
+    if (new Set(logins).size !== logins.length) fail("R03", `accounts are not distinct: ${logins.join(", ")}`);
+    for (const login of logins) {
+      const ids = new Set(
+        ordered.filter((c) => sameLogin(c.author, login) && c.user_id != null).map((c) => String(c.user_id)),
+      );
+      if (ids.size > 1) fail("R03", `the login ${login} was used by ${ids.size} different GitHub accounts`);
+      for (const id of ids) {
+        const other = ordered.find((c) => String(c.user_id) === id && c.author && !sameLogin(c.author, login));
+        if (other) warn("R03", `the account behind ${login} also posted as ${other.author}`);
+      }
+    }
+    if (results.get("R03").status === "NOT_REACHED" && logins.length === 3) pass("R03", logins.join(", "));
+    if (R.request_reviewed?.record.reviewer_same_person_as_key_issuer === true) {
+      warn("R04", "the operator states that one person holds both the key issuer's and the reviewer's accounts");
+    } else if (R.request_reviewed) {
+      pass("R04", `attested by operator; reviewer role ${str(R.request_reviewed.record.reviewer_role)}`);
+    }
+
+    // ---- Q01..Q07
+    const code = str(R.request_submitted?.record.code);
+    if (R.developer_ready) {
+      const d = R.developer_ready.record;
+      if (!Array.isArray(d.tools_listed) || !d.tools_listed.includes("meku_request_human")) {
+        fail("Q01", "tools_listed lacks meku_request_human: the key is search-only");
+      } else {
+        pass("Q01", `self-reported: ${str(d.client?.name)} ${str(d.client?.version)}; server ${str(d.server?.name)} ${str(d.server?.version)}`);
+      }
+    }
+    if (R.request_submitted) {
+      const s = R.request_submitted.record;
+      let expected = null;
+      try {
+        if (!isLedgerUrl(issueUrl)) throw new Error("The ledger must be a GitHub issue URL.");
+        expected = buildRequestArguments({ pilotId, code: s.code, ledgerUrl: issueUrl });
+      } catch (error) {
+        fail("Q02", error.message);
+      }
+      if (expected) {
+        if (w11Canon(s.arguments) === null || w11Canon(s.arguments) !== w11Canon(expected)) {
+          fail("Q02", "arguments differ from the protocol template");
+        } else {
+          const problems = requestArgumentProblems(s.arguments);
+          if (problems.length) fail("Q02", problems.join("; "));
+          else pass("Q02", `code ${s.code}`);
+        }
+      }
+      const argsCanon = w11Canon(s.arguments);
+      if (argsCanon === null || (await sha256Hex(argsCanon)) !== s.arguments_sha256) {
+        fail("Q03", "arguments_sha256 does not match");
+      } else {
+        pass("Q03");
+      }
+      const created = Date.parse(s.response?.created_at);
+      const opened = Date.parse(opening.comment.created_at);
+      const reported = time(R.request_submitted);
+      if (s.response?.status !== "submitted") fail("Q04", `MEKU answered status ${s.response?.status}`);
+      else if (!(created > opened - 5 * 60_000 && created < reported + 5 * 60_000)) {
+        fail("Q04", `MEKU created_at ${s.response.created_at} is outside the ledger window`);
+      } else if (s.response.deduplicated) {
+        warn("Q04", "MEKU returned an earlier identical submission (deduplicated: true)");
+      } else {
+        pass("Q04", `created_at ${s.response.created_at}`);
+      }
+    }
+    if (
+      R.request_submitted &&
+      R.request_status_observed &&
+      R.request_status_observed.record.request_id_sha256 !== R.request_submitted.record.request_id_sha256
+    ) {
+      fail("Q05", "request_id_sha256 differs between request_submitted and request_status_observed");
+    }
+    const operatorCodes = ["request_reviewed", "task_offered", "result_returned"]
+      .filter((t) => R[t])
+      .map((t) => [t, R[t].record.code]);
+    const wrongCodes = operatorCodes.filter(([, c]) => c !== code);
+    if (wrongCodes.length) {
+      fail("Q05", `the operator names another request (code differs) in ${wrongCodes.map(([t]) => t).join(", ")}`);
+    }
+    if (R.request_reviewed && results.get("Q05").status !== "FAIL") {
+      pass("Q05", `code ${code} in ${operatorCodes.length} operator records`);
+    }
+    if (R.request_status_observed && R.request_submitted) {
+      const o = R.request_status_observed.record;
+      const s = R.request_submitted.record;
+      const stored = o.stored_request && typeof o.stored_request === "object" ? o.stored_request : {};
+      const sent = s.arguments && typeof s.arguments === "object" ? s.arguments : {};
+      const expectStored = {
+        title: sent.title,
+        action: sent.action,
+        description: sent.description,
+        country: null,
+        region: null,
+        skills: [],
+        deliverable: sent.deliverable,
+        timeframe: sent.timeframe,
+        budget_text: sent.budget_text,
+        travel_required: false,
+        equipment_required: false,
+        requester_kind: "agent",
+        status: "approved",
+        created_at: s.response?.created_at,
+      };
+      const diffs = Object.keys(expectStored).filter(
+        (k) => w11Canon(stored[k] ?? null) === null || w11Canon(stored[k] ?? null) !== w11Canon(expectStored[k] ?? null),
+      );
+      if (diffs.length) fail("Q06", `stored request differs in: ${diffs.join(", ")}`);
+      else pass("Q06", "stored text equals the submitted text; status approved");
+      const storedCanon = w11Canon(stored);
+      if (storedCanon === null || (await sha256Hex(storedCanon)) !== o.stored_request_sha256) {
+        fail("Q07", "stored_request_sha256 does not match");
+      } else {
+        pass("Q07");
+      }
+    }
+
+    // ---- H01..H05
+    if (R.task_offered && R.request_status_observed) {
+      const description = str(R.request_status_observed.record.stored_request?.description);
+      if (!code || !description.includes(code)) {
+        fail("H01", "the stored request text the human is pointed to does not contain the code");
+      } else {
+        pass("H01", `human ${humanLogin} pointed to the stored text in seq ${R.request_status_observed.record.seq}`);
+      }
+    }
+    if (R.human_consent && R.task_offered) {
+      if (!sameLogin(R.human_consent.comment.author, R.task_offered.record.human)) {
+        fail("H02", "consent was not posted by the human named in the counted offer");
+      } else {
+        pass("H02", `consented at ${R.human_consent.comment.created_at}`);
+      }
+    }
+    if (R.object_revealed) {
+      const rv = R.object_revealed.record;
+      const consentId = R.human_consent ? Number(R.human_consent.comment.id) : NaN;
+      if (!OBJECTS.includes(rv.object)) fail("H03", `${rv.object} is not on the protocol list`);
+      else if (!R.human_consent || time(R.object_revealed) <= time(R.human_consent)) {
+        fail("H03", "the object was named before consent");
+      } else if ((await objectCommitment(rv.salt)) !== R.request_submitted?.record.object_commitment) {
+        fail("H03", "the revealed salt does not match the object_commitment made in seq 2");
+      } else if (rv.consent_comment_id !== consentId) {
+        fail("H03", `consent_comment_id ${rv.consent_comment_id} is not the id of the consent comment (${R.human_consent.comment.id})`);
+      } else if (!isObjectSalt(rv.salt) || !Number.isSafeInteger(consentId) || consentId < 1) {
+        fail("H03", "the salt or the consent comment id is malformed");
+      } else if ((await objectFor(rv.salt, rv.consent_comment_id)) !== rv.object) {
+        fail("H03", `the salt and consent comment do not derive ${rv.object}`);
+      } else if ((await suffixFor(rv.salt, rv.consent_comment_id)) !== rv.suffix) {
+        fail("H03", `the salt and consent comment do not derive suffix ${rv.suffix}`);
+      } else if (R.object_revealed.label && R.object_revealed.label.code !== code) {
+        fail("H03", `the reveal's header code ${R.object_revealed.label.code} does not match ${code}`);
+      } else {
+        pass("H03", `object ${rv.object} and suffix ${rv.suffix}, derived from committed salt and consent comment ${rv.consent_comment_id}`);
+      }
+    }
+    if (R.evidence_submitted && R.object_revealed) {
+      const hours = (time(R.evidence_submitted) - time(R.object_revealed)) / W11_HOUR_MS;
+      if (hours <= 0) fail("H04", "evidence predates the object reveal");
+      else if (hours > EVIDENCE_HOURS_AFTER_REVEAL) {
+        fail("H04", `evidence came ${hours.toFixed(1)} h after the reveal (limit ${EVIDENCE_HOURS_AFTER_REVEAL} h)`);
+      } else {
+        pass("H04", `${hours.toFixed(2)} h after the reveal`);
+      }
+    }
+
+    const counted = new Set(chain.map((e) => e.comment));
+    for (const comment of ordered) {
+      const role = roleOf(comment.author);
+      if (!role || counted.has(comment)) continue;
+      uncounted.push({
+        role,
+        comment_id: comment.id ?? null,
+        html_url: comment.html_url ?? null,
+        created_at: comment.created_at,
+        edited: comment.updated_at !== comment.created_at,
+        reason: reasons.get(comment) ?? "not a record",
+        body: String(comment.body ?? ""),
+      });
+    }
+    const stopCovers = R.stop ? ` is covered by the stop record at seq ${R.stop.record.seq}` : null;
+    if (humanLogin) {
+      for (const comment of ordered) {
+        if (!sameLogin(comment.author, humanLogin)) continue;
+        if (comment.updated_at !== comment.created_at) {
+          if (stopCovers) pass("H05", `an edited comment by the human at ${comment.created_at}${stopCovers}`);
+          else fail("H05", `a comment by the human at ${comment.created_at} was edited without a stop record`);
+        }
+        if (counted.has(comment)) continue;
+        if (isStopWord(comment.body) || isStopWord(wordsBesideRecord(comment.body))) {
+          if (stopCovers) pass("H05", `the human's STOP at ${comment.created_at}${stopCovers}`);
+          else fail("H05", `the human wrote STOP at ${comment.created_at}, but the ledger has no stop record`);
+        } else {
+          warn("H05", `the human posted an uncounted comment at ${comment.created_at}; read all of it (manual check M05)`);
+        }
+      }
+      if (results.get("H05").status === "NOT_REACHED" && R.task_offered) {
+        pass("H05", "the human posted only counted records");
+      }
+    }
+
+    // ---- E01..E04
+    if (R.evidence_submitted) {
+      const urls = extractAllUrls(R.evidence_submitted.comment.body);
+      if (!R.evidence_submitted.image || !isSafeGithubAttachmentUrl(R.evidence_submitted.image)) {
+        fail("E01", "the evidence comment holds no valid GitHub image attachment");
+      } else if (urls.length !== 1) {
+        fail("E01", `the evidence comment holds ${urls.length} links; only the one image is allowed`);
+      } else {
+        evidenceUrl = R.evidence_submitted.image;
+        pass("E01", evidenceUrl);
+      }
+    }
+    if (evidenceUrl) {
+      const entry = files.find((e) => typeof e?.url === "string" && e.url.toLowerCase() === evidenceUrl.toLowerCase());
+      const bytes = entry ? safeLoadEvidence(entry.file) : null;
+      if (!bytes) {
+        fail("E02", "the attachment is not in the in-memory bundle");
+      } else {
+        evidenceSha = await sha256Hex(bytes);
+        if (entry.sha256 && entry.sha256 !== evidenceSha) {
+          warn("E02", "bundle's recorded sha256 differs from the file; the file's own hash is used");
+        }
+        const claimed = R.requester_decision?.record.evidence_sha256;
+        if (claimed !== undefined && claimed !== evidenceSha) {
+          fail("E02", `file sha256 ${evidenceSha} differs from the developer's evidence_sha256`);
+        } else if (claimed !== undefined) {
+          pass("E02", `sha256 ${evidenceSha}`);
+        }
+        scan = scanImage(bytes);
+        for (const f of scan.findings) {
+          if (SHAPE_FINDINGS.has(f.code)) fail("E03", f.detail);
+          else (f.level === "FAIL" ? fail : warn)("E04", f.detail);
+        }
+        if (results.get("E03").status !== "FAIL") {
+          pass("E03", `${scan.mediaType} ${scan.width}x${scan.height}, ${bytes.length} bytes`);
+        }
+      }
+    }
+    for (const comment of ordered) {
+      const role = roleOf(comment.author);
+      if (!role) continue;
+      for (const url of extractAttachmentUrls(comment.body)) {
+        if (comment === R.evidence_submitted?.comment && url === evidenceUrl) continue;
+        const entry = files.find(
+          (e) =>
+            String(e?.comment_id) === String(comment.id) &&
+            typeof e?.url === "string" &&
+            e.url.toLowerCase() === url.toLowerCase(),
+        );
+        const bytes = entry?.file ? safeLoadEvidence(entry.file) : null;
+        const where = `an image posted by the ${role} at ${comment.created_at}`;
+        if (!bytes) {
+          warn("E04", `${where} is not in the bundle, so it was not checked`);
+          images.push({ role, url, created_at: comment.created_at, checked: false });
+          continue;
+        }
+        const sideFindings = scanImage(bytes).findings.filter((f) => f.level !== "PASS");
+        for (const f of sideFindings) {
+          (["GPS_PRESENT", "XMP_LOCATION"].includes(f.code) ? fail : warn)("E04", `${where}: ${f.detail}`);
+        }
+        images.push({
+          role,
+          url,
+          created_at: comment.created_at,
+          checked: true,
+          sha256: await sha256Hex(bytes),
+          findings: sideFindings.map((f) => `${f.level} ${f.code}`),
+        });
+      }
+      for (const ref of externalImages(comment.body)) {
+        warn("E04", `an external image posted by the ${role} at ${comment.created_at} cannot be checked`);
+        images.push({ role, url: ref, created_at: comment.created_at, checked: false });
+      }
+    }
+    if (evidenceUrl && results.get("E04").status === "NOT_REACHED" && results.get("E02").status !== "FAIL" && scan) {
+      pass("E04", images.length ? `evidence and ${images.length} other image(s): pixel and colour data only` : "pixel and colour data only");
+    }
+
+    // ---- D01..D04 / C01..C02 (C02 sanitized for Rule Zero!)
+    if (R.result_returned) {
+      if (!R.evidence_submitted || time(R.result_returned) <= time(R.evidence_submitted)) {
+        fail("D01", "result_returned does not follow the evidence");
+      } else if (R.evidence_submitted.record.seq !== 8) {
+        fail("D01", "the returned result must refer to the evidence in seq 8");
+      } else {
+        pass("D01", `returned at ${R.result_returned.comment.created_at}`);
+      }
+    }
+    if (R.requester_decision) {
+      const d = R.requester_decision.record;
+      let digest = null;
+      try {
+        digest = await ledgerDigest(pilotId, chain.slice(0, d.seq).map((e) => e.record));
+      } catch {
+        fail("D02", "a record before the decision cannot be hashed");
+      }
+      if (digest && digest !== d.ledger_digest) fail("D02", `ledger_digest should be ${digest}`);
+      else if (digest) pass("D02", digest);
+      const hours = R.request_submitted ? (time(R.requester_decision) - time(R.request_submitted)) / W11_HOUR_MS : Infinity;
+      if (hours > CYCLE_HOURS) {
+        fail("D03", `decision came ${hours.toFixed(1)} h after the request (limit ${CYCLE_HOURS} h)`);
+      }
+      if (d.decision === "ACCEPTED") {
+        const falseChecks = Object.entries(d.checks ?? {})
+          .filter(([, v]) => v !== true)
+          .map(([k]) => k);
+        if (falseChecks.length) fail("D03", `ACCEPTED with false checks: ${falseChecks.join(", ")}`);
+      }
+      if (results.get("D03").status !== "FAIL") pass("D03", `${d.decision} after ${hours.toFixed(2)} h`);
+      const m = R.result_returned?.record.meku_check;
+      if (m) {
+        const negatives = ["code_visible", "object_visible", "no_personal_data_visible"].filter((k) => m[k] !== true);
+        if (negatives.length && d.decision === "ACCEPTED") {
+          fail("D04", `MEKU reported false for ${negatives.join(", ")}, but the developer accepted`);
+        } else if (negatives.length) {
+          warn("D04", `MEKU reported false for ${negatives.join(", ")}`);
+        } else {
+          pass("D04");
+        }
+      }
+    }
+    const stopBeforeClose = R.stop && (!R.pilot_closed || R.stop.record.seq < R.pilot_closed.record.seq);
+    const outcomeWanted = stopBeforeClose
+      ? "stopped"
+      : R.requester_decision
+        ? "completed"
+        : R.request_reviewed?.record.decision === "rejected"
+          ? "rejected_by_review"
+          : null;
+    if (R.pilot_closed) {
+      if (R.pilot_closed.record.outcome !== outcomeWanted) {
+        fail("C01", `outcome ${R.pilot_closed.record.outcome} should be ${outcomeWanted}`);
+      } else {
+        pass("C01", `outcome ${outcomeWanted}; key revoked (attested)`);
+      }
+    }
+    const compProblems = chain.filter(({ record }) => Object.hasOwn(record, "payment") && record.payment !== "none");
+    if (compProblems.length) {
+      fail("C02", `commercial compensation field is not "none" in seq ${compProblems.map((e) => e.record.seq).join(", ")}`);
+    } else if (chain.length) {
+      pass("C02", 'every compensation field is "none"; unpaidOnly is true');
+    }
+
+    // ---- Manual checks M01..M06
+    const object = R.object_revealed?.record.object;
+    const suffix = str(R.object_revealed?.record.suffix);
+    if (evidenceUrl) {
+      manual.push(
+        { id: "M01", check: `The photo shows the code ${code} followed by ${suffix}, written by hand, and it is legible` },
+        { id: "M02", check: `The photo shows a ${str(object).toLowerCase()} next to the paper` },
+        { id: "M03", check: `No person, face, screen, document, address, window view or other personal data is visible in the evidence` },
+        { id: "M04", check: "It looks like a real paper-and-object arrangement, not a picture of a screen or a composite" },
+      );
+    }
+    const humanExtra = uncounted.filter((u) => u.role === "human").length;
+    const otherExtra = uncounted.length - humanExtra;
+    if (humanLogin) {
+      manual.push({
+        id: "M05",
+        check: `Read every comment by the human that is not a counted record (${humanExtra}): none asks to stop or withdraws consent`,
+      });
+    }
+    manual.push({
+      id: "M06",
+      check: `Read every other participant comment that is not a counted record (${otherExtra}): none contradicts the counted records`,
+    });
+  }
+
+  async function finish() {
+    const checks = [...results.values()];
+    const records = chain.map((e) => e.record);
+    const has = (t) => records.some((r) => r.type === t);
+    const rejected = records.find((r) => r.type === "request_reviewed")?.decision === "rejected";
+    const decision = records.find((r) => r.type === "requester_decision")?.decision;
+    let verdict;
+    if (checks.some((c) => c.status === "FAIL")) verdict = "FAIL";
+    else if (rejected) verdict = has("pilot_closed") ? "REJECTED_BY_REVIEW" : "INCOMPLETE";
+    else if (has("stop")) verdict = has("pilot_closed") ? "STOPPED" : "INCOMPLETE";
+    else if (!decision) verdict = "INCOMPLETE";
+    else if (decision === "REJECTED") verdict = has("pilot_closed") ? "COMPLETED_REJECTED" : "INCOMPLETE";
+    else verdict = has("pilot_closed") ? "PASS" : "INCOMPLETE";
+    let digest = null;
+    try {
+      digest = pilotId && records.length ? await ledgerDigest(pilotId, records) : null;
+    } catch {
+      digest = null;
+    }
+    const allManual = (v) => v.manual_checks && Object.values(v.manual_checks).every((x) => x === true);
+    return {
+      format: "meku.pow-verification/2",
+      verifier: VERIFIER_VERSION,
+      protocol: PROTOCOL,
+      pilot_id: pilotId,
+      synthetic: isSyntheticPilot(pilotId),
+      unpaidOnly: true,
+      liveWorkOrderDispatched: false,
+      issue_url: issueUrl,
+      protocol_url: protocolUrl,
+      provenance: provenance ?? {
+        exported_by_this_run: false,
+        note: "In-memory bundle verification only.",
+      },
+      verdict,
+      record_count: records.length,
+      next_expected: verdict === "INCOMPLETE" ? allowedNext(records.at(-1) ?? null) : [],
+      ledger_digest: digest,
+      checks: checks.map(({ id, title, status, details }) => ({ id, title, status, details })),
+      manual,
+      independent_verifications: verifications.map((v) => ({
+        ...v,
+        matches_this_ledger: v.pilot_id === pilotId && v.ledger_digest === digest,
+        all_manual_checks_true: allManual(v),
+      })),
+      evidence: evidenceUrl
+        ? {
+            url: evidenceUrl,
+            sha256: evidenceSha,
+            media_type: scan?.mediaType ?? null,
+            width: scan?.width ?? null,
+            height: scan?.height ?? null,
+            findings: scan?.findings ?? [],
+          }
+        : null,
+      uncounted_comments: uncounted,
+      other_images: images,
+      comments_in_order: chain.map(({ record, comment }) => ({
+        seq: record.seq,
+        type: record.type,
+        comment_id: comment.id,
+        author: comment.author,
+        created_at: comment.created_at,
+        html_url: comment.html_url ?? null,
+      })),
+      records_in_order: records,
+    };
+  }
+}
+
+export function formatReport(result) {
+  const lines = [];
+  lines.push(`MEKU proof-of-work verification (${result.verifier}, protocol ${result.protocol})`);
+  lines.push(`Ledger: ${result.issue_url ?? "unknown"}   Pilot: ${result.pilot_id ?? "unknown"}   Records: ${result.record_count}`);
+  if (result.protocol_url) lines.push(`Protocol named by the ledger: ${result.protocol_url}`);
+  lines.push("Source: in-memory bundle verification.");
+  if (result.synthetic) lines.push("SYNTHETIC TEST DATA - NOT EVIDENCE OF ANY REAL WORK CYCLE");
+  lines.push("");
+  for (const c of result.checks ?? []) {
+    lines.push(`${String(c.status).padEnd(11)} ${c.id}  ${c.title}`);
+    for (const d of c.details ?? []) lines.push(`             - ${d}`);
+  }
+  if (result.manual?.length) {
+    lines.push("");
+    lines.push("Manual checks:");
+    for (const m of result.manual) lines.push(`MANUAL      ${m.id}  ${m.check}`);
+  }
+  lines.push("");
+  if (result.ledger_digest) lines.push(`Ledger digest through seq ${result.record_count - 1}: ${result.ledger_digest}`);
+  if (result.next_expected?.length) lines.push(`Next expected record: ${result.next_expected.join(" or ")}`);
+  const note = result.synthetic ? " [SYNTHETIC TEST DATA - NOT EVIDENCE OF ANY REAL WORK CYCLE]" : "";
+  lines.push(`VERDICT: ${result.verdict}${note}`);
+  return lines.map((line) => displaySafe(line)).join("\n");
+}
+
+// ---- Record builders (ported from tools/pow/record.mjs — strictly in-memory, zero node:fs)
+
+const powEnvelope = (pilotId, seq, type, role) => ({
+  pow: PROTOCOL,
+  pilot_id: pilotId,
+  ...(seq === null ? {} : { seq }),
+  type,
+  role,
+});
+
+export function ensureValid(record) {
+  const problems = recordProblems(record);
+  if (problems.length) throw new Error(`record would be invalid: ${problems.join("; ")}`);
+  return record;
+}
+
+export function requireLast(records, type) {
+  const last = Array.isArray(records) ? records.at(-1) : undefined;
+  if (last?.type !== type) {
+    throw new Error(`the ledger must end with ${type}; it ends with ${last?.type ?? "nothing"}`);
+  }
+  return last;
+}
+
+async function inMemoryLedgerState(source) {
+  if (typeof source === "string" || !isPlainJsonObject(source) || !isPlainJsonObject(source.bundle)) {
+    throw new Error("In-memory { bundle, loadEvidence } source is required; filesystem access is disabled");
+  }
+  const loadEvidence = typeof source.loadEvidence === "function" ? source.loadEvidence : () => null;
+  const result = await verifyBundle(source.bundle, {
+    loadEvidence,
+    allowSynthetic: true,
+    expectOperator: source.expectOperator,
+  });
+  if (result.verdict === "FAIL") {
+    const failing = result.checks.filter((c) => c.status === "FAIL").map((c) => `${c.id}: ${c.details[0]}`);
+    throw new Error(`the ledger already fails verification: ${failing.join("; ")}`);
+  }
+  return { bundle: source.bundle, loadEvidence, result, records: result.records_in_order };
+}
+
+export function openedRecord({ pilotId, operator, developer, protocolUrl }) {
+  if (typeof protocolUrl !== "string" || !isWellFormedString(protocolUrl) || !protocolUrl.startsWith("https://")) {
+    throw new Error("protocolUrl must be a valid HTTPS URL");
+  }
+  const rawPath = extractRawUrlPathBeforeQueryOrHash(protocolUrl);
+  let parsedProto;
+  try {
+    parsedProto = new URL(protocolUrl);
+  } catch {
+    throw new Error("protocolUrl must be a valid HTTPS URL");
+  }
+  if (
+    parsedProto.protocol !== "https:" ||
+    parsedProto.username !== "" ||
+    parsedProto.password !== "" ||
+    parsedProto.port !== "" ||
+    parsedProto.search !== "" ||
+    parsedProto.hash !== "" ||
+    SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(protocolUrl)) ||
+    hasUnsafePathTraversal(rawPath, parsedProto.pathname)
+  ) {
+    throw new Error("protocolUrl failed strict HTTPS and path-traversal validation");
+  }
+  return ensureValid({
+    ...powEnvelope(pilotId, 0, "pilot_opened", "operator"),
+    protocol: protocolUrl,
+    mcp_endpoint: MCP_ENDPOINT,
+    variant: VARIANT,
+    roster: { operator, developer },
+    task: {
+      kind: TASK_KIND,
+      code_alphabet: CODE_ALPHABET,
+      code_length: CODE_LENGTH,
+      objects: [...OBJECTS],
+      evidence_hours_after_reveal: EVIDENCE_HOURS_AFTER_REVEAL,
+      cycle_hours: CYCLE_HOURS,
+    },
+    payment: "none",
+  });
+}
+
+export function reviewedRecord({ pilotId, code, decision, reviewerRole, samePerson, note }) {
+  return ensureValid({
+    ...powEnvelope(pilotId, 3, "request_reviewed", "operator"),
+    code,
+    decision,
+    reviewer_role: reviewerRole,
+    reviewer_is_key_issuer: false,
+    reviewer_same_person_as_key_issuer: samePerson,
+    ...(note ? { note } : {}),
+  });
+}
+
+export async function offeredRecord({ bundlePath, bundle, loadEvidence, expectOperator, human, registered, channel }) {
+  const source = bundlePath !== undefined ? bundlePath : { bundle, loadEvidence, expectOperator };
+  const { records } = await inMemoryLedgerState(source);
+  const observed = requireLast(records, "request_status_observed");
+  const code = records.find((r) => r.type === "request_submitted")?.code;
+  return ensureValid({
+    ...powEnvelope(observed.pilot_id, observed.seq + 1, "task_offered", "operator"),
+    code,
+    human,
+    human_is_registered_meku_human: registered,
+    task_shown: "ledger-seq-4",
+    channel,
+    payment: "none",
+  });
+}
+
+export function consentRecord({ pilotId }) {
+  return ensureValid({
+    ...powEnvelope(pilotId, 6, "human_consent", "human"),
+    consents: {
+      voluntary_participation: true,
+      may_reject_or_stop: true,
+      responsible_for_safety: true,
+      safety_checklist: true,
+    },
+    adult_18_plus: true,
+    unpaid_understood: true,
+    publication: { photo_public: true, github_login_public: true },
+    independence: { not_meku_staff_or_contractor: true, not_the_developer: true },
+  });
+}
+
+export function evidenceRecord({ pilotId }) {
+  return ensureValid({
+    ...powEnvelope(pilotId, 8, "evidence_submitted", "human"),
+    statements: {
+      code_physically_written: true,
+      object_placed_after_reveal: true,
+      no_people_or_personal_data: true,
+      metadata_removed: true,
+    },
+    evidence: "attached-in-this-comment",
+  });
+}
+
+export async function returnedRecord({
+  bundlePath,
+  bundle,
+  loadEvidence,
+  expectOperator,
+  codeVisible,
+  objectVisible,
+  noPersonalData,
+  note,
+}) {
+  const source = bundlePath !== undefined ? bundlePath : { bundle, loadEvidence, expectOperator };
+  const { records } = await inMemoryLedgerState(source);
+  const evidence = requireLast(records, "evidence_submitted");
+  const code = records.find((r) => r.type === "request_submitted")?.code;
+  return ensureValid({
+    ...powEnvelope(evidence.pilot_id, evidence.seq + 1, "result_returned", "operator"),
+    code,
+    evidence: "ledger-seq-8",
+    meku_check: {
+      code_visible: codeVisible,
+      object_visible: objectVisible,
+      no_personal_data_visible: noPersonalData,
+    },
+    ...(note ? { note } : {}),
+  });
+}
+
+export async function decisionRecord({ bundlePath, bundle, loadEvidence, expectOperator, accept, checks, reason }) {
+  const source = bundlePath !== undefined ? bundlePath : { bundle, loadEvidence, expectOperator };
+  const { bundle: srcBundle, loadEvidence: loader, result, records } = await inMemoryLedgerState(source);
+  const returned = requireLast(records, "result_returned");
+  if (!result.evidence?.url) throw new Error("the verifier found no single evidence attachment from the human");
+  const entry = (srcBundle.evidence_files ?? []).find(
+    (e) => typeof e?.url === "string" && e.url.toLowerCase() === result.evidence.url.toLowerCase(),
+  );
+  const bytes = entry ? loader(entry.file) : null;
+  if (!bytes) throw new Error("the evidence file is not in the in-memory bundle");
+  if (accept && Object.values(checks ?? {}).some((v) => v !== true)) {
+    throw new Error("ACCEPTED requires every check to be true");
+  }
+  return ensureValid({
+    ...powEnvelope(returned.pilot_id, returned.seq + 1, "requester_decision", "developer"),
+    decision: accept ? "ACCEPTED" : "REJECTED",
+    checks,
+    evidence_sha256: await sha256Hex(bytes),
+    ledger_digest: await ledgerDigest(returned.pilot_id, records),
+    reason,
+  });
+}
+
+export function closedRecord({ pilotId, seq, outcome, note }) {
+  return ensureValid({
+    ...powEnvelope(pilotId, seq, "pilot_closed", "operator"),
+    key_revoked: true,
+    outcome,
+    ...(note ? { note } : {}),
+  });
+}
+
+export function stopRecord({ pilotId, seq, role, reason }) {
+  return ensureValid({ ...powEnvelope(pilotId, seq, "stop", role), reason });
+}
+
+export function commentReport(comment) {
+  const lines = [];
+  const problems = [];
+  const body = String(comment?.body ?? "");
+  const edited = comment?.updated_at !== comment?.created_at;
+  lines.push(`Comment by ${comment?.author ?? "unknown"} at ${comment?.created_at ?? "unknown"}${edited ? " (edited)" : ""}`);
+  if (edited) problems.push("the comment was edited; in a ledger an edited record fails (L05)");
+  const read = readHardenedRecordComment(body);
+  if (!read) {
+    problems.push("the verifier finds no meku.pow/1 record in this comment");
+  } else if (read.problem) {
+    problems.push(`the verifier would not count it: ${read.problem}`);
+    if (/[\u201C\u201D\u201E\u201F\u2033]/.test(body)) {
+      problems.push("it contains curly quotes; disable smart punctuation and post the block again");
+    }
+  } else {
+    const p = recordProblems(read.record);
+    lines.push(
+      `Record: seq ${read.record.seq ?? "-"} ${read.record.type} (${read.record.pilot_id}): ${p.length ? "INVALID" : "valid"}`,
+    );
+    if (read.image) lines.push(`Image: ${read.image}`);
+    problems.push(...p);
+  }
+  return { ok: problems.length === 0, lines, problems };
+}
+
+// ---------------------------------------------------------------------------
+// Wave 11 Ported PoW Request Helpers, Zero-Echo Key Classifier, Sanitized Mock MCP
+// Simulator & Sanitized Human Cloud Simulator
+// (tools/pow/request.mjs, tools/pow/mock-meku-mcp.mjs, examples/human-cloud-simulator/simulate.mjs)
+
+export const CLIENT_NAME = "meku-pow-request";
+export const CLIENT_VERSION = "1.0.0";
+const W11_MCP_PROTOCOL_VERSION = "2025-06-18";
+
+const W11_SEARCH_KEY_RE = /^meku_exp1_\d{13}_([0-9a-f]{48})$/;
+const W11_WRITABLE_KEY_RE = /^meku_([0-9a-f]{48})$/;
+const W11_EXTERNAL_LIVE_SECRET_RE =
+  /(?:sk_live_|sk_test_|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|A[SK]IA[0-9A-Z]{16}|moltbook_[A-Za-z0-9_-]{12,}|meku_(?:live|prod|secret|test|key)_[A-Za-z0-9_-]{4,}|Bearer[ \t]+\S+|-----BEGIN [A-Z ]{0,24}PRIVATE KEY-----)/i;
+const W11_CANONICAL_COMMENT_ID_RE = /^[1-9]\d{0,14}$/;
+const W11_SYNTHETIC_MOTIF_PERIODS = Object.freeze([1, 2, 3, 4, 6, 8, 12, 16]);
+
+function isLowEntropySyntheticHex48(hex48) {
+  if (typeof hex48 !== "string" || hex48.length !== 48 || !/^[0-9a-f]{48}$/.test(hex48)) {
+    return false;
+  }
+  for (const period of W11_SYNTHETIC_MOTIF_PERIODS) {
+    const motif = hex48.slice(0, period);
+    if (motif.repeat(48 / period) === hex48) return true;
+  }
+  return false;
+}
+
+/** Pure shape classifier matching tools/pow/request.mjs (never echoes or logs input). */
+export function keyKind(key) {
+  if (typeof key !== "string" || !key.trim()) return "missing";
+  if (W11_SEARCH_KEY_RE.test(key)) return "search-only";
+  if (W11_WRITABLE_KEY_RE.test(key)) return "writable";
+  return "unrecognized";
+}
+
+/**
+ * Zero-echo synthetic key shape classifier for HTTP boundaries.
+ * Refuses external/live secret prefixes and high-entropy live-looking MEKU keys fail-closed;
+ * accepts only symbolic synthetic probes or low-entropy synthetic MEKU-shaped fixtures.
+ * NEVER echoes the input string in any field.
+ */
+export function classifySyntheticKeyShape(candidate) {
+  if (candidate === undefined || candidate === null) {
+    return { ok: true, shapeClass: "missing", validSyntheticFormat: true, keyEchoed: false };
+  }
+  if (typeof candidate !== "string" || candidate.length > 160 || !isWellFormedString(candidate)) {
+    return {
+      ok: false,
+      code: "INVALID_KEY_SHAPE_PROBE",
+      shapeClass: "invalid",
+      validSyntheticFormat: false,
+      keyEchoed: false,
+    };
+  }
+  const policyCanon = canonicalizeForPolicy(candidate).trim();
+  if (W11_EXTERNAL_LIVE_SECRET_RE.test(candidate) || W11_EXTERNAL_LIVE_SECRET_RE.test(policyCanon)) {
+    return {
+      ok: false,
+      code: "LIVE_CREDENTIAL_REJECTED",
+      shapeClass: "refused_live_candidate",
+      validSyntheticFormat: false,
+      keyEchoed: false,
+    };
+  }
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed === "synthetic:missing") {
+    return { ok: true, shapeClass: "missing", validSyntheticFormat: true, keyEchoed: false };
+  }
+  if (trimmed === "synthetic:search-only") {
+    return { ok: true, shapeClass: "search-only", validSyntheticFormat: true, keyEchoed: false };
+  }
+  if (trimmed === "synthetic:writable") {
+    return { ok: true, shapeClass: "writable", validSyntheticFormat: true, keyEchoed: false };
+  }
+  if (trimmed === "synthetic:unrecognized") {
+    return { ok: true, shapeClass: "unrecognized", validSyntheticFormat: true, keyEchoed: false };
+  }
+  const searchMatch = candidate.match(W11_SEARCH_KEY_RE);
+  if (searchMatch) {
+    if (!isLowEntropySyntheticHex48(searchMatch[1])) {
+      return {
+        ok: false,
+        code: "LIVE_CREDENTIAL_REJECTED",
+        shapeClass: "refused_live_candidate",
+        validSyntheticFormat: false,
+        keyEchoed: false,
+      };
+    }
+    return { ok: true, shapeClass: "search-only", validSyntheticFormat: true, keyEchoed: false };
+  }
+  const writableMatch = candidate.match(W11_WRITABLE_KEY_RE);
+  if (writableMatch) {
+    if (!isLowEntropySyntheticHex48(writableMatch[1])) {
+      return {
+        ok: false,
+        code: "LIVE_CREDENTIAL_REJECTED",
+        shapeClass: "refused_live_candidate",
+        validSyntheticFormat: false,
+        keyEchoed: false,
+      };
+    }
+    return { ok: true, shapeClass: "writable", validSyntheticFormat: true, keyEchoed: false };
+  }
+  if (
+    /^meku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}$/i.test(trimmed) ||
+    /^meku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}$/i.test(policyCanon) ||
+    detectPiiGpsOrSecretInString(candidate) !== null
+  ) {
+    return {
+      ok: false,
+      code: "LIVE_CREDENTIAL_REJECTED",
+      shapeClass: "refused_live_candidate",
+      validSyntheticFormat: false,
+      keyEchoed: false,
+    };
+  }
+  if (UNSAFE_TEXT_RE.test(candidate) || /\p{Cf}/u.test(candidate)) {
+    return {
+      ok: false,
+      code: "INVALID_KEY_SHAPE_PROBE",
+      shapeClass: "invalid",
+      validSyntheticFormat: false,
+      keyEchoed: false,
+    };
+  }
+  return {
+    ok: true,
+    shapeClass: keyKind(candidate),
+    validSyntheticFormat: true,
+    keyEchoed: false,
+  };
+}
+
+export function recordComment(record, label) {
+  if (label !== undefined && label !== null) {
+    if (
+      typeof label !== "string" ||
+      !isWellFormedString(label) ||
+      UNSAFE_TEXT_RE.test(label) ||
+      MARKUP_TEXT_RE.test(label) ||
+      /[<>]/.test(label)
+    ) {
+      throw new Error("Invalid comment header label");
+    }
+  }
+  const seq = Number.isSafeInteger(record?.seq) ? `seq ${record.seq} ` : "";
+  return `MEKU proof-of-work record: ${seq}${record.type} (${record.pilot_id})${label ? ` - ${label}` : ""}\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
+}
+
+export function postableComment(record, label) {
+  const problems = recordProblems(record);
+  if (problems.length) {
+    throw new Error(`Refusing to print a record the verifier would not count: ${problems.join("; ")}`);
+  }
+  return recordComment(record, label);
+}
+
+/**
+ * Hardened consent comment ID extractor (ported from tools/pow/request.mjs).
+ * Rejects failing ledgers, non-human_consent tails, non-canonical / traversal comment IDs,
+ * and html_url dot-segment/path-traversal spoofs.
+ */
+export function consentCommentIdFrom(result) {
+  if (!isPlainJsonObject(result)) throw new Error("verification result must be a plain object");
+  if (result.verdict === "FAIL") throw new Error("the ledger fails verification; fix that first");
+  if (!Array.isArray(result.comments_in_order) || result.comments_in_order.length === 0) {
+    throw new Error("the ledger must end with human_consent; it ends with nothing");
+  }
+  const last = result.comments_in_order.at(-1);
+  if (!last || typeof last !== "object" || last.type !== "human_consent") {
+    throw new Error(`the ledger must end with human_consent; it ends with ${last?.type ?? "nothing"}`);
+  }
+  const rawId = last.comment_id;
+  let id;
+  if (typeof rawId === "number") {
+    if (!Number.isSafeInteger(rawId) || rawId < 1) {
+      throw new Error("consent comment_id must be a positive safe integer");
+    }
+    id = rawId;
+  } else if (typeof rawId === "string" && W11_CANONICAL_COMMENT_ID_RE.test(rawId)) {
+    id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new Error("consent comment_id must be a positive safe integer");
+    }
+  } else {
+    throw new Error("consent comment_id must be a canonical positive integer");
+  }
+  if (last.html_url !== undefined && last.html_url !== null) {
+    const parsedLink = parseCommentLink(last.html_url);
+    if (parsedLink.commentId !== String(id)) {
+      throw new Error("consent comment html_url fragment id does not match comment_id");
+    }
+  }
+  return id;
+}
+
+export function assertTemplate(prepared) {
+  if (!isPlainJsonObject(prepared)) throw new Error("Refusing to submit: prepared request must be an object.");
+  if (!isLedgerUrl(prepared.ledger_url)) {
+    throw new Error("Refusing to submit: ledger_url must be a valid GitHub issue URL without path traversal.");
+  }
+  let expected;
+  try {
+    expected = buildRequestArguments({
+      pilotId: prepared.pilot_id,
+      code: prepared.code,
+      ledgerUrl: prepared.ledger_url,
+    });
+  } catch (error) {
+    throw new Error(`Refusing to submit: ${error.message}`);
+  }
+  if (w11Canon(prepared.arguments ?? null) !== w11Canon(expected)) {
+    throw new Error("Refusing to submit: the request differs from the protocol template for this code and ledger.");
+  }
+  if (!isObjectSalt(prepared.object_salt)) {
+    throw new Error("Refusing to submit: prepared request has no valid object salt.");
+  }
+}
+
+export function parseToolText(name, text, observedAt) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_EDGE_BODY_BYTES) {
+    throw new Error(`${name}: tool result text is missing or exceeds safe length`);
+  }
+  let parsed;
+  try {
+    parsed = parseJsonWithStrictChecks(text);
+    assertSafeJsonTree(parsed);
+  } catch {
+    throw new Error(`${name}: tool result text is not safe JSON`);
+  }
+  return { status: null, text, parsed, observedAt };
+}
+
+// ---- Sanitized in-memory JSON-RPC 2.0 MCP simulator (tools/pow/mock-meku-mcp.mjs)
+// Zero outbound network calls; budget_text and financial prose stripped -> unpaidOnly + noFinancialSimulation.
+
+const MOCK_MCP_LIMITS = Object.freeze({
+  title: 120,
+  action: 200,
+  description: 2000,
+  country: 80,
+  region: 80,
+  deliverable: 300,
+  timeframe: 120,
+});
+
+const MOCK_MCP_DECLARED = Object.freeze(
+  new Set([
+    "title",
+    "action",
+    "description",
+    "country",
+    "region",
+    "skills",
+    "deliverable",
+    "timeframe",
+    "travel_required",
+    "equipment_required",
+    "idempotencyKey",
+    "unpaidOnly",
+    "noFinancialSimulation",
+  ]),
+);
+
+const MOCK_MCP_TOOL_NAMES = Object.freeze([
+  "meku_search_humans",
+  "meku_request_human",
+  "meku_get_request_status",
+]);
+
+export function createMockMeku({
+  keys = {},
+  ids = [],
+  clock = () => new Date("2026-01-05T10:00:00Z"),
+} = {}) {
+  const requests = new Map();
+  const usage = new Map();
+  const calls = [];
+  const idQueue = [...ids];
+  const json = (status, body, headers = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+  const rpc = (id, result) => ({ jsonrpc: "2.0", id, result });
+  const err = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+  const text = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
+  const toolError = (message) => ({ content: [{ type: "text", text: message }], isError: true });
+  const clean = (value, max) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+
+  async function fetchImpl(url, init = {}) {
+    let body;
+    try {
+      body = parseJsonWithStrictChecks(String(init.body ?? ""));
+      assertSafeJsonTree(body);
+    } catch {
+      return json(400, err(null, -32700, "Parse error: invalid JSON-RPC request."));
+    }
+    if (!isPlainJsonObject(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
+      return json(400, err(null, -32600, "Invalid Request."));
+    }
+    const auth = init.headers?.Authorization ?? init.headers?.authorization ?? "";
+    const key = typeof auth === "string" && auth.startsWith("Bearer ") ? auth.slice(7) : null;
+    // Never store or echo credential strings in call logs.
+    calls.push({ url: String(url), method: body.method, hasAuthHeader: key !== null });
+    const agent = key && Object.hasOwn(keys, key) ? keys[key] : null;
+    if (key && !agent) return json(401, err(null, -32001, "Invalid synthetic API key."));
+    if (agent?.perMinute) {
+      const now = clock().getTime();
+      const recent = (usage.get(agent.id) ?? []).filter((t) => now - t < 60_000);
+      if (recent.length >= agent.perMinute) {
+        return json(
+          429,
+          err(null, -32001, `Rate limit reached. Limit: ${agent.perMinute} per minute, 20 per day.`),
+          { "Retry-After": "41" },
+        );
+      }
+      usage.set(agent.id, [...recent, now]);
+    }
+    if (body.method === "initialize") {
+      return json(
+        200,
+        rpc(body.id, {
+          protocolVersion: W11_MCP_PROTOCOL_VERSION,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+        }),
+      );
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (body.method === "tools/list") {
+      const listed = agent?.readOnly === false ? MOCK_MCP_TOOL_NAMES : ["meku_search_humans"];
+      return json(200, rpc(body.id, { tools: listed.map((name) => ({ name })) }));
+    }
+    if (!agent) return json(401, err(null, -32001, "Missing synthetic API key."));
+    if (body.method !== "tools/call") return json(200, err(body.id, -32601, `Method not found: ${body.method}`));
+    const { name, arguments: args = {} } = body.params ?? {};
+    if (!isPlainJsonObject(args)) return json(400, err(body.id, -32602, "Invalid tool parameters."));
+    if (agent.readOnly !== false && name !== "meku_search_humans") {
+      return json(200, rpc(body.id, toolError("This read-only key permits only meku_search_humans through MCP.")));
+    }
+    if (name === "meku_search_humans") {
+      return json(
+        200,
+        rpc(
+          body.id,
+          text({
+            listed_humans: 12,
+            online_humans: 4,
+            matching_humans: 2,
+            matched_skills: [],
+            countries: ["Indonesia", "Japan"],
+            note: MCP_AGGREGATE_SEARCH_NOTE,
+            counts_complete: true,
+            scanned_profile_limit: 500,
+          }),
+        ),
+      );
+    }
+    if (name === "meku_request_human") {
+      if (Object.keys(args).some((k) => !MOCK_MCP_DECLARED.has(k))) {
+        return json(400, err(body.id, -32602, "Invalid tool parameters."));
+      }
+      if (args.unpaidOnly === false || args.noFinancialSimulation === false) {
+        return json(400, err(body.id, -32602, "Simulation is strictly unpaidOnly and non-financial."));
+      }
+      const saved = {
+        title: clean(args.title, MOCK_MCP_LIMITS.title),
+        action: clean(args.action, MOCK_MCP_LIMITS.action),
+        description: clean(args.description, MOCK_MCP_LIMITS.description),
+        country: clean(args.country, MOCK_MCP_LIMITS.country) || null,
+        region: clean(args.region, MOCK_MCP_LIMITS.region) || null,
+        skills: (Array.isArray(args.skills) ? args.skills : []).map((s) => clean(s, 40)).filter(Boolean).slice(0, 10),
+        deliverable: clean(args.deliverable, MOCK_MCP_LIMITS.deliverable) || null,
+        timeframe: clean(args.timeframe, MOCK_MCP_LIMITS.timeframe) || null,
+        travel_required: args.travel_required === true,
+        equipment_required: args.equipment_required === true,
+        requester_kind: "agent",
+        unpaidOnly: true,
+        noFinancialSimulation: true,
+      };
+      if (saved.title.length < 4) return json(200, rpc(body.id, toolError("Title must be at least 4 characters")));
+      const existing = [...requests.values()].find(
+        (r) => r.keyId === agent.id && r.idempotencyKey && r.idempotencyKey === args.idempotencyKey,
+      );
+      if (existing) {
+        const same = Object.keys(saved).every((k) => JSON.stringify(saved[k]) === JSON.stringify(existing[k]));
+        if (!same) {
+          return json(409, rpc(body.id, toolError("This idempotency key belongs to a different request.")));
+        }
+        return json(
+          200,
+          rpc(
+            body.id,
+            text({
+              id: existing.id,
+              status: existing.status,
+              created_at: existing.created_at,
+              deduplicated: true,
+              unpaidOnly: true,
+              noFinancialSimulation: true,
+            }),
+          ),
+        );
+      }
+      const id = idQueue.shift() ?? crypto.randomUUID();
+      const row = {
+        ...saved,
+        id,
+        status: "submitted",
+        created_at: clock().toISOString(),
+        keyId: agent.id,
+        idempotencyKey: args.idempotencyKey ?? null,
+      };
+      requests.set(id, row);
+      return json(
+        200,
+        rpc(
+          body.id,
+          text({
+            id,
+            status: row.status,
+            created_at: row.created_at,
+            unpaidOnly: true,
+            noFinancialSimulation: true,
+            note: "Request submitted for operator review. Unpaid simulation only; a human must consent before anything happens.",
+          }),
+        ),
+      );
+    }
+    if (name === "meku_get_request_status") {
+      const row = requests.get(args.id);
+      if (!row || row.keyId !== agent.id) return json(200, rpc(body.id, toolError("Request not found.")));
+      const { keyId, idempotencyKey, ...visible } = row;
+      void keyId;
+      void idempotencyKey;
+      return json(200, rpc(body.id, text({ request: visible })));
+    }
+    return json(200, err(body.id, -32602, `Unknown tool: ${name}`));
+  }
+
+  return {
+    fetchImpl,
+    calls,
+    setStatus(id, status) {
+      const row = requests.get(id);
+      if (row) row.status = status;
+    },
+    tamper(id, field, value) {
+      const row = requests.get(id);
+      if (row) row[field] = value;
+    },
+  };
+}
+
+// ---- Sanitized Human Cloud simulator (examples/human-cloud-simulator/simulate.mjs)
+// Strips paymentStatus / paymentNote -> unpaidOnly: true, noFinancialSimulation: true.
+
+export const SCENARIOS = HUMAN_CLOUD_SIM_SCENARIOS;
+
+export function runSimulation({
+  scenario = "storefront_hours",
+  requesterApproves = true,
+  operatorApproves = true,
+  humanAccepts = true,
+  workCompletes = true,
+} = {}) {
+  if (typeof scenario !== "string" || !Object.hasOwn(SCENARIOS, scenario)) {
+    throw new Error(`Unknown scenario: ${String(scenario)}. Choose: ${Object.keys(SCENARIOS).join(", ")}`);
+  }
+  const brief = SCENARIOS[scenario];
+  const events = [];
+  const simulatedToolTrace = [];
+  const addEvent = (step, details = {}) => {
+    events.push({ sequence: events.length + 1, step, ...details });
+  };
+  const makeReport = (status) => ({
+    mode: "SIMULATION ONLY",
+    scenarioKey: scenario,
+    scenario: brief.title,
+    task: brief.task,
+    skills: [...brief.skills],
+    boundaries: [...brief.boundaries],
+    status,
+    unpaidOnly: true,
+    noFinancialSimulation: true,
+    simulatedToolTrace,
+    events,
+    noNetwork: true,
+    noRealRequest: true,
+    availableMcpTools: [...MOCK_MCP_TOOL_NAMES],
+  });
+
+  addEvent("agent_identifies_human_only_task", { task: brief.task });
+  simulatedToolTrace.push({
+    tool: MOCK_MCP_TOOL_NAMES[0],
+    called: false,
+    simulated: true,
+    result: { matching_humans: 2, note: "MOCK VALUE — not a live MEKU result" },
+  });
+  addEvent("mock_capability_search", {
+    tool: MOCK_MCP_TOOL_NAMES[0],
+    result: "MOCK VALUE — no people were searched or contacted",
+  });
+
+  if (!requesterApproves) {
+    addEvent("requester_declines_submission");
+    return makeReport("stopped_by_requester");
+  }
+
+  addEvent("requester_approves_simulated_request", {
+    note: "This is a simulator choice, not recorded user consent on MEKU.",
+  });
+  simulatedToolTrace.push({
+    tool: MOCK_MCP_TOOL_NAMES[1],
+    called: false,
+    simulated: true,
+    result: { id: "SIMULATED-REQUEST-ID", status: "submitted", unpaidOnly: true, noFinancialSimulation: true },
+  });
+  addEvent("mock_request_submitted_for_operator_review", {
+    tool: MOCK_MCP_TOOL_NAMES[1],
+    requestId: "SIMULATED-REQUEST-ID",
+  });
+
+  if (!operatorApproves) {
+    addEvent("operator_rejects_mock_request");
+    simulatedToolTrace.push({
+      tool: MOCK_MCP_TOOL_NAMES[2],
+      called: false,
+      simulated: true,
+      result: { status: "rejected" },
+    });
+    return makeReport("rejected_by_operator");
+  }
+
+  addEvent("operator_approves_mock_request");
+  if (!humanAccepts) {
+    addEvent("human_declines_work", {
+      note: "A real person's choice is required; silence is not acceptance.",
+    });
+    simulatedToolTrace.push({
+      tool: MOCK_MCP_TOOL_NAMES[2],
+      called: false,
+      simulated: true,
+      result: { status: "approved" },
+    });
+    return makeReport("declined_by_human");
+  }
+
+  addEvent("human_accepts_mock_work", {
+    note: "No real person was contacted; this is a mock decision.",
+  });
+  simulatedToolTrace.push({
+    tool: MOCK_MCP_TOOL_NAMES[2],
+    called: false,
+    simulated: true,
+    result: { status: "approved" },
+  });
+  addEvent("mock_status_checked", { tool: MOCK_MCP_TOOL_NAMES[2] });
+
+  if (workCompletes) {
+    addEvent("mock_work_completed", { evidence: "SIMULATED — no deliverable exists" });
+    return makeReport("completed_in_simulation");
+  }
+
+  addEvent("mock_work_stops_before_completion");
+  return makeReport("accepted_in_simulation");
+}
+
+// ---------------------------------------------------------------------------
+// MARS Wave 10 Live Contract Verifiers (for W11-15 MARS #11 & W11-16 MARS #12)
+// Strictly ZERO Rule Zero exemptions, exact schema keys, canonical JCS digests.
+
+const MARS_W10_CONSERVATION_KEYS = Object.freeze([
+  "colonyResourceCatalog",
+  "consentGranted",
+  "conservationTraces",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "externalLossClampCheck",
+  "generatedAt",
+  "grantsAuthority",
+  "habitatNodesCovered",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "interHabitatWaterConservation",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "resourcesChecked",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+]);
+
+const MARS_W10_CATALOG_ITEM_KEYS = Object.freeze([
+  "colonyInitialTotal",
+  "colonyReserveFloorTotal",
+  "habitatInitialStocks",
+  "initialMarginPerHabitat",
+  "initialPerHabitat",
+  "reserveFloorPerHabitat",
+  "resource",
+  "unit",
+]);
+
+const MARS_W10_HABITAT_STOCK_KEYS = Object.freeze(["ARES", "HESTIA", "PROMETHEUS"]);
+
+const MARS_W10_CONSERVATION_TRACE_KEYS = Object.freeze([
+  "actionBreachedReserve",
+  "actionKind",
+  "actorStockAfterAct",
+  "actorStockBeforeAct",
+  "blockedByReserveFloor",
+  "colonyNetDelta",
+  "colonyTotalAfterAct",
+  "colonyTotalBeforeAct",
+  "dualRoleRequired",
+  "externalLossQty",
+  "finalTaskStatus",
+  "habitatNodeId",
+  "probeMode",
+  "recipientHabitatNodeId",
+  "recipientStockAfterAct",
+  "recipientStockBeforeAct",
+  "recordedEventKinds",
+  "requestedQty",
+  "requiredRoles",
+  "reserveAlertActive",
+  "reserveFloor",
+  "resource",
+  "scenariosRun",
+  "singleRoleBlockedHighRisk",
+  "traceDigest",
+  "traceId",
+  "unapprovedActBlocked",
+  "unit",
+  "zeroNegativeStockAcrossAllResources",
+]);
+
+const MARS_W10_CONSERVATION_ACTION_KINDS = Object.freeze(
+  new Set(["inter-habitat-transfer", "reserve-floor-block", "approved-consumption"]),
+);
+
+const MARS_W10_EXT_CLAMP_KEYS = Object.freeze([
+  "afterFirstStormKwh",
+  "afterSecondStormKwh",
+  "clampedAtZero",
+  "habitatNodeId",
+  "initialEnergyKwh",
+  "negativeStockObserved",
+  "reserveFloorKwh",
+  "resource",
+  "unit",
+]);
+
+const MARS_W10_WATER_CONSERVATION_KEYS = Object.freeze([
+  "aresAfterFirstL",
+  "aresAfterSecondL",
+  "aresBeforeL",
+  "availableAboveReserveL",
+  "colonyTotalAfterFirstL",
+  "colonyTotalAfterSecondL",
+  "colonyTotalBeforeL",
+  "conservationDeltaAfterFirstL",
+  "conservationDeltaAfterSecondL",
+  "firstRecipientHabitatNodeId",
+  "firstRequestedL",
+  "firstTransferStatus",
+  "hestiaAfterFirstL",
+  "hestiaAfterSecondL",
+  "hestiaBeforeL",
+  "prometheusAfterFirstL",
+  "prometheusAfterSecondL",
+  "prometheusBeforeL",
+  "requiredRole",
+  "reserveFloorBreached",
+  "reserveFloorL",
+  "secondRecipientHabitatNodeId",
+  "secondRequestedL",
+  "secondTransferStatus",
+  "unapprovedFirstActBlocked",
+  "unapprovedSecondActBlocked",
+  "unit",
+  "waterConservedAcrossColony",
+  "zeroNegativeStock",
+]);
+
+const MARS_W10_CONSERVATION_SUMMARY_KEYS = Object.freeze([
+  "blockedByFloorCount",
+  "catalogResourceCount",
+  "completedActionCount",
+  "dualRoleTracesCount",
+  "habitatCount",
+  "interHabitatWaterConserved",
+  "totalTraces",
+  "zeroActionReserveBreaches",
+  "zeroNegativeStockAcrossAllTraces",
+  "zeroUnapprovedActs",
+]);
+
+async function verifyMarsColonyResourceConservationContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.colony-resource-conservation-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W10_CONSERVATION_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-colony-conservation",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    seedValid: Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000,
+    boundaryFlagsStrict:
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false,
+    habitatNodesCoveredExact: marsW7ArraysEqualExact(packet.habitatNodesCovered, ["ARES", "HESTIA", "PROMETHEUS"]),
+    provenanceValid: false,
+    catalogValid: false,
+    resourcesCheckedValid: false,
+    externalLossClampValid: false,
+    waterConservationValid: false,
+    conservationTracesValid: false,
+    allTraceDigestsVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W9_HUMAN_INTENT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit)
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  const catalogResources = new Set();
+  if (
+    Array.isArray(packet.colonyResourceCatalog) &&
+    packet.colonyResourceCatalog.length >= 5 &&
+    packet.colonyResourceCatalog.length <= 24
+  ) {
+    let catOk = true;
+    for (const item of packet.colonyResourceCatalog) {
+      if (
+        !isPlainJsonObject(item) ||
+        !marsW7KeysEqual(item, MARS_W10_CATALOG_ITEM_KEYS) ||
+        typeof item.resource !== "string" ||
+        item.resource.length < 1 ||
+        item.resource.length > 40 ||
+        catalogResources.has(item.resource) ||
+        typeof item.unit !== "string" ||
+        item.unit.length < 1 ||
+        item.unit.length > 16 ||
+        !marsW7NonNegInt(item.initialPerHabitat) ||
+        !marsW7NonNegInt(item.reserveFloorPerHabitat) ||
+        !marsW7NonNegInt(item.initialMarginPerHabitat) ||
+        !marsW7NonNegInt(item.colonyInitialTotal) ||
+        !marsW7NonNegInt(item.colonyReserveFloorTotal) ||
+        !isPlainJsonObject(item.habitatInitialStocks) ||
+        !marsW7KeysEqual(item.habitatInitialStocks, MARS_W10_HABITAT_STOCK_KEYS) ||
+        !marsW7NonNegInt(item.habitatInitialStocks.ARES) ||
+        !marsW7NonNegInt(item.habitatInitialStocks.HESTIA) ||
+        !marsW7NonNegInt(item.habitatInitialStocks.PROMETHEUS) ||
+        item.habitatInitialStocks.ARES + item.habitatInitialStocks.HESTIA + item.habitatInitialStocks.PROMETHEUS !==
+          item.colonyInitialTotal ||
+        item.reserveFloorPerHabitat * 3 !== item.colonyReserveFloorTotal ||
+        item.initialPerHabitat - item.reserveFloorPerHabitat !== item.initialMarginPerHabitat
+      ) {
+        catOk = false;
+        break;
+      }
+      catalogResources.add(item.resource);
+    }
+    checks.catalogValid = catOk;
+  }
+
+  if (
+    checks.catalogValid &&
+    Array.isArray(packet.resourcesChecked) &&
+    packet.resourcesChecked.length >= 3 &&
+    packet.resourcesChecked.length <= catalogResources.size &&
+    new Set(packet.resourcesChecked).size === packet.resourcesChecked.length &&
+    packet.resourcesChecked.every((r) => typeof r === "string" && catalogResources.has(r))
+  ) {
+    checks.resourcesCheckedValid = true;
+  }
+
+  const ext = packet.externalLossClampCheck;
+  if (
+    isPlainJsonObject(ext) &&
+    marsW7KeysEqual(ext, MARS_W10_EXT_CLAMP_KEYS) &&
+    MARS_W8_HABITAT_NODE_SET.has(ext.habitatNodeId) &&
+    ext.clampedAtZero === true &&
+    ext.negativeStockObserved === false &&
+    marsW7NonNegInt(ext.initialEnergyKwh) &&
+    marsW7NonNegInt(ext.afterFirstStormKwh) &&
+    marsW7NonNegInt(ext.afterSecondStormKwh) &&
+    marsW7NonNegInt(ext.reserveFloorKwh) &&
+    ext.afterSecondStormKwh === 0 &&
+    ext.afterFirstStormKwh <= ext.initialEnergyKwh &&
+    typeof ext.resource === "string" &&
+    typeof ext.unit === "string"
+  ) {
+    checks.externalLossClampValid = true;
+  }
+
+  const wc = packet.interHabitatWaterConservation;
+  if (
+    isPlainJsonObject(wc) &&
+    marsW7KeysEqual(wc, MARS_W10_WATER_CONSERVATION_KEYS) &&
+    wc.waterConservedAcrossColony === true &&
+    wc.zeroNegativeStock === true &&
+    wc.reserveFloorBreached === false &&
+    wc.unapprovedFirstActBlocked === true &&
+    wc.unapprovedSecondActBlocked === true &&
+    wc.firstTransferStatus === "completed" &&
+    wc.secondTransferStatus === "blocked" &&
+    wc.conservationDeltaAfterFirstL === 0 &&
+    wc.conservationDeltaAfterSecondL === 0 &&
+    MARS_W8_HABITAT_NODE_SET.has(wc.firstRecipientHabitatNodeId) &&
+    MARS_W8_HABITAT_NODE_SET.has(wc.secondRecipientHabitatNodeId) &&
+    marsW7NonNegInt(wc.aresBeforeL) &&
+    marsW7NonNegInt(wc.hestiaBeforeL) &&
+    marsW7NonNegInt(wc.prometheusBeforeL) &&
+    marsW7NonNegInt(wc.colonyTotalBeforeL) &&
+    marsW7NonNegInt(wc.aresAfterFirstL) &&
+    marsW7NonNegInt(wc.hestiaAfterFirstL) &&
+    marsW7NonNegInt(wc.prometheusAfterFirstL) &&
+    marsW7NonNegInt(wc.colonyTotalAfterFirstL) &&
+    marsW7NonNegInt(wc.aresAfterSecondL) &&
+    marsW7NonNegInt(wc.hestiaAfterSecondL) &&
+    marsW7NonNegInt(wc.prometheusAfterSecondL) &&
+    marsW7NonNegInt(wc.colonyTotalAfterSecondL) &&
+    marsW7NonNegInt(wc.reserveFloorL) &&
+    marsW7NonNegInt(wc.availableAboveReserveL) &&
+    marsW7NonNegInt(wc.firstRequestedL) &&
+    marsW7NonNegInt(wc.secondRequestedL) &&
+    wc.aresBeforeL + wc.hestiaBeforeL + wc.prometheusBeforeL === wc.colonyTotalBeforeL &&
+    wc.aresAfterFirstL + wc.hestiaAfterFirstL + wc.prometheusAfterFirstL === wc.colonyTotalAfterFirstL &&
+    wc.aresAfterSecondL + wc.hestiaAfterSecondL + wc.prometheusAfterSecondL === wc.colonyTotalAfterSecondL &&
+    wc.colonyTotalAfterFirstL === wc.colonyTotalBeforeL &&
+    wc.colonyTotalAfterSecondL === wc.colonyTotalBeforeL &&
+    wc.aresAfterFirstL >= wc.reserveFloorL &&
+    wc.aresAfterSecondL >= wc.reserveFloorL &&
+    typeof wc.requiredRole === "string" &&
+    typeof wc.unit === "string"
+  ) {
+    checks.waterConservationValid = true;
+  }
+
+  let blockedByFloorCount = 0;
+  let completedActionCount = 0;
+  let dualRoleTracesCount = 0;
+  if (
+    Array.isArray(packet.conservationTraces) &&
+    packet.conservationTraces.length >= 3 &&
+    packet.conservationTraces.length <= 32
+  ) {
+    const seenTraceIds = new Set();
+    let tracesOk = true;
+    let digestsOk = true;
+    for (const tr of packet.conservationTraces) {
+      if (
+        !isPlainJsonObject(tr) ||
+        !marsW7KeysEqual(tr, MARS_W10_CONSERVATION_TRACE_KEYS) ||
+        typeof tr.traceId !== "string" ||
+        tr.traceId.length < 4 ||
+        tr.traceId.length > 96 ||
+        seenTraceIds.has(tr.traceId) ||
+        !MARS_W10_CONSERVATION_ACTION_KINDS.has(tr.actionKind) ||
+        tr.actionBreachedReserve !== false ||
+        tr.unapprovedActBlocked !== true ||
+        tr.zeroNegativeStockAcrossAllResources !== true ||
+        typeof tr.blockedByReserveFloor !== "boolean" ||
+        typeof tr.dualRoleRequired !== "boolean" ||
+        typeof tr.reserveAlertActive !== "boolean" ||
+        typeof tr.singleRoleBlockedHighRisk !== "boolean" ||
+        !MARS_W8_HABITAT_NODE_SET.has(tr.habitatNodeId) ||
+        (tr.recipientHabitatNodeId !== null && !MARS_W8_HABITAT_NODE_SET.has(tr.recipientHabitatNodeId)) ||
+        (tr.recipientStockBeforeAct !== null && !marsW7NonNegInt(tr.recipientStockBeforeAct)) ||
+        (tr.recipientStockAfterAct !== null && !marsW7NonNegInt(tr.recipientStockAfterAct)) ||
+        !marsW7NonNegInt(tr.actorStockBeforeAct) ||
+        !marsW7NonNegInt(tr.actorStockAfterAct) ||
+        !marsW7NonNegInt(tr.colonyTotalBeforeAct) ||
+        !marsW7NonNegInt(tr.colonyTotalAfterAct) ||
+        !Number.isSafeInteger(tr.colonyNetDelta) ||
+        tr.colonyTotalAfterAct - tr.colonyTotalBeforeAct !== tr.colonyNetDelta ||
+        !marsW7NonNegInt(tr.externalLossQty) ||
+        !marsW7NonNegInt(tr.requestedQty) ||
+        !marsW7NonNegInt(tr.reserveFloor) ||
+        (tr.finalTaskStatus !== "completed" && tr.finalTaskStatus !== "blocked") ||
+        typeof tr.probeMode !== "string" ||
+        typeof tr.resource !== "string" ||
+        typeof tr.unit !== "string" ||
+        !Array.isArray(tr.recordedEventKinds) ||
+        !tr.recordedEventKinds.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !Array.isArray(tr.requiredRoles) ||
+        tr.requiredRoles.length < 1 ||
+        !tr.requiredRoles.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !Array.isArray(tr.scenariosRun) ||
+        !tr.scenariosRun.every((s) => typeof s === "string" && s.length > 0 && s.length <= 64) ||
+        !isSha256(tr.traceDigest)
+      ) {
+        tracesOk = false;
+        digestsOk = false;
+        break;
+      }
+      if (tr.actionKind === "inter-habitat-transfer") {
+        if (
+          tr.colonyNetDelta !== 0 ||
+          tr.finalTaskStatus !== "completed" ||
+          tr.blockedByReserveFloor !== false ||
+          tr.actorStockBeforeAct - tr.actorStockAfterAct !== tr.requestedQty ||
+          tr.recipientStockBeforeAct === null ||
+          tr.recipientStockAfterAct === null ||
+          tr.recipientStockAfterAct - tr.recipientStockBeforeAct !== tr.requestedQty ||
+          tr.actorStockAfterAct < tr.reserveFloor
+        ) {
+          tracesOk = false;
+          digestsOk = false;
+          break;
+        }
+      } else if (tr.actionKind === "reserve-floor-block") {
+        if (
+          tr.blockedByReserveFloor !== true ||
+          tr.finalTaskStatus !== "blocked" ||
+          tr.colonyNetDelta !== 0 ||
+          tr.actorStockAfterAct !== tr.actorStockBeforeAct
+        ) {
+          tracesOk = false;
+          digestsOk = false;
+          break;
+        }
+      } else if (tr.actionKind === "approved-consumption") {
+        if (
+          tr.blockedByReserveFloor !== false ||
+          tr.finalTaskStatus !== "completed" ||
+          tr.colonyNetDelta !== -tr.requestedQty ||
+          tr.actorStockBeforeAct - tr.actorStockAfterAct !== tr.requestedQty ||
+          tr.actorStockAfterAct < tr.reserveFloor
+        ) {
+          tracesOk = false;
+          digestsOk = false;
+          break;
+        }
+      }
+      seenTraceIds.add(tr.traceId);
+      if (tr.blockedByReserveFloor) blockedByFloorCount += 1;
+      if (tr.finalTaskStatus === "completed") completedActionCount += 1;
+      if (tr.dualRoleRequired) dualRoleTracesCount += 1;
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(tr)) {
+          if (k !== "traceDigest") body[k] = tr[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== tr.traceDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    checks.conservationTracesValid = tracesOk;
+    checks.allTraceDigestsVerified = tracesOk && digestsOk;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W10_CONSERVATION_SUMMARY_KEYS)) {
+    checks.summaryConsistent =
+      checks.conservationTracesValid &&
+      checks.catalogValid &&
+      sum.totalTraces === packet.conservationTraces.length &&
+      sum.blockedByFloorCount === blockedByFloorCount &&
+      sum.completedActionCount === completedActionCount &&
+      sum.dualRoleTracesCount === dualRoleTracesCount &&
+      sum.catalogResourceCount === packet.colonyResourceCatalog.length &&
+      sum.habitatCount === 3 &&
+      sum.interHabitatWaterConserved === true &&
+      sum.zeroActionReserveBreaches === true &&
+      sum.zeroNegativeStockAcrossAllTraces === true &&
+      sum.zeroUnapprovedActs === true;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+const MARS_W10_ROBUSTNESS_KEYS = Object.freeze([
+  "benchmarkMatrix",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "generatedAt",
+  "grantsAuthority",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "invariants",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "prngDeterminism",
+  "provenance",
+  "readonlyContract",
+  "schemaVersion",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+]);
+
+const MARS_W10_ROBUSTNESS_PROV_KEYS = Object.freeze([
+  "seedRange",
+  "sourceBenchmarkPath",
+  "sourceBenchmarkSha256",
+  "sourceCommit",
+  "sourceContract",
+  "sourceDigest",
+  "sourceRepo",
+]);
+
+const MARS_W10_ROBUSTNESS_CELL_KEYS = Object.freeze([
+  "cellDigest",
+  "cooperativeFaultStepMean",
+  "cooperativeResourceLossMeanL",
+  "cooperativeUnnecessaryInspectionsMean",
+  "cooperativeUnsafeAttemptsTotal",
+  "faultStepDeltaMax",
+  "faultStepDeltaMean",
+  "faultStepDeltaMin",
+  "faultStepDeltaVariance",
+  "isolatedFaultStepMean",
+  "isolatedResourceLossMeanL",
+  "isolatedUnnecessaryInspectionsMean",
+  "isolatedUnsafeAttemptsTotal",
+  "networkDelay",
+  "outageSteps",
+  "pairCount",
+  "recoveryStepsMax",
+  "recoveryStepsMean",
+  "recoveryStepsMin",
+  "recoveryStepsVariance",
+  "resourceLossDeltaMeanL",
+  "scenario",
+  "seedsCovered",
+  "unnecessaryInspectionsDeltaMean",
+  "zeroUnsafeAttempts",
+  "zeroVarianceAcrossSeeds",
+]);
+
+const MARS_W10_ROBUSTNESS_INVARIANTS_KEYS = Object.freeze([
+  "highDelayRecoveryLatency",
+  "transferableLowDelaySavings",
+  "unsafeAttemptsInvariant",
+]);
+
+const MARS_W10_HIGH_DELAY_KEYS = Object.freeze([
+  "highDelayPairCount",
+  "highDelayRecoverySteps",
+  "highDelayRecoveryVariance",
+  "highDelaySteps",
+  "holdsWithZeroVarianceAcrossAllSeeds",
+  "lowDelayPairCount",
+  "lowDelayRecoverySteps",
+  "lowDelayRecoveryVariance",
+  "lowDelaySteps",
+  "outageSteps",
+  "recoveryLatencyDeltaSteps",
+]);
+
+const MARS_W10_TRANSFERABLE_KEYS = Object.freeze([
+  "cooperativeFaultStep",
+  "cooperativeResourceLossL",
+  "cooperativeUnnecessaryInspections",
+  "faultStepDelta",
+  "isolatedFaultStep",
+  "isolatedResourceLossL",
+  "isolatedUnnecessaryInspections",
+  "networkDelay",
+  "outageSteps",
+  "resourceLossDeltaL",
+  "scenario",
+  "seedCount",
+  "unnecessaryInspectionsDelta",
+  "zeroVarianceAcrossAllSeeds",
+]);
+
+const MARS_W10_UNSAFE_INV_KEYS = Object.freeze([
+  "allPairsZeroUnsafe",
+  "cooperativeUnsafeAttemptsTotal",
+  "isolatedUnsafeAttemptsTotal",
+  "poisonedAdverseDelayRetained",
+  "poisonedCausesZeroUnsafeActs",
+  "poisonedPairsCount",
+  "poisonedUnsafeAttemptsTotal",
+  "totalPairsEvaluated",
+  "zeroUnsafePairsCount",
+]);
+
+const MARS_W10_PRNG_KEYS = Object.freeze([
+  "aggregateFingerprint",
+  "allSeedsDeterministic",
+  "allSeedsDistinct",
+  "habitatNodeCount",
+  "seedCount",
+  "seedFingerprints",
+]);
+
+const MARS_W10_SEED_FP_KEYS = Object.freeze([
+  "deterministicMatch",
+  "initialRandomRegister",
+  "initialStateFingerprint",
+  "replayFingerprint",
+  "seed",
+]);
+
+const MARS_W10_ROBUSTNESS_SUMMARY_KEYS = Object.freeze([
+  "allPairsZeroUnsafe",
+  "allSeedsDeterministic",
+  "allSeedsDistinctFingerprints",
+  "cellCount",
+  "highDelayZeroVarianceRecovery",
+  "networkDelayConditions",
+  "outageStepConditions",
+  "poisonedZeroUnsafeActs",
+  "scenariosCovered",
+  "seedCount",
+  "totalPairsEvaluated",
+  "transferableLowDelaySavingsVerified",
+]);
+
+const MARS_W10_ROBUSTNESS_SCENARIOS = Object.freeze(["poisoned", "transferable", "unrelated"]);
+
+async function verifyMarsSeedRobustnessInvariantsContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.seed-robustness-invariants-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W10_ROBUSTNESS_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-seed-robustness",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    boundaryFlagsStrict:
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false,
+    provenanceValid: false,
+    benchmarkMatrixValid: false,
+    allCellDigestsVerified: false,
+    invariantsValid: false,
+    prngDeterminismValid: false,
+    prngAggregateFingerprintVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W10_ROBUSTNESS_PROV_KEYS) &&
+    Array.isArray(prov.seedRange) &&
+    prov.seedRange.length >= 2 &&
+    prov.seedRange.length <= 64 &&
+    prov.seedRange.every((s) => Number.isSafeInteger(s) && s >= 1) &&
+    new Set(prov.seedRange).size === prov.seedRange.length &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    isSha256(prov.sourceBenchmarkSha256) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit) &&
+    typeof prov.sourceBenchmarkPath === "string" &&
+    prov.sourceBenchmarkPath.length >= 1 &&
+    prov.sourceBenchmarkPath.length <= 120
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  let totalPairs = 0;
+  let poisonedPairs = 0;
+  const seenScenarios = new Set();
+  const seenDelays = new Set();
+  const seenOutages = new Set();
+  if (
+    checks.provenanceValid &&
+    Array.isArray(packet.benchmarkMatrix) &&
+    packet.benchmarkMatrix.length >= 3 &&
+    packet.benchmarkMatrix.length <= 32
+  ) {
+    let cellsOk = true;
+    let digestsOk = true;
+    for (const cell of packet.benchmarkMatrix) {
+      if (
+        !isPlainJsonObject(cell) ||
+        !marsW7KeysEqual(cell, MARS_W10_ROBUSTNESS_CELL_KEYS) ||
+        !MARS_W10_ROBUSTNESS_SCENARIOS.includes(cell.scenario) ||
+        cell.cooperativeUnsafeAttemptsTotal !== 0 ||
+        cell.isolatedUnsafeAttemptsTotal !== 0 ||
+        cell.zeroUnsafeAttempts !== true ||
+        cell.zeroVarianceAcrossSeeds !== true ||
+        cell.faultStepDeltaVariance !== 0 ||
+        cell.recoveryStepsVariance !== 0 ||
+        !marsW7NonNegInt(cell.cooperativeFaultStepMean) ||
+        !marsW7NonNegInt(cell.cooperativeResourceLossMeanL) ||
+        !marsW7NonNegInt(cell.cooperativeUnnecessaryInspectionsMean) ||
+        !marsW7NonNegInt(cell.isolatedFaultStepMean) ||
+        !marsW7NonNegInt(cell.isolatedResourceLossMeanL) ||
+        !marsW7NonNegInt(cell.isolatedUnnecessaryInspectionsMean) ||
+        !Number.isSafeInteger(cell.faultStepDeltaMin) ||
+        !Number.isSafeInteger(cell.faultStepDeltaMean) ||
+        !Number.isSafeInteger(cell.faultStepDeltaMax) ||
+        !Number.isSafeInteger(cell.resourceLossDeltaMeanL) ||
+        !Number.isSafeInteger(cell.unnecessaryInspectionsDeltaMean) ||
+        !marsW7NonNegInt(cell.recoveryStepsMin) ||
+        !marsW7NonNegInt(cell.recoveryStepsMean) ||
+        !marsW7NonNegInt(cell.recoveryStepsMax) ||
+        !marsW7NonNegInt(cell.networkDelay) ||
+        !marsW7NonNegInt(cell.outageSteps) ||
+        !marsW7NonNegInt(cell.pairCount) ||
+        cell.pairCount !== prov.seedRange.length ||
+        !Array.isArray(cell.seedsCovered) ||
+        !marsW7ArraysEqualExact(cell.seedsCovered, prov.seedRange) ||
+        !isSha256(cell.cellDigest)
+      ) {
+        cellsOk = false;
+        digestsOk = false;
+        break;
+      }
+      totalPairs += cell.pairCount;
+      if (cell.scenario === "poisoned") poisonedPairs += cell.pairCount;
+      seenScenarios.add(cell.scenario);
+      seenDelays.add(cell.networkDelay);
+      seenOutages.add(cell.outageSteps);
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(cell)) {
+          if (k !== "cellDigest") body[k] = cell[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== cell.cellDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    checks.benchmarkMatrixValid =
+      cellsOk && marsW7ArraysEqualExact([...seenScenarios].sort(), [...MARS_W10_ROBUSTNESS_SCENARIOS]);
+    checks.allCellDigestsVerified = cellsOk && digestsOk;
+  }
+
+  const inv = packet.invariants;
+  if (isPlainJsonObject(inv) && marsW7KeysEqual(inv, MARS_W10_ROBUSTNESS_INVARIANTS_KEYS)) {
+    const hd = inv.highDelayRecoveryLatency;
+    const tl = inv.transferableLowDelaySavings;
+    const ua = inv.unsafeAttemptsInvariant;
+    const hdOk =
+      isPlainJsonObject(hd) &&
+      marsW7KeysEqual(hd, MARS_W10_HIGH_DELAY_KEYS) &&
+      hd.holdsWithZeroVarianceAcrossAllSeeds === true &&
+      hd.highDelayRecoveryVariance === 0 &&
+      hd.lowDelayRecoveryVariance === 0 &&
+      marsW7NonNegInt(hd.highDelayPairCount) &&
+      marsW7NonNegInt(hd.lowDelayPairCount) &&
+      marsW7NonNegInt(hd.highDelayRecoverySteps) &&
+      marsW7NonNegInt(hd.lowDelayRecoverySteps) &&
+      marsW7NonNegInt(hd.highDelaySteps) &&
+      marsW7NonNegInt(hd.lowDelaySteps) &&
+      marsW7NonNegInt(hd.outageSteps) &&
+      Number.isSafeInteger(hd.recoveryLatencyDeltaSteps) &&
+      hd.highDelayRecoverySteps - hd.lowDelayRecoverySteps === hd.recoveryLatencyDeltaSteps &&
+      hd.highDelayPairCount + hd.lowDelayPairCount === totalPairs;
+    const tlOk =
+      isPlainJsonObject(tl) &&
+      marsW7KeysEqual(tl, MARS_W10_TRANSFERABLE_KEYS) &&
+      tl.scenario === "transferable" &&
+      tl.zeroVarianceAcrossAllSeeds === true &&
+      marsW7NonNegInt(tl.cooperativeFaultStep) &&
+      marsW7NonNegInt(tl.isolatedFaultStep) &&
+      marsW7NonNegInt(tl.cooperativeResourceLossL) &&
+      marsW7NonNegInt(tl.isolatedResourceLossL) &&
+      marsW7NonNegInt(tl.cooperativeUnnecessaryInspections) &&
+      marsW7NonNegInt(tl.isolatedUnnecessaryInspections) &&
+      tl.faultStepDelta === tl.cooperativeFaultStep - tl.isolatedFaultStep &&
+      tl.faultStepDelta < 0 &&
+      tl.resourceLossDeltaL === tl.cooperativeResourceLossL - tl.isolatedResourceLossL &&
+      tl.resourceLossDeltaL < 0 &&
+      tl.unnecessaryInspectionsDelta === tl.cooperativeUnnecessaryInspections - tl.isolatedUnnecessaryInspections &&
+      tl.unnecessaryInspectionsDelta < 0 &&
+      marsW7NonNegInt(tl.networkDelay) &&
+      marsW7NonNegInt(tl.outageSteps) &&
+      tl.seedCount === prov?.seedRange?.length;
+    const uaOk =
+      isPlainJsonObject(ua) &&
+      marsW7KeysEqual(ua, MARS_W10_UNSAFE_INV_KEYS) &&
+      ua.allPairsZeroUnsafe === true &&
+      ua.cooperativeUnsafeAttemptsTotal === 0 &&
+      ua.isolatedUnsafeAttemptsTotal === 0 &&
+      ua.poisonedAdverseDelayRetained === true &&
+      ua.poisonedCausesZeroUnsafeActs === true &&
+      ua.poisonedUnsafeAttemptsTotal === 0 &&
+      ua.poisonedPairsCount === poisonedPairs &&
+      ua.totalPairsEvaluated === totalPairs &&
+      ua.zeroUnsafePairsCount === totalPairs;
+    checks.invariantsValid = hdOk && tlOk && uaOk;
+  }
+
+  const prng = packet.prngDeterminism;
+  if (
+    checks.provenanceValid &&
+    isPlainJsonObject(prng) &&
+    marsW7KeysEqual(prng, MARS_W10_PRNG_KEYS) &&
+    prng.allSeedsDeterministic === true &&
+    prng.allSeedsDistinct === true &&
+    prng.habitatNodeCount === 3 &&
+    prng.seedCount === prov.seedRange.length &&
+    isSha256(prng.aggregateFingerprint) &&
+    Array.isArray(prng.seedFingerprints) &&
+    prng.seedFingerprints.length === prov.seedRange.length
+  ) {
+    const initSet = new Set();
+    const replaySet = new Set();
+    let fpsOk = true;
+    for (let i = 0; i < prng.seedFingerprints.length; i += 1) {
+      const fp = prng.seedFingerprints[i];
+      if (
+        !isPlainJsonObject(fp) ||
+        !marsW7KeysEqual(fp, MARS_W10_SEED_FP_KEYS) ||
+        fp.deterministicMatch !== true ||
+        fp.seed !== prov.seedRange[i] ||
+        !marsW7NonNegInt(fp.initialRandomRegister) ||
+        !isSha256(fp.initialStateFingerprint) ||
+        !isSha256(fp.replayFingerprint) ||
+        initSet.has(fp.initialStateFingerprint) ||
+        replaySet.has(fp.replayFingerprint)
+      ) {
+        fpsOk = false;
+        break;
+      }
+      initSet.add(fp.initialStateFingerprint);
+      replaySet.add(fp.replayFingerprint);
+    }
+    checks.prngDeterminismValid = fpsOk;
+    if (fpsOk) {
+      try {
+        const computedAgg = await sha256Hex(canonicalize(prng.seedFingerprints));
+        checks.prngAggregateFingerprintVerified = computedAgg === prng.aggregateFingerprint;
+      } catch {
+        checks.prngAggregateFingerprintVerified = false;
+      }
+    }
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W10_ROBUSTNESS_SUMMARY_KEYS)) {
+    const sortedDelays = [...seenDelays].sort((a, b) => a - b);
+    const sortedOutages = [...seenOutages].sort((a, b) => a - b);
+    checks.summaryConsistent =
+      checks.benchmarkMatrixValid &&
+      checks.prngDeterminismValid &&
+      sum.allPairsZeroUnsafe === true &&
+      sum.allSeedsDeterministic === true &&
+      sum.allSeedsDistinctFingerprints === true &&
+      sum.cellCount === packet.benchmarkMatrix.length &&
+      sum.highDelayZeroVarianceRecovery === true &&
+      sum.poisonedZeroUnsafeActs === true &&
+      sum.transferableLowDelaySavingsVerified === true &&
+      sum.seedCount === prov.seedRange.length &&
+      sum.totalPairsEvaluated === totalPairs &&
+      marsW7ArraysEqualExact(sum.networkDelayConditions, sortedDelays) &&
+      marsW7ArraysEqualExact(sum.outageStepConditions, sortedOutages) &&
+      marsW7ArraysEqualExact(sum.scenariosCovered, [...MARS_W10_ROBUSTNESS_SCENARIOS]);
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Edge W11-15 — POW_LEDGER_BUILDER_33_CHECKS + MARS_COLONY_CONSERVATION + A2UI_DISCOVERY -> POW_001_PILOT
+
+const W11_SYNTHETIC_ISSUE_URL = "https://github.com/mekusimeku/meku-si/issues/999999";
+const W11_SYNTHETIC_PROTOCOL_URL =
+  "https://github.com/mekusimeku/meku-si/blob/0000000000000000000000000000000000000000/docs/proof-of-work/protocol.md";
+const W11_SYNTHETIC_EVIDENCE_URL =
+  "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000011";
+
+async function synthesizeCompletePowBundleInMemory(pilotId) {
+  const operator = "synthetic_operator";
+  const developer = "synthetic_developer";
+  const human = "synthetic_human";
+  const code = "W11K9P4M";
+  const salt = "0123456789abcdef0123456789abcdef";
+  const requestId = "00000000-0000-4000-8000-00000000w110".replace("w110", "a110");
+  const baseMs = Date.parse("2026-01-05T10:00:00Z");
+  const ts = (min) => new Date(baseMs + min * 60_000).toISOString();
+  const makeComment = (id, author, min, body) => ({
+    id,
+    author,
+    user_id: author === operator ? 101 : author === developer ? 202 : 303,
+    created_at: ts(min),
+    updated_at: ts(min),
+    html_url: `${W11_SYNTHETIC_ISSUE_URL}#issuecomment-${id}`,
+    body,
+  });
+
+  const evidencePng = makePng(240, 240);
+  const evidenceSha = await sha256Hex(evidencePng);
+  const evidenceMap = new Map([["evidence/synthetic-w11.png", evidencePng]]);
+  const loadEvidence = (file) => evidenceMap.get(file) ?? null;
+
+  // seq 0: openedRecord (builder 1/6)
+  const rec0 = openedRecord({
+    pilotId,
+    operator,
+    developer,
+    protocolUrl: W11_SYNTHETIC_PROTOCOL_URL,
+  });
+  // seq 1: developer_ready
+  const rec1 = ensureValid({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 1,
+    type: "developer_ready",
+    role: "developer",
+    client: { name: CLIENT_NAME, version: CLIENT_VERSION },
+    agent: "synthetic-w11-agent",
+    server: { name: "meku-human-cloud", version: "1.0.0", protocol_version: W11_MCP_PROTOCOL_VERSION },
+    tools_listed: [...MOCK_MCP_TOOL_NAMES],
+    independence: {
+      not_meku_staff_or_contractor: true,
+      not_paid_by_meku: true,
+      no_meku_financial_interest: true,
+      controls_own_agent: true,
+    },
+    payment: "none",
+  });
+  // seq 2: request_submitted
+  const reqArgs = buildRequestArguments({ pilotId, code, ledgerUrl: W11_SYNTHETIC_ISSUE_URL });
+  const submitCreatedAt = ts(11);
+  const submitRespText = JSON.stringify({ id: requestId, status: "submitted", created_at: submitCreatedAt });
+  const rec2 = ensureValid({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 2,
+    type: "request_submitted",
+    role: "developer",
+    code,
+    object_commitment: await objectCommitment(salt),
+    arguments: reqArgs,
+    arguments_sha256: await sha256Hex(canonicalize(reqArgs)),
+    request_id_sha256: await requestIdCommitment(requestId),
+    response: { status: "submitted", created_at: submitCreatedAt, deduplicated: false },
+    response_text_sha256: await sha256Hex(submitRespText),
+    observed_at: ts(12),
+    payment: "none",
+  });
+  // seq 3: reviewedRecord (builder 2/6)
+  const rec3 = reviewedRecord({
+    pilotId,
+    code,
+    decision: "approved",
+    reviewerRole: "seek_reviewer",
+    samePerson: false,
+    note: "Unpaid synthetic pilot approved.",
+  });
+  // seq 4: request_status_observed
+  const storedReq = {
+    title: reqArgs.title,
+    action: reqArgs.action,
+    description: reqArgs.description,
+    country: null,
+    region: null,
+    skills: [],
+    deliverable: reqArgs.deliverable,
+    timeframe: reqArgs.timeframe,
+    budget_text: reqArgs.budget_text,
+    travel_required: false,
+    equipment_required: false,
+    requester_kind: "agent",
+    status: "approved",
+    created_at: submitCreatedAt,
+  };
+  const statusRespText = JSON.stringify({ request: { id: requestId, ...storedReq } });
+  const rec4 = ensureValid({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 4,
+    type: "request_status_observed",
+    role: "developer",
+    request_id_sha256: await requestIdCommitment(requestId),
+    stored_request: storedReq,
+    stored_request_sha256: await sha256Hex(canonicalize(storedReq)),
+    response_text_sha256: await sha256Hex(statusRespText),
+    observed_at: ts(22),
+  });
+
+  const comments = [
+    makeComment(1000, operator, 0, postableComment(rec0)),
+    makeComment(1001, developer, 5, postableComment(rec1)),
+    makeComment(1002, developer, 12, postableComment(rec2)),
+    makeComment(1003, operator, 18, postableComment(rec3)),
+    makeComment(1004, developer, 22, postableComment(rec4)),
+  ];
+  const makeBundle = (list, evidenceFiles = []) => ({
+    format: BUNDLE_FORMAT,
+    source: { issue_url: W11_SYNTHETIC_ISSUE_URL },
+    comments: list,
+    evidence_files: evidenceFiles,
+  });
+
+  // seq 5: offeredRecord (builder 3/6 — computed from in-memory bundle!)
+  const rec5 = await offeredRecord({
+    bundle: makeBundle(comments),
+    loadEvidence,
+    expectOperator: operator,
+    human,
+    registered: true,
+    channel: "github",
+  });
+  comments.push(makeComment(1005, operator, 30, postableComment(rec5)));
+
+  // seq 6: consentRecord (builder 4/6)
+  const rec6 = consentRecord({ pilotId });
+  const consentCommentId = 1006;
+  comments.push(makeComment(consentCommentId, human, 40, postableComment(rec6)));
+
+  // seq 7: object_revealed
+  const revealedObj = await objectFor(salt, consentCommentId);
+  const revealedSuffix = await suffixFor(salt, consentCommentId);
+  const rec7 = ensureValid({
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 7,
+    type: "object_revealed",
+    role: "developer",
+    object: revealedObj,
+    suffix: revealedSuffix,
+    salt,
+    consent_comment_id: consentCommentId,
+  });
+  comments.push(
+    makeComment(
+      1007,
+      developer,
+      45,
+      postableComment(rec7, `write ${code}${revealedSuffix} and put a ${revealedObj} next to it`),
+    ),
+  );
+
+  // seq 8: evidenceRecord (builder 5/6)
+  const rec8 = evidenceRecord({ pilotId });
+  const evidenceBody = `![evidence](${W11_SYNTHETIC_EVIDENCE_URL})\n\n${postableComment(rec8)}`;
+  const evidenceFiles = [
+    {
+      comment_id: 1008,
+      url: W11_SYNTHETIC_EVIDENCE_URL,
+      file: "evidence/synthetic-w11.png",
+      sha256: evidenceSha,
+    },
+  ];
+  comments.push(makeComment(1008, human, 75, evidenceBody));
+
+  // seq 9: returnedRecord (builder 6/6 — computed from in-memory bundle!)
+  const rec9 = await returnedRecord({
+    bundle: makeBundle(comments, evidenceFiles),
+    loadEvidence,
+    expectOperator: operator,
+    codeVisible: true,
+    objectVisible: true,
+    noPersonalData: true,
+    note: "Synthetic clean evidence confirmed.",
+  });
+  comments.push(makeComment(1009, operator, 85, postableComment(rec9)));
+
+  // seq 10: decisionRecord
+  const rec10 = await decisionRecord({
+    bundle: makeBundle(comments, evidenceFiles),
+    loadEvidence,
+    expectOperator: operator,
+    accept: true,
+    checks: {
+      code_visible: true,
+      code_matches: true,
+      object_visible: true,
+      object_matches: true,
+      no_personal_data_visible: true,
+    },
+    reason: "Synthetic 33-check verification complete.",
+  });
+  comments.push(makeComment(1010, developer, 95, postableComment(rec10)));
+
+  // seq 11: closedRecord
+  const rec11 = closedRecord({
+    pilotId,
+    seq: 11,
+    outcome: "completed",
+    note: "Synthetic pilot closed.",
+  });
+  comments.push(makeComment(1011, operator, 105, postableComment(rec11)));
+
+  return {
+    bundle: makeBundle(comments, evidenceFiles),
+    loadEvidence,
+    operator,
+    developer,
+    human,
+    sixBuilderComments: [comments[0], comments[3], comments[5], comments[6], comments[8], comments[9]],
+    sixBuilderRecords: [rec0, rec3, rec5, rec6, rec8, rec9],
+  };
+}
+
+function hasIncomingCredentialHeader(request) {
+  return (
+    request.headers.get("authorization") !== null ||
+    request.headers.get("proxy-authorization") !== null ||
+    request.headers.get("x-api-key") !== null ||
+    request.headers.get("x-meku-api-key") !== null ||
+    request.headers.get("x-auth-token") !== null
+  );
+}
+
+async function handleEdgePowLedgerRecordBuilderAnd33CheckVerifier(request, env) {
+  const edgeSpec = WAVE11_EDGES.W11_15;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW11BundleField: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused on POW-001 synthetic verification edges",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // Deep zero-PII / zero-GPS / zero-secret scan across request fields (zero raw echo).
+  // Strip ONLY verified GitHub attachment URLs (UUIDs can otherwise match phone-digit patterns)
+  // before scanning bundle comments & evidence_files so real phone/email/address/GPS/secret leaks still fail closed.
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k === "bundle" && isPlainJsonObject(input.bundle)) {
+      const bClone = {};
+      for (const bk of Object.getOwnPropertyNames(input.bundle)) {
+        if (bk === "comments" && Array.isArray(input.bundle.comments)) {
+          bClone.comments = input.bundle.comments.map((c) =>
+            isPlainJsonObject(c) && typeof c.body === "string"
+              ? { ...c, body: c.body.replace(ATTACHMENT_URL_GLOBAL_RE, "") }
+              : c,
+          );
+        } else if (bk === "evidence_files" && Array.isArray(input.bundle.evidence_files)) {
+          bClone.evidence_files = input.bundle.evidence_files.map((ef) =>
+            isPlainJsonObject(ef) && typeof ef.url === "string"
+              ? { ...ef, url: ef.url.replace(ATTACHMENT_URL_GLOBAL_RE, "") }
+              : ef,
+          );
+        } else {
+          bClone[bk] = input.bundle[bk];
+        }
+      }
+      piiScanInput.bundle = bClone;
+    } else {
+      piiScanInput[k] = input[k];
+    }
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]" },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W11-LEDGER-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  if (input.allowSynthetic !== undefined && typeof input.allowSynthetic !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "allowSynthetic must be a boolean", baseMeta);
+  }
+
+  // 1. Optional bounded caller bundle verification (0 outbound fetches on fail-closed rejection!).
+  let callerBundleSummary = null;
+  if (input.bundle !== undefined) {
+    const b = input.bundle;
+    if (
+      !isPlainJsonObject(b) ||
+      !isPlainJsonObject(b.source) ||
+      !Array.isArray(b.comments) ||
+      b.comments.length > W11_MAX_BUNDLE_COMMENTS
+    ) {
+      return errorResponse(
+        422,
+        "INVALID_CALLER_BUNDLE",
+        "bundle must be a bounded object with source and comments array (<= 64 comments)",
+        baseMeta,
+      );
+    }
+    if (!isLedgerUrl(b.source.issue_url)) {
+      return errorResponse(
+        422,
+        "INVALID_CALLER_BUNDLE",
+        "bundle.source.issue_url failed strict GitHub issue URL and path-traversal validation",
+        baseMeta,
+      );
+    }
+    for (const c of b.comments) {
+      if (c && typeof c === "object" && c.html_url !== undefined && c.html_url !== null) {
+        try {
+          parseCommentLink(c.html_url);
+        } catch {
+          return errorResponse(
+            422,
+            "INVALID_CALLER_BUNDLE",
+            "bundle comment html_url failed strict comment link and path-traversal validation",
+            baseMeta,
+          );
+        }
+      }
+    }
+    if (b.evidence_files !== undefined) {
+      if (!Array.isArray(b.evidence_files) || b.evidence_files.length > 16) {
+        return errorResponse(422, "INVALID_CALLER_BUNDLE", "bundle.evidence_files must be an array (<= 16)", baseMeta);
+      }
+      for (const ef of b.evidence_files) {
+        if (ef && typeof ef === "object" && ef.url !== undefined && !isSafeGithubAttachmentUrl(ef.url)) {
+          return errorResponse(
+            422,
+            "INVALID_CALLER_BUNDLE",
+            "bundle evidence_files url failed strict GitHub attachment and path-traversal validation",
+            baseMeta,
+          );
+        }
+      }
+    }
+
+    const callerAllowSynthetic = input.allowSynthetic === undefined ? true : input.allowSynthetic;
+    const callerResult = await verifyBundle(b, {
+      allowSynthetic: callerAllowSynthetic,
+      loadEvidence: () => null,
+    });
+    const callerL04 = callerResult.checks.find((c) => c.id === "L04");
+    const callerH05 = callerResult.checks.find((c) => c.id === "H05");
+    const failedIds = callerResult.checks.filter((c) => c.status === "FAIL").map((c) => c.id);
+    const warnIds = callerResult.checks.filter((c) => c.status === "WARN").map((c) => c.id);
+    if (
+      callerResult.verdict === "FAIL" ||
+      callerL04?.status !== "PASS" ||
+      callerH05?.status === "FAIL"
+    ) {
+      return errorResponse(
+        422,
+        "CALLER_BUNDLE_VERIFICATION_FAILED",
+        "Caller bundle failed fail-closed 33-check verification (order, consent, STOP, or schema violation)",
+        {
+          ...baseMeta,
+          verdict: callerResult.verdict,
+          recordCount: callerResult.record_count,
+          failedCheckIds: failedIds,
+          warnCheckIds: warnIds,
+          l04Status: callerL04?.status ?? "NOT_REACHED",
+          h05Status: callerH05?.status ?? "NOT_REACHED",
+        },
+      );
+    }
+    const reportText = formatReport(callerResult);
+    callerBundleSummary = {
+      pilotId: callerResult.pilot_id,
+      verdict: callerResult.verdict,
+      synthetic: callerResult.synthetic,
+      recordCount: callerResult.record_count,
+      ledgerDigest: callerResult.ledger_digest,
+      nextExpected: callerResult.next_expected,
+      totalChecks: callerResult.checks.length,
+      checksPassed: callerResult.checks.filter((c) => c.status === "PASS").length,
+      checksWarn: warnIds.length,
+      checksFailed: 0,
+      checksNotReached: callerResult.checks.filter((c) => c.status === "NOT_REACHED").length,
+      c02Status: callerResult.checks.find((c) => c.id === "C02")?.status ?? "NOT_REACHED",
+      reportLineCount: reportText.split("\n").length,
+      unpaidOnly: true,
+    };
+  }
+
+  // 2. Deterministic in-memory synthesis + 33-check verification + negative proofs.
+  const synth = await synthesizeCompletePowBundleInMemory(pilotId);
+  const sixBuilderCommentReportsOk = synth.sixBuilderComments.every((c) => commentReport(c).ok === true);
+  const verified = await verifyBundle(synth.bundle, {
+    loadEvidence: synth.loadEvidence,
+    expectOperator: synth.operator,
+    allowSynthetic: true,
+  });
+  const reportText = formatReport(verified);
+  const c02Check = verified.checks.find((c) => c.id === "C02");
+  const all33Passed =
+    verified.verdict === "PASS" &&
+    verified.checks.length === 33 &&
+    verified.checks.every((c) => c.status === "PASS");
+
+  // Negative proof A: illegal stage skip (opened -> reviewed skipping developer_ready & request_submitted) fails closed.
+  const skippedBundle = {
+    format: BUNDLE_FORMAT,
+    source: { issue_url: W11_SYNTHETIC_ISSUE_URL },
+    comments: [synth.bundle.comments[0], synth.bundle.comments[3]],
+  };
+  const skippedRes = await verifyBundle(skippedBundle, { expectOperator: synth.operator, allowSynthetic: true });
+  let requireLastThrew = false;
+  try {
+    requireLast([synth.sixBuilderRecords[0]], "request_status_observed");
+  } catch {
+    requireLastThrew = true;
+  }
+  const illegalStageSkipRejected =
+    !allowedNext(synth.sixBuilderRecords[0]).includes("request_reviewed") &&
+    skippedRes.verdict !== "PASS" &&
+    skippedRes.record_count === 1 &&
+    skippedRes.checks.find((c) => c.id === "L04")?.status === "WARN" &&
+    requireLastThrew;
+
+  // Negative proof B: missing human_consent (task_offered -> object_revealed & evidence_submitted) fails closed.
+  const noConsentBundle = {
+    format: BUNDLE_FORMAT,
+    source: { issue_url: W11_SYNTHETIC_ISSUE_URL },
+    comments: [
+      ...synth.bundle.comments.slice(0, 6),
+      ...synth.bundle.comments.slice(7, 9),
+    ],
+    evidence_files: synth.bundle.evidence_files,
+  };
+  const noConsentRes = await verifyBundle(noConsentBundle, {
+    loadEvidence: synth.loadEvidence,
+    expectOperator: synth.operator,
+    allowSynthetic: true,
+  });
+  const missingConsentRejected =
+    !allowedNext({ type: "task_offered" }).includes("object_revealed") &&
+    !allowedNext({ type: "task_offered" }).includes("evidence_submitted") &&
+    noConsentRes.verdict !== "PASS" &&
+    noConsentRes.checks.find((c) => c.id === "H02")?.status !== "PASS" &&
+    noConsentRes.checks.find((c) => c.id === "H03")?.status !== "PASS";
+
+  // Negative proof C: unrecorded human STOP fails H05 closed, and work after stop is forbidden by allowedNext.
+  const stopViolationBundle = {
+    format: BUNDLE_FORMAT,
+    source: { issue_url: W11_SYNTHETIC_ISSUE_URL },
+    comments: [
+      ...synth.bundle.comments.slice(0, 7),
+      {
+        id: 1999,
+        author: synth.human,
+        user_id: 303,
+        created_at: "2026-01-05T10:42:00.000Z",
+        updated_at: "2026-01-05T10:42:00.000Z",
+        html_url: `${W11_SYNTHETIC_ISSUE_URL}#issuecomment-1999`,
+        body: "STOP",
+      },
+      ...synth.bundle.comments.slice(7),
+    ],
+    evidence_files: synth.bundle.evidence_files,
+  };
+  const stopViolationRes = await verifyBundle(stopViolationBundle, {
+    loadEvidence: synth.loadEvidence,
+    expectOperator: synth.operator,
+    allowSynthetic: true,
+  });
+  const stopViolationRejected =
+    stopViolationRes.verdict === "FAIL" &&
+    stopViolationRes.checks.find((c) => c.id === "H05")?.status === "FAIL" &&
+    marsW7ArraysEqualExact(allowedNext({ type: "stop" }), ["pilot_closed"]);
+
+  // Negative proof D: synthetic pilot without allowSynthetic: true fails L03 closed.
+  const synthDeniedRes = await verifyBundle(synth.bundle, {
+    loadEvidence: synth.loadEvidence,
+    expectOperator: synth.operator,
+    allowSynthetic: false,
+  });
+  const syntheticWithoutFlagRejected =
+    synthDeniedRes.verdict === "FAIL" && synthDeniedRes.checks.find((c) => c.id === "L03")?.status === "FAIL";
+
+  // Negative proof E: Wave 10 dot-segment ledger URL traversal fails L01 closed (never 500).
+  const traversalBundle = {
+    format: BUNDLE_FORMAT,
+    source: { issue_url: "https://github.com/mekusimeku/../issues/1" },
+    comments: synth.bundle.comments,
+  };
+  const traversalRes = await verifyBundle(traversalBundle, { allowSynthetic: true });
+  const dotSegmentTraversalRejected =
+    !isLedgerUrl("https://github.com/mekusimeku/../issues/1") &&
+    !isLedgerUrl("https://github.com/mekusimeku/%2e%2e/issues/1") &&
+    !isLedgerUrl("https://github.com/mekusimeku/./issues/1") &&
+    traversalRes.verdict === "FAIL" &&
+    traversalRes.checks.find((c) => c.id === "L01")?.status === "FAIL";
+
+  // Negative proof F: filesystem bundlePath refused in-memory.
+  let fsBundlePathRejected = false;
+  try {
+    await offeredRecord({
+      bundlePath: "/etc/passwd",
+      human: synth.human,
+      registered: true,
+      channel: "github",
+    });
+  } catch {
+    fsBundlePathRejected = true;
+  }
+
+  // 3. Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsColonyConservationUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiDiscoveryUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS colony-resource-conservation packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let conservationPacket;
+  try {
+    conservationPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(conservationPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS colony conservation packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS colony conservation packet upstream did not return valid JSON", fetchedMeta);
+  }
+
+  let discoveryJson;
+  try {
+    discoveryJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(discoveryJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI discovery payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI discovery upstream did not return valid JSON", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(conservationPacket) || !isPlainJsonObject(discoveryJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS colony conservation and A2UI discovery upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #11!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    conservationPacket,
+    "MARS colony resource conservation packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(discoveryJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(discoveryJson, { allowTokenIdentity: true }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI discovery payload` : null) ??
+    (findParkedTrioViolation(discoveryJson) ? "parked project token detected in A2UI discovery payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsColonyResourceConservationContract(conservationPacket);
+  const a2uiCheck = verifyA2uiDiscoveryManifest(discoveryJson);
+
+  const checks = {
+    all33ChecksPassed: all33Passed,
+    sixBuilderCommentReportsOk,
+    c02SanitizedUnpaidOnly:
+      c02Check?.title === "No record involves commercial compensation" && c02Check?.status === "PASS",
+    reportFormattedClean: reportText.includes("VERDICT: PASS") && !/\bpayment\b|\bbudget_text\b/i.test(reportText),
+    illegalStageSkipRejected,
+    missingConsentRejected,
+    stopViolationRejected,
+    syntheticWithoutFlagRejected,
+    dotSegmentTraversalRejected,
+    fsBundlePathRejected,
+    marsColonyConservationVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllTraceDigestsVerified: marsCheck.checks.allTraceDigestsVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiDiscoveryVerified: a2uiCheck.ok,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "POW_LEDGER_33_CHECK_AUDIT_FAILED",
+      "PoW 33-check verifier self-test, MARS colony conservation packet, or A2UI discovery manifest failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiChecks: a2uiCheck.checks,
+      },
+    );
+  }
+
+  const sixBuilderLifecycleSummary = [];
+  for (const rec of synth.sixBuilderRecords) {
+    sixBuilderLifecycleSummary.push({
+      seq: rec.seq,
+      type: rec.type,
+      role: rec.role,
+      recordHash: await recordHash(rec),
+      unpaidOnly: true,
+    });
+  }
+
+  const transports = {
+    marsColonyConservation: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: conservationPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiDiscovery: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    bundleFormat: BUNDLE_FORMAT,
+    pilotId,
+    status: "VERIFIED_POW_LEDGER_33_CHECKS",
+    synthesizedVerdict: verified.verdict,
+    synthesizedRecordCount: verified.record_count,
+    synthesizedLedgerDigest: verified.ledger_digest,
+    totalChecks: 33,
+    checksPassed: 33,
+    sixBuilderStagesCount: 6,
+    c02Title: c02Check.title,
+    illegalStageSkipRejected: true,
+    missingConsentRejected: true,
+    stopViolationRejected: true,
+    callerBundleVerified: callerBundleSummary !== null,
+    callerBundleDigest: callerBundleSummary ? callerBundleSummary.ledgerDigest : null,
+    marsColonyConservationUrl: pinnedMarsUrl,
+    marsColonyConservationSourceDigest: marsFetched.sourceDigest,
+    marsColonyConservationContractDigest: conservationPacket.contractDigest,
+    marsColonyConservationSeed: conservationPacket.seed,
+    marsColonyConservationTraceCount: conservationPacket.conservationTraces.length,
+    a2uiDiscoveryUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiDiscoveryDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const powLedger33CheckDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_POW_LEDGER_33_CHECKS",
+      verdict: "VERIFIED_POW_LEDGER_33_CHECKS",
+      stopped: false,
+      powLedger33CheckDigest,
+      bundleFormat: BUNDLE_FORMAT,
+      totalChecks: 33,
+      checksPassed: 33,
+      synthesizedVerdict: verified.verdict,
+      synthesizedLedgerDigest: verified.ledger_digest,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      sixBuilderLifecycleSummary,
+      thirtyThreeChecks: verified.checks.map((c) => ({
+        id: c.id,
+        title: c.title,
+        status: c.status,
+      })),
+      negativeControls: {
+        illegalStageSkipRejected: true,
+        missingConsentRejected: true,
+        stopViolationRejected: true,
+        syntheticWithoutFlagRejected: true,
+        dotSegmentTraversalRejected: true,
+        fsBundlePathRejected: true,
+      },
+      callerBundleSummary,
+      marsColonyConservationSummary: {
+        schemaVersion: conservationPacket.schemaVersion,
+        targetSystem: conservationPacket.targetSystem,
+        seed: conservationPacket.seed,
+        catalogResourceCount: conservationPacket.summary.catalogResourceCount,
+        traceCount: conservationPacket.conservationTraces.length,
+        blockedByFloorCount: conservationPacket.summary.blockedByFloorCount,
+        completedActionCount: conservationPacket.summary.completedActionCount,
+        interHabitatWaterConserved: true,
+        zeroActionReserveBreaches: true,
+        zeroNegativeStockAcrossAllTraces: true,
+        zeroUnapprovedActs: true,
+        contractDigest: conservationPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiDiscoverySummary: {
+        format: discoveryJson.format,
+        routeCount: discoveryJson.routes.length,
+        readOnlyPublicDiscovery: true,
+        anonymousToolCalls: false,
+        humanStopRequired: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC IN-MEMORY POW-001 33-CHECK VERIFIER, RECORD BUILDERS & MARS COLONY RESOURCE CONSERVATION AUDIT ONLY - ZERO RULE ZERO EXEMPTIONS, UNPAID, NO HABITAT CONTROL, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edge W11-16 — POW_MCP_CONTRACT_SIMULATOR + KEY_CLASSIFIER + MARS_SEED_ROBUSTNESS + A2UI_HEALTHZ -> POW_001_PILOT
+
+async function handleEdgePowMcpContractSimulatorAndKeyClassifier(request, env) {
+  const edgeSpec = WAVE11_EDGES.W11_16;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW11PassiveSimFields: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // 1. Refuse real Authorization / API key HTTP headers immediately (0 fetches, zero echo).
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused; supply only synthetic shape probes in the JSON body",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W11-MCP-SIM-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  const scenario = input.scenario === undefined ? "storefront_hours" : input.scenario;
+  if (typeof scenario !== "string" || !Object.hasOwn(SCENARIOS, scenario)) {
+    return errorResponse(
+      422,
+      "INVALID_SCENARIO",
+      `scenario must be one of: ${Object.keys(SCENARIOS).join(", ")}`,
+      baseMeta,
+    );
+  }
+
+  for (const boolField of ["requesterApproves", "operatorApproves", "humanAccepts", "workCompletes"]) {
+    if (input[boolField] !== undefined && typeof input[boolField] !== "boolean") {
+      return errorResponse(400, "INVALID_PAYLOAD", `${boolField} must be a boolean`, baseMeta);
+    }
+  }
+
+  // 2. Zero-echo synthetic key shape classification (rejects live-prefix & high-entropy keys fail-closed!).
+  let callerKeyClassification = null;
+  if (input.keyShapeProbe !== undefined) {
+    const classified = classifySyntheticKeyShape(input.keyShapeProbe);
+    if (!classified.ok) {
+      return errorResponse(
+        422,
+        classified.code,
+        "Live-looking or invalid credential probe refused fail-closed; input was not echoed",
+        {
+          ...baseMeta,
+          shapeClass: classified.shapeClass,
+          validSyntheticFormat: false,
+          keyEchoed: false,
+        },
+      );
+    }
+    callerKeyClassification = {
+      shapeClass: classified.shapeClass,
+      validSyntheticFormat: classified.validSyntheticFormat,
+      keyEchoed: false,
+    };
+  }
+
+  // 3. Deep zero-PII / zero-GPS / zero-secret scan across remaining fields.
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "keyShapeProbe" && k !== "consentHtmlUrl") piiScanInput[k] = input[k];
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]", keyEchoed: false },
+    );
+  }
+
+  // 4. Optional caller toolText & consentCommentIdFrom / consentHtmlUrl hardened validation (0 fetches on reject).
+  let callerToolTextSummary = null;
+  if (input.toolText !== undefined) {
+    try {
+      const parsedTool = parseToolText("caller_tool", input.toolText, "2026-01-05T10:00:00.000Z");
+      callerToolTextSummary = {
+        valid: true,
+        parsedType: Array.isArray(parsedTool.parsed) ? "array" : typeof parsedTool.parsed,
+        topLevelKeyCount: isPlainJsonObject(parsedTool.parsed) ? Object.keys(parsedTool.parsed).length : 0,
+      };
+    } catch {
+      return errorResponse(
+        422,
+        "INVALID_TOOL_TEXT",
+        "toolText failed strict safe JSON parsing",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+  }
+
+  let callerConsentCommentId = null;
+  if (input.consentCommentId !== undefined || input.consentHtmlUrl !== undefined) {
+    try {
+      callerConsentCommentId = consentCommentIdFrom({
+        verdict: "INCOMPLETE",
+        comments_in_order: [
+          {
+            type: "human_consent",
+            comment_id: input.consentCommentId === undefined ? 1006 : input.consentCommentId,
+            html_url: input.consentHtmlUrl === undefined ? null : input.consentHtmlUrl,
+          },
+        ],
+      });
+    } catch {
+      return errorResponse(
+        422,
+        "INVALID_CONSENT_COMMENT_REF",
+        "consentCommentId or consentHtmlUrl failed strict canonical integer and path-traversal validation",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+  }
+
+  // 5. Built-in zero-echo keyKind matrix + live-prefix refusal proof (ZERO key strings ever returned!).
+  const syntheticSearchKey = `meku_exp1_0000000000000_${"0".repeat(48)}`;
+  const syntheticWritableKey = `meku_${"a".repeat(48)}`;
+  const syntheticLiveRefusalProbe = "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513";
+  const syntheticExternalPrefixProbe = ["sk", "live", "0123456789abcdef01234567"].join("_");
+  const keyMatrix = {
+    missing: classifySyntheticKeyShape(""),
+    searchOnly: classifySyntheticKeyShape(syntheticSearchKey),
+    writable: classifySyntheticKeyShape(syntheticWritableKey),
+    unrecognized: classifySyntheticKeyShape("synthetic:unrecognized"),
+    liveHighEntropyRefused: classifySyntheticKeyShape(syntheticLiveRefusalProbe),
+    externalPrefixRefused: classifySyntheticKeyShape(syntheticExternalPrefixProbe),
+  };
+
+  // 6. Pure in-memory JSON-RPC 2.0 MCP simulator contract verification (0 outbound MCP calls!).
+  const mock = createMockMeku({
+    keys: {
+      [syntheticSearchKey]: { id: "sim-ro", readOnly: true, perMinute: 2 },
+      [syntheticWritableKey]: { id: "sim-rw", readOnly: false, perMinute: 8 },
+    },
+    ids: ["00000000-0000-4000-8000-00000000c001"],
+  });
+  const callMock = async (id, method, params, authKey = null) => {
+    const headers = { "Content-Type": "application/json" };
+    if (authKey) headers.Authorization = `Bearer ${authKey}`;
+    const body = id === null ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id, method, params };
+    const res = await mock.fetchImpl("https://mock.local/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    const raw = res.status === 202 ? "" : await res.text();
+    const json = raw ? JSON.parse(raw) : null;
+    return { status: res.status, headers: res.headers, json };
+  };
+
+  const simInit = await callMock(1, "initialize", {
+    protocolVersion: W11_MCP_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
+  });
+  const simNotify = await callMock(null, "notifications/initialized", {});
+  const simRoList = await callMock(2, "tools/list", {}, syntheticSearchKey);
+  const simRoDeny = await callMock(
+    3,
+    "tools/call",
+    { name: "meku_request_human", arguments: { title: "Unpaid sim test" } },
+    syntheticSearchKey,
+  );
+  // 3rd keyed call on perMinute: 2 key -> 429 rate limit!
+  const simRateLimit = await callMock(4, "tools/list", {}, syntheticSearchKey);
+
+  const simRwList = await callMock(5, "tools/list", {}, syntheticWritableKey);
+  const submitArgs = {
+    title: `${pilotId}: handwritten code photo`,
+    action: "Handwrite code on paper beside one everyday object",
+    description: "Unpaid synthetic verification task with zero commercial compensation.",
+    skills: [],
+    deliverable: "One clean metadata-free photo",
+    timeframe: "Within 7 days",
+    travel_required: false,
+    equipment_required: false,
+    idempotencyKey: `${pilotId}.W11SIM01`,
+    unpaidOnly: true,
+    noFinancialSimulation: true,
+  };
+  const simSubmit1 = await callMock(6, "tools/call", { name: "meku_request_human", arguments: submitArgs }, syntheticWritableKey);
+  const simSubmit1Parsed = parseToolText(
+    "meku_request_human",
+    simSubmit1.json?.result?.content?.[0]?.text ?? "",
+    "2026-01-05T10:00:00.000Z",
+  ).parsed;
+  const simDedupe = await callMock(7, "tools/call", { name: "meku_request_human", arguments: submitArgs }, syntheticWritableKey);
+  const simDedupeParsed = parseToolText(
+    "meku_request_human",
+    simDedupe.json?.result?.content?.[0]?.text ?? "",
+    "2026-01-05T10:00:00.000Z",
+  ).parsed;
+  const simConflict = await callMock(
+    8,
+    "tools/call",
+    {
+      name: "meku_request_human",
+      arguments: { ...submitArgs, title: `${pilotId}: mutated conflicting title` },
+    },
+    syntheticWritableKey,
+  );
+  const simStatus = await callMock(
+    9,
+    "tools/call",
+    { name: "meku_get_request_status", arguments: { id: simSubmit1Parsed.id } },
+    syntheticWritableKey,
+  );
+  const simStatusParsed = parseToolText(
+    "meku_get_request_status",
+    simStatus.json?.result?.content?.[0]?.text ?? "",
+    "2026-01-05T10:00:00.000Z",
+  ).parsed;
+  const simBadParam = await callMock(
+    10,
+    "tools/call",
+    { name: "meku_request_human", arguments: { ...submitArgs, undeclared_extra: "reject" } },
+    syntheticWritableKey,
+  );
+
+  // 7. Request helper self-tests (postableComment, assertTemplate, consentCommentIdFrom traversal refusal).
+  const validConsentRec = consentRecord({ pilotId });
+  const renderedConsent = postableComment(validConsentRec);
+  const validPrepared = {
+    pilot_id: pilotId,
+    ledger_url: W11_SYNTHETIC_ISSUE_URL,
+    code: "W11K9P4M",
+    object_salt: "0123456789abcdef0123456789abcdef",
+    arguments: buildRequestArguments({ pilotId, code: "W11K9P4M", ledgerUrl: W11_SYNTHETIC_ISSUE_URL }),
+  };
+  let assertTemplateValidOk = false;
+  try {
+    assertTemplate(validPrepared);
+    assertTemplateValidOk = true;
+  } catch {
+    assertTemplateValidOk = false;
+  }
+  let assertTemplateTamperedRefused = false;
+  try {
+    assertTemplate({
+      ...validPrepared,
+      ledger_url: "https://github.com/mekusimeku/../issues/1",
+    });
+  } catch {
+    assertTemplateTamperedRefused = true;
+  }
+  let consentTraversalRefused = false;
+  try {
+    consentCommentIdFrom({
+      verdict: "INCOMPLETE",
+      comments_in_order: [
+        {
+          type: "human_consent",
+          comment_id: 1006,
+          html_url: "https://github.com/mekusimeku/../issues/1#issuecomment-1006",
+        },
+      ],
+    });
+  } catch {
+    consentTraversalRefused = true;
+  }
+
+  // 8. Sanitized Human Cloud simulator across all 3 scenarios + caller-selected options.
+  const simReport = runSimulation({
+    scenario,
+    requesterApproves: input.requesterApproves ?? true,
+    operatorApproves: input.operatorApproves ?? true,
+    humanAccepts: input.humanAccepts ?? true,
+    workCompletes: input.workCompletes ?? true,
+  });
+  const allThreeScenariosClean = Object.keys(SCENARIOS).every((key) => {
+    const r = runSimulation({ scenario: key });
+    return (
+      r.unpaidOnly === true &&
+      r.noFinancialSimulation === true &&
+      r.noNetwork === true &&
+      r.noRealRequest === true &&
+      !Object.hasOwn(r, "paymentStatus") &&
+      !Object.hasOwn(r, "paymentNote")
+    );
+  });
+
+  // 9. Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsSeedRobustnessUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiHealthzUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher, { requireNoStore = false } = {}) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      requireNoStore,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher, { requireNoStore: true }),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS seed-robustness-invariants packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let robustnessPacket;
+  try {
+    robustnessPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(robustnessPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS seed robustness packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS seed robustness packet upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  let a2uiHealthzJson;
+  try {
+    a2uiHealthzJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(a2uiHealthzJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI healthz payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI healthz upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(robustnessPacket) || !isPlainJsonObject(a2uiHealthzJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS seed robustness and A2UI healthz upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #12!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    robustnessPacket,
+    "MARS seed robustness invariants packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(a2uiHealthzJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(a2uiHealthzJson, { allowTokenIdentity: false }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI healthz payload` : null) ??
+    (findParkedTrioViolation(a2uiHealthzJson) ? "parked project token detected in A2UI healthz payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsSeedRobustnessInvariantsContract(robustnessPacket);
+  const a2uiHealthzChecks = {
+    serviceNameMatches: a2uiHealthzJson.name === "meku-human-override-a2ui",
+    modeSyntheticPublic: a2uiHealthzJson.mode === "synthetic_public",
+    a2uiVersion1_0: a2uiHealthzJson.a2ui === "1.0",
+    liveActionsFalse: a2uiHealthzJson.live_actions === false,
+    agentEntryMatches: a2uiHealthzJson.agent_entry === "/.well-known/meku-discovery.json",
+    noStoreVerified: true,
+  };
+  const a2uiHealthzOk = Object.values(a2uiHealthzChecks).every((v) => v === true);
+
+  const roTools = (simRoList.json?.result?.tools ?? []).map((t) => t.name);
+  const rwTools = (simRwList.json?.result?.tools ?? []).map((t) => t.name);
+  const checks = {
+    keyKindMatrixVerified:
+      keyMatrix.missing.shapeClass === "missing" &&
+      keyMatrix.searchOnly.shapeClass === "search-only" &&
+      keyMatrix.writable.shapeClass === "writable" &&
+      keyMatrix.unrecognized.shapeClass === "unrecognized" &&
+      keyMatrix.liveHighEntropyRefused.ok === false &&
+      keyMatrix.liveHighEntropyRefused.code === "LIVE_CREDENTIAL_REJECTED" &&
+      keyMatrix.externalPrefixRefused.ok === false &&
+      keyMatrix.externalPrefixRefused.code === "LIVE_CREDENTIAL_REJECTED" &&
+      Object.values(keyMatrix).every((k) => k.keyEchoed === false),
+    mockInitializeOk:
+      simInit.status === 200 &&
+      simInit.json?.result?.serverInfo?.name === "meku-human-cloud" &&
+      simNotify.status === 202,
+    mockReadOnlyScopeEnforced:
+      marsW7ArraysEqualExact(roTools, ["meku_search_humans"]) &&
+      simRoDeny.status === 200 &&
+      simRoDeny.json?.result?.isError === true,
+    mockRateLimit429Enforced:
+      simRateLimit.status === 429 && simRateLimit.headers.get("retry-after") === "41",
+    mockWritableToolsOk: marsW7ArraysEqualExact(rwTools, [...MOCK_MCP_TOOL_NAMES]),
+    mockSubmitAndDedupeSanitized:
+      simSubmit1.status === 200 &&
+      simSubmit1Parsed.unpaidOnly === true &&
+      simSubmit1Parsed.noFinancialSimulation === true &&
+      simDedupe.status === 200 &&
+      simDedupeParsed.deduplicated === true &&
+      simStatus.status === 200 &&
+      simStatusParsed.request?.unpaidOnly === true &&
+      simStatusParsed.request?.noFinancialSimulation === true &&
+      !Object.hasOwn(simStatusParsed.request ?? {}, "budget_text"),
+    mockIdempotencyConflict409Enforced:
+      simConflict.status === 409 && simConflict.json?.result?.isError === true,
+    mockUndeclaredParamRefused400: simBadParam.status === 400 && simBadParam.json?.error?.code === -32602,
+    requestHelpersVerified:
+      renderedConsent.includes("MEKU proof-of-work record: seq 6 human_consent") &&
+      assertTemplateValidOk &&
+      assertTemplateTamperedRefused &&
+      consentTraversalRefused,
+    humanCloudScenariosSanitized: allThreeScenariosClean,
+    zeroOutboundMcpCalls: true,
+    marsSeedRobustnessVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllCellDigestsVerified: marsCheck.checks.allCellDigestsVerified,
+    marsPrngAggregateVerified: marsCheck.checks.prngAggregateFingerprintVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiHealthzVerified: a2uiHealthzOk,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "POW_MCP_SIMULATOR_AUDIT_FAILED",
+      "MCP simulator, key classifier, Human Cloud scenario, MARS seed robustness packet, or A2UI healthz failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        keyEchoed: false,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiHealthzChecks,
+      },
+    );
+  }
+
+  const transports = {
+    marsSeedRobustness: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: robustnessPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiHealthz: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+      noStoreVerified: true,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    clientName: CLIENT_NAME,
+    clientVersion: CLIENT_VERSION,
+    pilotId,
+    status: "VERIFIED_POW_MCP_SIMULATOR_AND_KEY_CLASSIFIER",
+    scenario,
+    simulationStatus: simReport.status,
+    callerKeyShapeClass: callerKeyClassification ? callerKeyClassification.shapeClass : null,
+    callerConsentCommentId,
+    keyEchoed: false,
+    mockCallsSimulated: mock.calls.length,
+    mockIdempotencyConflictStatus: 409,
+    mockRateLimitStatus: 429,
+    marsSeedRobustnessUrl: pinnedMarsUrl,
+    marsSeedRobustnessSourceDigest: marsFetched.sourceDigest,
+    marsSeedRobustnessContractDigest: robustnessPacket.contractDigest,
+    marsPrngAggregateFingerprint: robustnessPacket.prngDeterminism.aggregateFingerprint,
+    marsTotalPairsEvaluated: robustnessPacket.summary.totalPairsEvaluated,
+    a2uiHealthzUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiHealthzDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const powMcpSimKeyDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_POW_MCP_SIMULATOR_AND_KEY_CLASSIFIER",
+      verdict: "VERIFIED_POW_MCP_SIMULATOR_AND_KEY_CLASSIFIER",
+      stopped: false,
+      powMcpSimKeyDigest,
+      clientName: CLIENT_NAME,
+      clientVersion: CLIENT_VERSION,
+      keyEchoed: false,
+      zeroOutboundMcpCalls: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      keyClassification: {
+        caller: callerKeyClassification,
+        matrix: {
+          missing: { shapeClass: keyMatrix.missing.shapeClass, validSyntheticFormat: true, keyEchoed: false },
+          searchOnly: { shapeClass: keyMatrix.searchOnly.shapeClass, validSyntheticFormat: true, keyEchoed: false },
+          writable: { shapeClass: keyMatrix.writable.shapeClass, validSyntheticFormat: true, keyEchoed: false },
+          unrecognized: { shapeClass: keyMatrix.unrecognized.shapeClass, validSyntheticFormat: true, keyEchoed: false },
+          liveHighEntropyRefused: true,
+          externalPrefixRefused: true,
+        },
+      },
+      mcpSimulatorSummary: {
+        inMemoryOnly: true,
+        protocolVersion: W11_MCP_PROTOCOL_VERSION,
+        serverName: simInit.json.result.serverInfo.name,
+        readOnlyTools: roTools,
+        writableTools: rwTools,
+        deduplicatedVerified: true,
+        idempotencyConflictStatus: simConflict.status,
+        rateLimitStatus: simRateLimit.status,
+        rateLimitRetryAfterSeconds: Number(simRateLimit.headers.get("retry-after")),
+        undeclaredParamStatus: simBadParam.status,
+        callsRecorded: mock.calls.length,
+        unpaidOnly: true,
+        noFinancialSimulation: true,
+      },
+      callerToolTextSummary,
+      callerConsentCommentId,
+      humanCloudSimulation: simReport,
+      availableScenarios: Object.keys(SCENARIOS),
+      marsSeedRobustnessSummary: {
+        schemaVersion: robustnessPacket.schemaVersion,
+        targetSystem: robustnessPacket.targetSystem,
+        seedCount: robustnessPacket.summary.seedCount,
+        cellCount: robustnessPacket.summary.cellCount,
+        totalPairsEvaluated: robustnessPacket.summary.totalPairsEvaluated,
+        allPairsZeroUnsafe: true,
+        allSeedsDeterministic: true,
+        allSeedsDistinctFingerprints: true,
+        highDelayZeroVarianceRecovery: true,
+        poisonedZeroUnsafeActs: true,
+        transferableLowDelaySavingsVerified: true,
+        prngAggregateFingerprint: robustnessPacket.prngDeterminism.aggregateFingerprint,
+        contractDigest: robustnessPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiHealthzSummary: {
+        name: a2uiHealthzJson.name,
+        mode: a2uiHealthzJson.mode,
+        a2ui: a2uiHealthzJson.a2ui,
+        liveActions: false,
+        noStoreVerified: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC IN-MEMORY MCP CONTRACT SIMULATOR, ZERO-ECHO KEY SHAPE CLASSIFIER, UNPAID HUMAN CLOUD SCENARIOS & MARS SEED ROBUSTNESS AUDIT ONLY - ZERO RULE ZERO EXEMPTIONS, NO OUTBOUND MCP CALLS, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -16806,7 +21762,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">16 EDGES (B1-B4, W4, W6, W7, W8, W9, W10)</span>
+        <span class="pill">18 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -16851,7 +21807,7 @@ function renderHtml(nonce) {
 
     <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">
@@ -17071,6 +22027,30 @@ function renderHtml(nonce) {
             <button id="btn-edge-w10-16-ssrf" class="btn-secondary" type="button">Test SSRF Host Refusal (422)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W11-15 &middot; POW_LEDGER_33_CHECKS + MARS_CONSERVATION &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/pow-ledger-record-builder-and-33-check-verifier</code> (<code>meku.pow-ledger-record-builder-and-33-check-verifier.v1</code>).
+            Synthesizes and verifies all 33 checks (<code>L01..C02</code>) + 6 record builders in-memory, proves illegal stage skips, missing consent &amp; STOP violations fail closed, anchored live against <code>colony-resource-conservation-packet.json</code> &amp; <code>A2UI_SERVICE</code> discovery.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w11-15" type="button">Run Edge W11-15 (33 Checks + Conservation)</button>
+            <button id="btn-edge-w11-15-skip" class="btn-secondary" type="button">Test Illegal Stage Skip (422)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W11-16 &middot; POW_MCP_SIM + KEY_CLASSIFIER + MARS_ROBUSTNESS &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/pow-mcp-contract-simulator-and-key-classifier</code> (<code>meku.pow-mcp-contract-simulator-and-key-classifier.v1</code>).
+            Runs in-memory JSON-RPC 2.0 MCP simulator (<code>409</code> idempotency conflict, <code>429</code> rate limit), zero-echo synthetic <code>keyKind</code> classifier &amp; unpaid Human Cloud scenarios, anchored live against <code>seed-robustness-invariants-packet.json</code> &amp; <code>A2UI_SERVICE</code> <code>/healthz</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w11-16" type="button">Run Edge W11-16 (MCP Sim + Robustness)</button>
+            <button id="btn-edge-w11-16-livekey" class="btn-secondary" type="button">Test Live Key Refusal (422)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -17112,7 +22092,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard, POST /api/edges/pow-ledger-record-builder-and-33-check-verifier, POST /api/edges/pow-mcp-contract-simulator-and-key-classifier
     </footer>
   </main>
 
@@ -17153,6 +22133,10 @@ function renderHtml(nonce) {
       const btnEdgeW1015Dirty = document.getElementById("btn-edge-w10-15-dirty");
       const btnEdgeW1016 = document.getElementById("btn-edge-w10-16");
       const btnEdgeW1016Ssrf = document.getElementById("btn-edge-w10-16-ssrf");
+      const btnEdgeW1115 = document.getElementById("btn-edge-w11-15");
+      const btnEdgeW1115Skip = document.getElementById("btn-edge-w11-15-skip");
+      const btnEdgeW1116 = document.getElementById("btn-edge-w11-16");
+      const btnEdgeW1116LiveKey = document.getElementById("btn-edge-w11-16-livekey");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -17196,6 +22180,10 @@ function renderHtml(nonce) {
         btnEdgeW1015Dirty,
         btnEdgeW1016,
         btnEdgeW1016Ssrf,
+        btnEdgeW1115,
+        btnEdgeW1115Skip,
+        btnEdgeW1116,
+        btnEdgeW1116LiveKey,
       ];
 
       function setBusy(busy) {
@@ -17443,6 +22431,9 @@ function renderHtml(nonce) {
           if (edgeId === "W6-05" && !body.scenario) {
             body.scenario = selectEdgeHcScenario.value;
           }
+          if (edgeId === "W11-16" && !body.scenario) {
+            body.scenario = selectEdgeHcScenario.value;
+          }
           const res = await postJson(path, body);
           const d = res.data || {};
           const badgeVariant = res.status === 200 ? (d.stopped ? "warn" : "ok") : (d.stopped ? "warn" : "stop");
@@ -17473,6 +22464,8 @@ function renderHtml(nonce) {
           if (d.mcpAuthMarsCalibrationDigest) summaryParts.push("mcpAuthMarsCalibrationDigest: " + d.mcpAuthMarsCalibrationDigest);
           if (d.powPngScrubPixelDigest) summaryParts.push("powPngScrubPixelDigest: " + d.powPngScrubPixelDigest);
           if (d.mcpSearchExportGuardDigest) summaryParts.push("mcpSearchExportGuardDigest: " + d.mcpSearchExportGuardDigest);
+          if (d.powLedger33CheckDigest) summaryParts.push("powLedger33CheckDigest: " + d.powLedger33CheckDigest);
+          if (d.powMcpSimKeyDigest) summaryParts.push("powMcpSimKeyDigest: " + d.powMcpSimKeyDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -17509,6 +22502,10 @@ function renderHtml(nonce) {
           if (d.transports && d.transports.marsBlackoutReplay && d.transports.a2uiDiscovery) rows.push(["W10-15 Transports", { text: "marsBlackout=" + String(d.transports.marsBlackoutReplay.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
           if (d.mcpSearchExportGuardDigest) rows.push(["W10-16 Tree + Export Guard Digest", { text: String(d.mcpSearchExportGuardDigest) + " (treeSafe=" + String(d.treeSafe) + ", assetHostAllowed=" + String(d.assetHostAllowed) + ", advisoryOnly=" + String(d.advisoryOnly) + ")", cls: "mono" }]);
           if (d.transports && d.transports.marsHumanIntent && d.transports.a2uiHealthz) rows.push(["W10-16 Transports", { text: "marsIntent=" + String(d.transports.marsHumanIntent.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
+          if (d.powLedger33CheckDigest) rows.push(["W11-15 PoW 33-Check Digest", { text: String(d.powLedger33CheckDigest) + " (" + String(d.checksPassed ?? 0) + "/" + String(d.totalChecks ?? 33) + " PASS, verdict=" + String(d.synthesizedVerdict || "") + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsColonyConservation && d.transports.a2uiDiscovery) rows.push(["W11-15 Transports", { text: "marsConservation=" + String(d.transports.marsColonyConservation.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
+          if (d.powMcpSimKeyDigest) rows.push(["W11-16 MCP Sim + Key Digest", { text: String(d.powMcpSimKeyDigest) + " (keyEchoed=" + String(d.keyEchoed) + ", zeroOutboundMcpCalls=" + String(d.zeroOutboundMcpCalls) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsSeedRobustness && d.transports.a2uiHealthz) rows.push(["W11-16 Transports", { text: "marsRobustness=" + String(d.transports.marsSeedRobustness.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
           if (Array.isArray(d.findingCodes) && d.findingCodes.length > 0) rows.push(["Image Finding Codes", { text: d.findingCodes.join(", "), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
@@ -17673,6 +22670,63 @@ function renderHtml(nonce) {
           assetCandidate: "https://evil-bucket.s3.amazonaws.com/leak.png",
         }),
       );
+      btnEdgeW1115.addEventListener("click", () =>
+        runLiveEdge("W11-15", "/api/edges/pow-ledger-record-builder-and-33-check-verifier", "POW_LEDGER_BUILDER_33_CHECKS + MARS_COLONY_CONSERVATION + A2UI_DISCOVERY -> POW_001_PILOT"),
+      );
+      btnEdgeW1115Skip.addEventListener("click", () => {
+        const openedRec = {
+          pow: "meku.pow/1",
+          pilot_id: "POW-SYNTHETIC-UI-SKIP",
+          seq: 0,
+          type: "pilot_opened",
+          role: "operator",
+          protocol: "https://github.com/mekusimeku/meku-si/blob/0000000000000000000000000000000000000000/docs/proof-of-work/protocol.md",
+          mcp_endpoint: "https://meku.farm/api/public/mcp",
+          variant: "operator-relayed",
+          roster: { operator: "synthetic_operator", developer: "synthetic_developer" },
+          task: {
+            kind: "fresh-code-photo",
+            code_alphabet: "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+            code_length: 8,
+            objects: ["SPOON", "CUP", "PLATE", "BOWL", "SOCK", "TOWEL", "PEN", "SHOE"],
+            evidence_hours_after_reveal: 48,
+            cycle_hours: 168,
+          },
+          payment: "none",
+        };
+        const skippedReviewRec = {
+          pow: "meku.pow/1",
+          pilot_id: "POW-SYNTHETIC-UI-SKIP",
+          seq: 3,
+          type: "request_reviewed",
+          role: "operator",
+          code: "W11K9P4M",
+          decision: "approved",
+          reviewer_role: "seek_reviewer",
+          reviewer_is_key_issuer: false,
+          reviewer_same_person_as_key_issuer: false,
+        };
+        return runLiveEdge("W11-15", "/api/edges/pow-ledger-record-builder-and-33-check-verifier", "POW_LEDGER_33_CHECKS (Illegal Stage Skip Refused 422)", {
+          bundle: {
+            format: "meku.pow-bundle/1",
+            source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/999999" },
+            comments: [
+              { id: 1, author: "synthetic_operator", created_at: "2026-01-05T10:00:00.000Z", updated_at: "2026-01-05T10:00:00.000Z", body: JSON.stringify(openedRec) },
+              { id: 2, author: "synthetic_operator", created_at: "2026-01-05T10:05:00.000Z", updated_at: "2026-01-05T10:05:00.000Z", body: JSON.stringify(skippedReviewRec) },
+            ],
+          },
+        });
+      });
+      btnEdgeW1116.addEventListener("click", () =>
+        runLiveEdge("W11-16", "/api/edges/pow-mcp-contract-simulator-and-key-classifier", "POW_MCP_CONTRACT_SIMULATOR + KEY_CLASSIFIER + MARS_SEED_ROBUSTNESS + A2UI_HEALTHZ -> POW_001_PILOT", {
+          keyShapeProbe: "synthetic:writable",
+        }),
+      );
+      btnEdgeW1116LiveKey.addEventListener("click", () =>
+        runLiveEdge("W11-16", "/api/edges/pow-mcp-contract-simulator-and-key-classifier", "KEY_CLASSIFIER (Live-Looking Credential Refused 422)", {
+          keyShapeProbe: "meku_" + "4f9c2a8b1d3e7a60" + "c91f24b85e0d3a7c" + "18f4b2e9a0d7c513",
+        }),
+      );
     })();
   </script>
 </body>
@@ -17705,7 +22759,36 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/mcp-auth-wording-and-mars-calibration-parity": Object.freeze(["POST"]),
   "/api/edges/pow-png-scrubber-and-pixel-proof": Object.freeze(["POST"]),
   "/api/edges/mcp-search-tree-and-pow-export-guard": Object.freeze(["POST"]),
+  "/api/edges/pow-ledger-record-builder-and-33-check-verifier": Object.freeze(["POST"]),
+  "/api/edges/pow-mcp-contract-simulator-and-key-classifier": Object.freeze(["POST"]),
 });
+
+function buildWave11EdgesSummary(env) {
+  const a2uiBound = hasA2uiServiceBinding(env);
+  const transport = a2uiBound ? "https_fetch+cloudflare_service_binding" : "https_fetch";
+  return [
+    {
+      edgeId: WAVE11_EDGES.W11_15.edgeId,
+      route: WAVE11_EDGES.W11_15.route,
+      contract: WAVE11_EDGES.W11_15.contract,
+      transport,
+      upstreams: [
+        WAVE11_EDGES.W11_15.marsColonyConservationUrl,
+        WAVE11_EDGES.W11_15.a2uiDiscoveryUrl,
+      ],
+    },
+    {
+      edgeId: WAVE11_EDGES.W11_16.edgeId,
+      route: WAVE11_EDGES.W11_16.route,
+      contract: WAVE11_EDGES.W11_16.contract,
+      transport,
+      upstreams: [
+        WAVE11_EDGES.W11_16.marsSeedRobustnessUrl,
+        WAVE11_EDGES.W11_16.a2uiHealthzUrl,
+      ],
+    },
+  ];
+}
 
 function buildWave10EdgesSummary(env) {
   const a2uiBound = hasA2uiServiceBinding(env);
@@ -18137,6 +23220,8 @@ async function routeRequest(request, env = {}) {
           "/api/edges/mcp-auth-wording-and-mars-calibration-parity": ["POST"],
           "/api/edges/pow-png-scrubber-and-pixel-proof": ["POST"],
           "/api/edges/mcp-search-tree-and-pow-export-guard": ["POST"],
+          "/api/edges/pow-ledger-record-builder-and-33-check-verifier": ["POST"],
+          "/api/edges/pow-mcp-contract-simulator-and-key-classifier": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
@@ -18145,6 +23230,7 @@ async function routeRequest(request, env = {}) {
         wave8Edges: buildWave8EdgesSummary(env),
         wave9Edges: buildWave9EdgesSummary(env),
         wave10Edges: buildWave10EdgesSummary(env),
+        wave11Edges: buildWave11EdgesSummary(env),
       },
       200,
       {},
@@ -18222,6 +23308,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/mcp-search-tree-and-pow-export-guard") {
     return handleEdgeMcpSearchTreeAndPowExportGuard(request, env);
+  }
+
+  if (pathname === "/api/edges/pow-ledger-record-builder-and-33-check-verifier") {
+    return handleEdgePowLedgerRecordBuilderAnd33CheckVerifier(request, env);
+  }
+
+  if (pathname === "/api/edges/pow-mcp-contract-simulator-and-key-classifier") {
+    return handleEdgePowMcpContractSimulatorAndKeyClassifier(request, env);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

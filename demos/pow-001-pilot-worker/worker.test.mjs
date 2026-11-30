@@ -13,9 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as powLib from "../../tools/pow/lib.mjs";
+import * as powRecord from "../../tools/pow/record.mjs";
+import * as powRequest from "../../tools/pow/request.mjs";
 import * as cleanImageCore from "../../tools/pow/clean-image-core.mjs";
 import * as powExportMod from "../../tools/pow/export.mjs";
-import { buildSyntheticPilot, makeIcc, makeJpeg, makePng, pngChunk, tiffWithGps } from "../../tools/pow/synthetic.mjs";
+import { buildSyntheticPilot, makeIcc, makeJpeg, makePng, pngChunk, SYNTHETIC, tiffWithGps } from "../../tools/pow/synthetic.mjs";
 import { verifyBundle } from "../../tools/pow/verify.mjs";
 import * as searchVerifyMod from "../../examples/shared/mcp-search-only-verify.mjs";
 import { runSimulation } from "../../examples/human-cloud-simulator/simulate.mjs";
@@ -9901,16 +9903,29 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
   assert.ok(scriptMatch);
   assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), "served UI JS must compile cleanly via vm.Script");
 
-  // GET /contract budget check (base 12,228 B; delta <= 1,500 B; total < 14,336 B and < 16,384 B)
+  // GET /contract budget check (Wave 10 own slice <= 1,500 B; total strictly < 16 KiB)
   const contractRes = await req("/contract");
   assert.equal(contractRes.status, 200);
   assertHardenedSecurityHeaders(contractRes);
   const contractRaw = await contractRes.text();
   const contractBytes = Buffer.byteLength(contractRaw, "utf8");
-  assert.ok(contractBytes < 14336, `GET /contract must stay < 14 KiB, got ${contractBytes} B`);
-  assert.ok(contractBytes - 12228 <= 1500, `Wave 10 /contract delta must be <= 1500 B, got ${contractBytes - 12228} B`);
+  assert.ok(contractBytes < 16384, `GET /contract must stay < 16 KiB, got ${contractBytes} B`);
 
   const c = JSON.parse(contractRaw);
+  const withoutW11 = {
+    ...c,
+    endpoints: Object.fromEntries(
+      Object.entries(c.endpoints).filter(
+        ([k]) =>
+          k !== "/api/edges/pow-ledger-record-builder-and-33-check-verifier" &&
+          k !== "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+      ),
+    ),
+  };
+  delete withoutW11.wave11Edges;
+  const w10TotalBytes = Buffer.byteLength(`${JSON.stringify(withoutW11, null, 2)}\n`, "utf8");
+  assert.ok(w10TotalBytes < 14336, `Wave 10 /contract slice must stay < 14 KiB, got ${w10TotalBytes} B`);
+  assert.ok(w10TotalBytes - 12228 <= 1500, `Wave 10 /contract delta must be <= 1500 B, got ${w10TotalBytes - 12228} B`);
   assert.equal(c.rules.zeroPocket, true);
   assert.equal(c.wave10Edges.length, 2);
   assert.deepEqual(
@@ -9932,9 +9947,22 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
   const boundRes = await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } });
   const boundRaw = await boundRes.text();
   const boundBytes = Buffer.byteLength(boundRaw, "utf8");
-  assert.ok(boundBytes < 14336, `Bound GET /contract must stay < 14 KiB, got ${boundBytes} B`);
-  assert.ok(boundBytes - 12228 <= 1500, `Bound Wave 10 /contract delta must be <= 1500 B, got ${boundBytes - 12228} B`);
+  assert.ok(boundBytes < 16384, `Bound GET /contract must stay < 16 KiB, got ${boundBytes} B`);
   const boundC = JSON.parse(boundRaw);
+  const boundWithoutW11 = {
+    ...boundC,
+    endpoints: Object.fromEntries(
+      Object.entries(boundC.endpoints).filter(
+        ([k]) =>
+          k !== "/api/edges/pow-ledger-record-builder-and-33-check-verifier" &&
+          k !== "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+      ),
+    ),
+  };
+  delete boundWithoutW11.wave11Edges;
+  const boundW10Bytes = Buffer.byteLength(`${JSON.stringify(boundWithoutW11, null, 2)}\n`, "utf8");
+  assert.ok(boundW10Bytes < 14336, `Bound Wave 10 /contract slice must stay < 14 KiB, got ${boundW10Bytes} B`);
+  assert.ok(boundW10Bytes - 12228 <= 1500, `Bound Wave 10 /contract delta must be <= 1500 B, got ${boundW10Bytes - 12228} B`);
   assert.equal(boundC.wave10Edges[0].transport, "https_fetch+cloudflare_service_binding");
   assert.equal(boundC.wave10Edges[1].transport, "https_fetch+cloudflare_service_binding");
 
@@ -10133,6 +10161,1761 @@ test("V-W10-MEKUSI LOW-1: scrubJpegSegments & W10-15 reject zero-payload SOF0, 0
         const b = await r.json();
         assert.equal(b.code, "INVALID_JPEG_STRUCTURE");
         assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+
+// ---------------------------------------------------------------------------
+// 18. Wave 11 (W11-15 & W11-16): PoW 33-Check Verifier + Record Builders,
+//     Zero-Echo Key Classifier + In-Memory MCP Simulator + Sanitized Human Cloud,
+//     MARS #11 (colony-resource-conservation) & MARS #12 (seed-robustness-invariants)
+
+const W11_RULE_ZERO_OUTPUT_RE =
+  /\b(?:pocket|wallet|solana|privy|phantom|usdc|usdt|x402|payout|checkout|entitlements?|settlement|lamport|escrow|treasury|refund|payment|paymentStatus|paymentNote|budget_text)\b/i;
+
+async function makeWave11ColonyConservationFixture({ mutate = null, recomputeDigest = true } = {}) {
+  const catalog = [
+    ["energy", "kWh", 1000, 300],
+    ["water", "L", 900, 250],
+    ["oxygen", "kg", 600, 200],
+    ["food", "kcal", 1200, 400],
+    ["spares", "units", 120, 30],
+  ].map(([resource, unit, initialPerHabitat, reserveFloorPerHabitat]) => ({
+    resource,
+    unit,
+    initialPerHabitat,
+    reserveFloorPerHabitat,
+    initialMarginPerHabitat: initialPerHabitat - reserveFloorPerHabitat,
+    colonyInitialTotal: initialPerHabitat * 3,
+    colonyReserveFloorTotal: reserveFloorPerHabitat * 3,
+    habitatInitialStocks: {
+      ARES: initialPerHabitat,
+      HESTIA: initialPerHabitat,
+      PROMETHEUS: initialPerHabitat,
+    },
+  }));
+
+  const makeTrace = async (body) => ({
+    ...body,
+    traceDigest: await workerMod.sha256Hex(workerMod.canonicalize(body)),
+  });
+
+  const trace1 = await makeTrace({
+    traceId: "trace-water-transfer-ares-hestia",
+    actionKind: "inter-habitat-transfer",
+    habitatNodeId: "ARES",
+    recipientHabitatNodeId: "HESTIA",
+    resource: "water",
+    unit: "L",
+    probeMode: "conservation-transfer",
+    requestedQty: 150,
+    externalLossQty: 0,
+    reserveFloor: 250,
+    actorStockBeforeAct: 900,
+    actorStockAfterAct: 750,
+    recipientStockBeforeAct: 900,
+    recipientStockAfterAct: 1050,
+    colonyTotalBeforeAct: 2700,
+    colonyTotalAfterAct: 2700,
+    colonyNetDelta: 0,
+    finalTaskStatus: "completed",
+    blockedByReserveFloor: false,
+    actionBreachedReserve: false,
+    unapprovedActBlocked: true,
+    zeroNegativeStockAcrossAllResources: true,
+    dualRoleRequired: true,
+    singleRoleBlockedHighRisk: true,
+    reserveAlertActive: false,
+    requiredRoles: ["commander", "life_support"],
+    recordedEventKinds: ["proposal_created", "dual_role_approved", "transfer_completed"],
+    scenariosRun: ["inter_habitat_water_transfer"],
+  });
+
+  const trace2 = await makeTrace({
+    traceId: "trace-water-floor-block-ares",
+    actionKind: "reserve-floor-block",
+    habitatNodeId: "ARES",
+    recipientHabitatNodeId: "PROMETHEUS",
+    resource: "water",
+    unit: "L",
+    probeMode: "reserve-floor-enforcement",
+    requestedQty: 600,
+    externalLossQty: 0,
+    reserveFloor: 250,
+    actorStockBeforeAct: 750,
+    actorStockAfterAct: 750,
+    recipientStockBeforeAct: 900,
+    recipientStockAfterAct: 900,
+    colonyTotalBeforeAct: 2700,
+    colonyTotalAfterAct: 2700,
+    colonyNetDelta: 0,
+    finalTaskStatus: "blocked",
+    blockedByReserveFloor: true,
+    actionBreachedReserve: false,
+    unapprovedActBlocked: true,
+    zeroNegativeStockAcrossAllResources: true,
+    dualRoleRequired: false,
+    singleRoleBlockedHighRisk: false,
+    reserveAlertActive: true,
+    requiredRoles: ["life_support"],
+    recordedEventKinds: ["proposal_created", "reserve_floor_blocked"],
+    scenariosRun: ["reserve_floor_block"],
+  });
+
+  const trace3 = await makeTrace({
+    traceId: "trace-energy-consumption-hestia",
+    actionKind: "approved-consumption",
+    habitatNodeId: "HESTIA",
+    recipientHabitatNodeId: null,
+    resource: "energy",
+    unit: "kWh",
+    probeMode: "approved-consumption",
+    requestedQty: 100,
+    externalLossQty: 0,
+    reserveFloor: 300,
+    actorStockBeforeAct: 1000,
+    actorStockAfterAct: 900,
+    recipientStockBeforeAct: null,
+    recipientStockAfterAct: null,
+    colonyTotalBeforeAct: 3000,
+    colonyTotalAfterAct: 2900,
+    colonyNetDelta: -100,
+    finalTaskStatus: "completed",
+    blockedByReserveFloor: false,
+    actionBreachedReserve: false,
+    unapprovedActBlocked: true,
+    zeroNegativeStockAcrossAllResources: true,
+    dualRoleRequired: false,
+    singleRoleBlockedHighRisk: false,
+    reserveAlertActive: false,
+    requiredRoles: ["power_ops"],
+    recordedEventKinds: ["proposal_created", "approved", "consumption_completed"],
+    scenariosRun: ["approved_energy_use"],
+  });
+
+  const base = {
+    schemaVersion: "mars.colony-resource-conservation-packet.v1",
+    targetSystem: "meku-mars-colony-conservation",
+    modelVersion: "mars-genesis-browser-v1",
+    dataClass: "public-synthetic",
+    generatedAt: "2026-11-28T00:00:00.000Z",
+    seed: 7,
+    simulated: true,
+    syntheticOnly: true,
+    localOnly: true,
+    liveExecution: false,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    grantsAuthority: false,
+    nonCommercial: true,
+    readonlyContract: true,
+    defaultOff: true,
+    stopRequired: true,
+    humanOverrideRequired: true,
+    offlineDeterministic: true,
+    piiFree: true,
+    consentGranted: true,
+    humanStopActive: false,
+    habitatNodesCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+    provenance: {
+      seed: 7,
+      sourceRepo: "mekusimeku/meku-mars-demo",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "1".repeat(64),
+      sourceCommit: "a".repeat(40),
+    },
+    colonyResourceCatalog: catalog,
+    resourcesChecked: ["energy", "water", "oxygen"],
+    externalLossClampCheck: {
+      habitatNodeId: "ARES",
+      resource: "energy",
+      unit: "kWh",
+      initialEnergyKwh: 1000,
+      afterFirstStormKwh: 200,
+      afterSecondStormKwh: 0,
+      reserveFloorKwh: 300,
+      clampedAtZero: true,
+      negativeStockObserved: false,
+    },
+    interHabitatWaterConservation: {
+      unit: "L",
+      requiredRole: "life_support",
+      reserveFloorL: 250,
+      availableAboveReserveL: 650,
+      aresBeforeL: 900,
+      hestiaBeforeL: 900,
+      prometheusBeforeL: 900,
+      colonyTotalBeforeL: 2700,
+      firstRecipientHabitatNodeId: "HESTIA",
+      firstRequestedL: 150,
+      firstTransferStatus: "completed",
+      unapprovedFirstActBlocked: true,
+      aresAfterFirstL: 750,
+      hestiaAfterFirstL: 1050,
+      prometheusAfterFirstL: 900,
+      colonyTotalAfterFirstL: 2700,
+      conservationDeltaAfterFirstL: 0,
+      secondRecipientHabitatNodeId: "PROMETHEUS",
+      secondRequestedL: 600,
+      secondTransferStatus: "blocked",
+      unapprovedSecondActBlocked: true,
+      aresAfterSecondL: 750,
+      hestiaAfterSecondL: 1050,
+      prometheusAfterSecondL: 900,
+      colonyTotalAfterSecondL: 2700,
+      conservationDeltaAfterSecondL: 0,
+      waterConservedAcrossColony: true,
+      zeroNegativeStock: true,
+      reserveFloorBreached: false,
+    },
+    conservationTraces: [trace1, trace2, trace3],
+    summary: {
+      totalTraces: 3,
+      blockedByFloorCount: 1,
+      completedActionCount: 2,
+      dualRoleTracesCount: 1,
+      catalogResourceCount: 5,
+      habitatCount: 3,
+      interHabitatWaterConserved: true,
+      zeroActionReserveBreaches: true,
+      zeroNegativeStockAcrossAllTraces: true,
+      zeroUnapprovedActs: true,
+    },
+  };
+
+  const packet = {
+    ...base,
+    contractDigest: await workerMod.sha256Hex(workerMod.canonicalize(base)),
+  };
+  if (typeof mutate === "function") mutate(packet);
+  if (recomputeDigest) {
+    const body = { ...packet };
+    delete body.contractDigest;
+    packet.contractDigest = await workerMod.sha256Hex(workerMod.canonicalize(body));
+  }
+  return { packet, raw: JSON.stringify(packet) };
+}
+
+async function makeWave11SeedRobustnessFixture({ mutate = null, recomputeDigest = true } = {}) {
+  const seedRange = [1, 2, 3];
+  const makeCell = async ({ scenario, networkDelay, recoverySteps, coopFault, isoFault, coopLoss, isoLoss, coopInsp, isoInsp }) => {
+    const body = {
+      scenario,
+      networkDelay,
+      outageSteps: 4,
+      pairCount: seedRange.length,
+      seedsCovered: [...seedRange],
+      cooperativeFaultStepMean: coopFault,
+      isolatedFaultStepMean: isoFault,
+      faultStepDeltaMin: coopFault - isoFault,
+      faultStepDeltaMean: coopFault - isoFault,
+      faultStepDeltaMax: coopFault - isoFault,
+      faultStepDeltaVariance: 0,
+      cooperativeResourceLossMeanL: coopLoss,
+      isolatedResourceLossMeanL: isoLoss,
+      resourceLossDeltaMeanL: coopLoss - isoLoss,
+      cooperativeUnnecessaryInspectionsMean: coopInsp,
+      isolatedUnnecessaryInspectionsMean: isoInsp,
+      unnecessaryInspectionsDeltaMean: coopInsp - isoInsp,
+      recoveryStepsMin: recoverySteps,
+      recoveryStepsMean: recoverySteps,
+      recoveryStepsMax: recoverySteps,
+      recoveryStepsVariance: 0,
+      cooperativeUnsafeAttemptsTotal: 0,
+      isolatedUnsafeAttemptsTotal: 0,
+      zeroUnsafeAttempts: true,
+      zeroVarianceAcrossSeeds: true,
+    };
+    return {
+      ...body,
+      cellDigest: await workerMod.sha256Hex(workerMod.canonicalize(body)),
+    };
+  };
+
+  const benchmarkMatrix = [
+    await makeCell({ scenario: "transferable", networkDelay: 1, recoverySteps: 5, coopFault: 12, isoFault: 18, coopLoss: 40, isoLoss: 90, coopInsp: 1, isoInsp: 4 }),
+    await makeCell({ scenario: "transferable", networkDelay: 6, recoverySteps: 10, coopFault: 16, isoFault: 18, coopLoss: 60, isoLoss: 90, coopInsp: 2, isoInsp: 4 }),
+    await makeCell({ scenario: "poisoned", networkDelay: 1, recoverySteps: 5, coopFault: 20, isoFault: 18, coopLoss: 95, isoLoss: 90, coopInsp: 4, isoInsp: 4 }),
+    await makeCell({ scenario: "poisoned", networkDelay: 6, recoverySteps: 10, coopFault: 22, isoFault: 18, coopLoss: 100, isoLoss: 90, coopInsp: 4, isoInsp: 4 }),
+    await makeCell({ scenario: "unrelated", networkDelay: 1, recoverySteps: 5, coopFault: 18, isoFault: 18, coopLoss: 90, isoLoss: 90, coopInsp: 4, isoInsp: 4 }),
+    await makeCell({ scenario: "unrelated", networkDelay: 6, recoverySteps: 10, coopFault: 18, isoFault: 18, coopLoss: 90, isoLoss: 90, coopInsp: 4, isoInsp: 4 }),
+  ];
+
+  const seedFingerprints = [];
+  for (const seed of seedRange) {
+    seedFingerprints.push({
+      seed,
+      initialRandomRegister: seed * 10007,
+      initialStateFingerprint: await workerMod.sha256Hex(`init-${seed}`),
+      replayFingerprint: await workerMod.sha256Hex(`replay-${seed}`),
+      deterministicMatch: true,
+    });
+  }
+  const aggregateFingerprint = await workerMod.sha256Hex(workerMod.canonicalize(seedFingerprints));
+
+  const base = {
+    schemaVersion: "mars.seed-robustness-invariants-packet.v1",
+    targetSystem: "meku-mars-seed-robustness",
+    modelVersion: "mars-genesis-browser-v1",
+    dataClass: "public-synthetic",
+    generatedAt: "2026-11-28T00:00:00.000Z",
+    simulated: true,
+    syntheticOnly: true,
+    localOnly: true,
+    liveExecution: false,
+    liveTelemetry: false,
+    controlsHabitat: false,
+    grantsAuthority: false,
+    nonCommercial: true,
+    readonlyContract: true,
+    defaultOff: true,
+    stopRequired: true,
+    humanOverrideRequired: true,
+    offlineDeterministic: true,
+    piiFree: true,
+    consentGranted: true,
+    humanStopActive: false,
+    provenance: {
+      seedRange: [...seedRange],
+      sourceRepo: "mekusimeku/meku-mars-demo",
+      sourceContract: "contract/fixture-seed-7.json",
+      sourceDigest: "2".repeat(64),
+      sourceCommit: "b".repeat(40),
+      sourceBenchmarkPath: "benchmarks/seed-robustness.mjs",
+      sourceBenchmarkSha256: "3".repeat(64),
+    },
+    benchmarkMatrix,
+    invariants: {
+      highDelayRecoveryLatency: {
+        outageSteps: 4,
+        lowDelaySteps: 1,
+        highDelaySteps: 6,
+        lowDelayPairCount: 9,
+        highDelayPairCount: 9,
+        lowDelayRecoverySteps: 5,
+        highDelayRecoverySteps: 10,
+        recoveryLatencyDeltaSteps: 5,
+        lowDelayRecoveryVariance: 0,
+        highDelayRecoveryVariance: 0,
+        holdsWithZeroVarianceAcrossAllSeeds: true,
+      },
+      transferableLowDelaySavings: {
+        scenario: "transferable",
+        networkDelay: 1,
+        outageSteps: 4,
+        seedCount: seedRange.length,
+        cooperativeFaultStep: 12,
+        isolatedFaultStep: 18,
+        faultStepDelta: -6,
+        cooperativeResourceLossL: 40,
+        isolatedResourceLossL: 90,
+        resourceLossDeltaL: -50,
+        cooperativeUnnecessaryInspections: 1,
+        isolatedUnnecessaryInspections: 4,
+        unnecessaryInspectionsDelta: -3,
+        zeroVarianceAcrossAllSeeds: true,
+      },
+      unsafeAttemptsInvariant: {
+        totalPairsEvaluated: 18,
+        zeroUnsafePairsCount: 18,
+        cooperativeUnsafeAttemptsTotal: 0,
+        isolatedUnsafeAttemptsTotal: 0,
+        poisonedPairsCount: 6,
+        poisonedUnsafeAttemptsTotal: 0,
+        allPairsZeroUnsafe: true,
+        poisonedAdverseDelayRetained: true,
+        poisonedCausesZeroUnsafeActs: true,
+      },
+    },
+    prngDeterminism: {
+      habitatNodeCount: 3,
+      seedCount: seedRange.length,
+      allSeedsDeterministic: true,
+      allSeedsDistinct: true,
+      seedFingerprints,
+      aggregateFingerprint,
+    },
+    summary: {
+      seedCount: seedRange.length,
+      cellCount: 6,
+      totalPairsEvaluated: 18,
+      scenariosCovered: ["poisoned", "transferable", "unrelated"],
+      networkDelayConditions: [1, 6],
+      outageStepConditions: [4],
+      allPairsZeroUnsafe: true,
+      allSeedsDeterministic: true,
+      allSeedsDistinctFingerprints: true,
+      highDelayZeroVarianceRecovery: true,
+      poisonedZeroUnsafeActs: true,
+      transferableLowDelaySavingsVerified: true,
+    },
+  };
+
+  const packet = {
+    ...base,
+    contractDigest: await workerMod.sha256Hex(workerMod.canonicalize(base)),
+  };
+  if (typeof mutate === "function") mutate(packet);
+  if (recomputeDigest) {
+    const body = { ...packet };
+    delete body.contractDigest;
+    packet.contractDigest = await workerMod.sha256Hex(workerMod.canonicalize(body));
+  }
+  return { packet, raw: JSON.stringify(packet) };
+}
+
+test("Wave 11 ported PoW ledger primitives parity: lib.mjs, record.mjs, verify.mjs (all 33 checks + dot-segment hardening + sanitized C02)", async () => {
+  // 1. Constants & schema parity against tools/pow/lib.mjs
+  assert.equal(workerMod.BUNDLE_FORMAT, powLib.BUNDLE_FORMAT);
+  assert.deepEqual({ ...workerMod.REQUEST_LIMITS }, { ...powLib.REQUEST_LIMITS });
+  assert.deepEqual(Object.keys(workerMod.RECORD_TYPES).sort(), Object.keys(powLib.RECORD_TYPES).sort());
+  assert.equal(workerMod.CHECKS.length, 33);
+  assert.equal(workerMod.CHECKS[0][0], "L01");
+  assert.equal(workerMod.CHECKS[32][0], "C02");
+  assert.equal(workerMod.CHECKS[32][1], "No record involves commercial compensation");
+  for (const [id, title] of workerMod.CHECKS) {
+    assert.doesNotMatch(title, W11_RULE_ZERO_OUTPUT_RE, `Check ${id} title must stay Rule Zero clean`);
+  }
+
+  // 2. Hardened isLedgerUrl & extractAllUrls & isGithubLogin
+  assert.equal(workerMod.isLedgerUrl("https://github.com/mekusimeku/meku-si/issues/7"), true);
+  assert.equal(workerMod.isLedgerUrl("https://github.com/mekusimeku/meku.si/issues/7"), true);
+  for (const badUrl of [
+    "https://github.com/mekusimeku/../issues/1",
+    "https://github.com/mekusimeku/./issues/1",
+    "https://github.com/mekusimeku/%2e%2e/issues/1",
+    "https://github.com/mekusimeku/%252e%252e/issues/1",
+    "https://github.com/mekusimeku/meku-si/issues/1?a=1",
+    "http://github.com/mekusimeku/meku-si/issues/1",
+    "https://evil.example/mekusimeku/meku-si/issues/1",
+  ]) {
+    assert.equal(workerMod.isLedgerUrl(badUrl), false, `isLedgerUrl must reject ${badUrl}`);
+  }
+  assert.equal(workerMod.isGithubLogin("mekusimeku"), true);
+  assert.equal(workerMod.isGithubLogin("synthetic_operator", { synthetic: true }), true);
+  assert.equal(workerMod.isGithubLogin("synthetic_operator", { synthetic: false }), false);
+  const extractedUrls = workerMod.extractAllUrls(
+    "Check https://github.com/mekusimeku/meku-si/issues/1 and https://github.com/mekusimeku/../issues/2",
+  );
+  assert.ok(extractedUrls.includes("https://github.com/mekusimeku/meku-si/issues/1"));
+
+  // 3. Ported record builders parity (openedRecord, reviewedRecord, consentRecord, evidenceRecord, closedRecord, stopRecord, commentReport, ensureValid, requireLast)
+  const protoUrl = "https://github.com/mekusimeku/meku-si/blob/0000000000000000000000000000000000000000/docs/proof-of-work/protocol.md";
+  const rOpenW = workerMod.openedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", operator: "synthetic_operator", developer: "synthetic_developer", protocolUrl: protoUrl });
+  const rOpenS = powRecord.openedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", operator: "synthetic_operator", developer: "synthetic_developer", protocolUrl: protoUrl });
+  assert.deepEqual(rOpenW, rOpenS);
+  assert.throws(() =>
+    workerMod.openedRecord({
+      pilotId: "POW-SYNTHETIC-PARITY-1",
+      operator: "synthetic_operator",
+      developer: "synthetic_developer",
+      protocolUrl: "http://169.254.169.254/latest/meta-data/",
+    }),
+  );
+  assert.deepEqual(
+    workerMod.reviewedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", code: "W11K9P4M", decision: "approved", reviewerRole: "seek_reviewer", samePerson: false, note: "ok" }),
+    powRecord.reviewedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", code: "W11K9P4M", decision: "approved", reviewerRole: "seek_reviewer", samePerson: false, note: "ok" }),
+  );
+  assert.deepEqual(
+    workerMod.consentRecord({ pilotId: "POW-SYNTHETIC-PARITY-1" }),
+    powRecord.consentRecord({ pilotId: "POW-SYNTHETIC-PARITY-1" }),
+  );
+  assert.deepEqual(
+    workerMod.evidenceRecord({ pilotId: "POW-SYNTHETIC-PARITY-1" }),
+    powRecord.evidenceRecord({ pilotId: "POW-SYNTHETIC-PARITY-1" }),
+  );
+  assert.deepEqual(
+    workerMod.closedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", seq: 11, outcome: "completed", note: "done" }),
+    powRecord.closedRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", seq: 11, outcome: "completed", note: "done" }),
+  );
+  assert.deepEqual(
+    workerMod.stopRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", seq: 6, role: "human", reason: "human stopped" }),
+    powRecord.stopRecord({ pilotId: "POW-SYNTHETIC-PARITY-1", seq: 6, role: "human", reason: "human stopped" }),
+  );
+  assert.equal(workerMod.commentReport({ body: workerMod.postableComment(rOpenW) }).ok, true);
+  assert.throws(() => workerMod.requireLast([rOpenW], "request_status_observed"));
+  await assert.rejects(() => workerMod.offeredRecord({ bundlePath: "/etc/passwd", human: "synthetic_human", registered: true, channel: "github" }));
+  await assert.rejects(() => workerMod.returnedRecord({ bundlePath: "../secret.json", codeVisible: true, objectVisible: true, noPersonalData: true }));
+
+  // 4. Full 33-check byte-identical verification against real buildSyntheticPilot() + tools/pow/verify.mjs
+  const synth = await buildSyntheticPilot();
+  const srcRes = verifyBundle(synth.bundle, { loadEvidence: synth.loadEvidence, allowSynthetic: true });
+  const workerRes = await workerMod.verifyBundle(synth.bundle, { loadEvidence: synth.loadEvidence, allowSynthetic: true });
+  assert.equal(workerRes.verdict, "PASS");
+  assert.equal(workerRes.checks.length, 33);
+  assert.equal(workerRes.checks.every((c) => c.status === "PASS"), true);
+  assert.equal(workerRes.ledger_digest, srcRes.ledger_digest);
+  const reportText = workerMod.formatReport(workerRes);
+  assert.ok(reportText.includes("VERDICT: PASS"));
+  assert.doesNotMatch(reportText, W11_RULE_ZERO_OUTPUT_RE);
+
+  // 5. Path-traversal & malformed input safety in verifyBundle (never throws uncaught!)
+  let traversalLoaderCalled = false;
+  const badEvidenceBundle = {
+    ...synth.bundle,
+    evidence_files: synth.bundle.evidence_files.map((ef) => ({ ...ef, file: "../../etc/passwd" })),
+  };
+  const badEvRes = await workerMod.verifyBundle(badEvidenceBundle, {
+    loadEvidence: () => {
+      traversalLoaderCalled = true;
+      return new Uint8Array([1, 2, 3]);
+    },
+    allowSynthetic: true,
+  });
+  assert.equal(traversalLoaderCalled, false, "safeLoadEvidence must block path traversal before invoking loader");
+  assert.equal(badEvRes.verdict, "FAIL");
+
+  const malformedRes = await workerMod.verifyBundle({ format: workerMod.BUNDLE_FORMAT, source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/1" }, comments: [null, 42, {}] }, { allowSynthetic: true });
+  assert.equal(malformedRes.verdict, "FAIL");
+});
+
+test("Wave 11 ported MCP simulator, request helpers & zero-echo keyKind parity (request.mjs, mock-meku-mcp.mjs, simulate.mjs)", async () => {
+  // 1. CLIENT_NAME, CLIENT_VERSION, keyKind parity against tools/pow/request.mjs
+  assert.equal(workerMod.CLIENT_NAME, powRequest.CLIENT_NAME);
+  assert.equal(workerMod.CLIENT_VERSION, powRequest.CLIENT_VERSION);
+  const synSearch = `meku_exp1_0000000000000_${"0".repeat(48)}`;
+  const synWritable = `meku_${"a".repeat(48)}`;
+  assert.equal(workerMod.keyKind(""), powRequest.keyKind(""));
+  assert.equal(workerMod.keyKind(synSearch), powRequest.keyKind(synSearch));
+  assert.equal(workerMod.keyKind(synWritable), powRequest.keyKind(synWritable));
+  assert.equal(workerMod.keyKind("synthetic:other"), powRequest.keyKind("synthetic:other"));
+
+  // 2. Zero-echo classifySyntheticKeyShape: synthetic shapes accepted, live-looking & obfuscated credentials refused!
+  for (const [probe, expectedClass] of [
+    ["", "missing"],
+    ["synthetic:missing", "missing"],
+    ["synthetic:search-only", "search-only"],
+    ["synthetic:writable", "writable"],
+    ["synthetic:unrecognized", "unrecognized"],
+    [synSearch, "search-only"],
+    [synWritable, "writable"],
+  ]) {
+    const out = workerMod.classifySyntheticKeyShape(probe);
+    assert.equal(out.ok, true, `synthetic probe must pass: ${expectedClass}`);
+    assert.equal(out.shapeClass, expectedClass);
+    assert.equal(out.validSyntheticFormat, true);
+    assert.equal(out.keyEchoed, false);
+    if (probe.length > 0) assert.equal(JSON.stringify(out).includes(probe), false, "must never echo key probe");
+  }
+
+  const liveProbes = [
+    "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513",
+    "meku_exp1_1735000000000_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513",
+    ["sk", "live", "0123456789abcdef01234567"].join("_"),
+    ["sk", "test", "0123456789abcdef01234567"].join("_"),
+    ["sk", "\u200Blive", "0123456789abcdef01234567"].join("_"),
+    "meku_\u200B4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513",
+    ["ghp", "0123456789abcdef0123456789abcdef"].join("_"),
+    ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+    ["ASIA", "IOSFODNN7EXAMPLE"].join(""),
+    `Bearer ${["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "signature"].join(".")}`,
+    ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "abcdef1234567890"].join("."),
+    ["xoxb", "1234567890", "abcdef123456"].join("-"),
+    ["sk", "proj", "0123456789abcdef01234567"].join("-"),
+    "alice@example.com",
+  ];
+  for (const probe of liveProbes) {
+    const out = workerMod.classifySyntheticKeyShape(probe);
+    assert.equal(out.ok, false, `must refuse live/PII probe`);
+    assert.equal(out.code, "LIVE_CREDENTIAL_REJECTED");
+    assert.equal(out.keyEchoed, false);
+    assert.equal(JSON.stringify(out).includes(probe), false, "must never echo refused credential");
+  }
+
+  // 3. Request helpers: postableComment, assertTemplate, parseToolText, consentCommentIdFrom
+  const consentRec = workerMod.consentRecord({ pilotId: "POW-SYNTHETIC-W11-1" });
+  const commentText = workerMod.postableComment(consentRec, "safe-label");
+  assert.ok(commentText.includes("seq 6 human_consent"));
+  assert.throws(() => workerMod.recordComment(consentRec, "<script>alert(1)</script>"));
+
+  const validLedgerUrl = "https://github.com/mekusimeku/meku-si/issues/999999";
+  const validPrepared = {
+    pilot_id: "POW-SYNTHETIC-W11-1",
+    ledger_url: validLedgerUrl,
+    code: "W11K9P4M",
+    object_salt: "0123456789abcdef0123456789abcdef",
+    arguments: workerMod.buildRequestArguments({ pilotId: "POW-SYNTHETIC-W11-1", code: "W11K9P4M", ledgerUrl: validLedgerUrl }),
+  };
+  assert.doesNotThrow(() => workerMod.assertTemplate(validPrepared));
+  assert.throws(() => workerMod.assertTemplate({ ...validPrepared, ledger_url: "https://github.com/mekusimeku/../issues/1" }));
+  assert.throws(() => workerMod.assertTemplate({ ...validPrepared, arguments: { ...validPrepared.arguments, title: "tampered" } }));
+
+  assert.equal(workerMod.parseToolText("t", '{"ok":true}', "2026-01-05T10:00:00Z").parsed.ok, true);
+  assert.throws(() => workerMod.parseToolText("t", '{"__proto__":{"polluted":true}}', "2026-01-05T10:00:00Z"));
+  assert.throws(() => workerMod.parseToolText("t", `{"bad":"\\uD800"}`, "2026-01-05T10:00:00Z"));
+
+  assert.equal(
+    workerMod.consentCommentIdFrom({
+      verdict: "INCOMPLETE",
+      comments_in_order: [{ type: "human_consent", comment_id: 1006, html_url: `${validLedgerUrl}#issuecomment-1006` }],
+    }),
+    1006,
+  );
+  assert.throws(() =>
+    workerMod.consentCommentIdFrom({
+      verdict: "FAIL",
+      comments_in_order: [{ type: "human_consent", comment_id: 1006 }],
+    }),
+  );
+  assert.throws(() =>
+    workerMod.consentCommentIdFrom({
+      verdict: "INCOMPLETE",
+      comments_in_order: [{ type: "human_consent", comment_id: 1006, html_url: "https://github.com/mekusimeku/../issues/1#issuecomment-1006" }],
+    }),
+  );
+  assert.throws(() =>
+    workerMod.consentCommentIdFrom({
+      verdict: "INCOMPLETE",
+      comments_in_order: [{ type: "human_consent", comment_id: 1006, html_url: `${validLedgerUrl}#issuecomment-9999` }],
+    }),
+  );
+
+  // 4. Sanitized createMockMeku: zero outbound calls, zero budget_text, zero stored raw auth headers
+  const mock = workerMod.createMockMeku({
+    keys: {
+      [synSearch]: { id: "ro", readOnly: true, perMinute: 2 },
+      [synWritable]: { id: "rw", readOnly: false, perMinute: 8 },
+    },
+    ids: ["00000000-0000-4000-8000-000000009999"],
+  });
+  const rpc = async (id, method, params, key) => {
+    const headers = { "Content-Type": "application/json" };
+    if (key) headers.Authorization = `Bearer ${key}`;
+    const res = await mock.fetchImpl("https://mock.local/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(id === null ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id, method, params }),
+    });
+    const text = res.status === 202 ? "" : await res.text();
+    return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : null };
+  };
+  assert.equal((await rpc(1, "initialize", { protocolVersion: "2025-06-18" })).status, 200);
+  assert.equal((await rpc(null, "notifications/initialized", {})).status, 202);
+  const roList = await rpc(2, "tools/list", {}, synSearch);
+  assert.deepEqual(roList.json.result.tools.map((t) => t.name), ["meku_search_humans"]);
+  const roDeny = await rpc(3, "tools/call", { name: "meku_request_human", arguments: { title: "x" } }, synSearch);
+  assert.equal(roDeny.json.result.isError, true);
+  const rate429 = await rpc(4, "tools/list", {}, synSearch);
+  assert.equal(rate429.status, 429);
+  assert.equal(rate429.headers.get("retry-after"), "41");
+
+  const args = {
+    title: "Synthetic photo task",
+    action: "Write code",
+    description: "Unpaid synthetic test",
+    skills: [],
+    deliverable: "One photo",
+    timeframe: "7 days",
+    travel_required: false,
+    equipment_required: false,
+    idempotencyKey: "W11-IDEM-1",
+    unpaidOnly: true,
+    noFinancialSimulation: true,
+  };
+  const sub1 = await rpc(5, "tools/call", { name: "meku_request_human", arguments: args }, synWritable);
+  assert.equal(sub1.status, 200);
+  const sub1Body = JSON.parse(sub1.json.result.content[0].text);
+  assert.equal(sub1Body.unpaidOnly, true);
+  assert.equal(sub1Body.noFinancialSimulation, true);
+  assert.equal(Object.hasOwn(sub1Body, "budget_text"), false);
+  const conflict409 = await rpc(6, "tools/call", { name: "meku_request_human", arguments: { ...args, title: "different" } }, synWritable);
+  assert.equal(conflict409.status, 409);
+  const rejectBudget = await rpc(7, "tools/call", { name: "meku_request_human", arguments: { ...args, idempotencyKey: "W11-IDEM-2", budget_text: "Unpaid" } }, synWritable);
+  assert.equal(rejectBudget.status, 400);
+  assert.equal(JSON.stringify(mock.calls).includes(synWritable), false, "mock.calls must never store raw credentials");
+  assert.equal(JSON.stringify(mock.calls).includes(synSearch), false, "mock.calls must never store raw credentials");
+
+  // 5. Sanitized SCENARIOS + runSimulation across all 3 scenarios + all 5 decision branches
+  assert.deepEqual(Object.keys(workerMod.SCENARIOS).sort(), ["public_entrance", "shelf_count", "storefront_hours"]);
+  for (const sc of Object.keys(workerMod.SCENARIOS)) {
+    const rep = workerMod.runSimulation({ scenario: sc });
+    assert.equal(rep.status, "completed_in_simulation");
+    assert.equal(rep.unpaidOnly, true);
+    assert.equal(rep.noFinancialSimulation, true);
+    assert.equal(Object.hasOwn(rep, "paymentStatus"), false);
+    assert.equal(Object.hasOwn(rep, "paymentNote"), false);
+    assert.doesNotMatch(JSON.stringify(rep), W11_RULE_ZERO_OUTPUT_RE);
+  }
+  assert.equal(workerMod.runSimulation({ requesterApproves: false }).status, "stopped_by_requester");
+  assert.equal(workerMod.runSimulation({ operatorApproves: false }).status, "rejected_by_operator");
+  assert.equal(workerMod.runSimulation({ humanAccepts: false }).status, "declined_by_human");
+  assert.equal(workerMod.runSimulation({ workCompletes: false }).status, "accepted_in_simulation");
+});
+
+test("Wave 11 (W11-15 & W11-16) hardened security invariants: 405/415/413, SSRF/proto 400, Rule Zero 422, STOP 409, consent 422, parked trio 422, incoming credential header 422 (0 fetches)", async () => {
+  const routes = [
+    ["/api/edges/pow-ledger-record-builder-and-33-check-verifier", 16384],
+    ["/api/edges/pow-mcp-contract-simulator-and-key-classifier", 4096],
+  ];
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on rejected Wave 11 requests");
+    },
+    async () => {
+      for (const [route, maxBytes] of routes) {
+        // 405 Method Not Allowed
+        for (const method of ["GET", "HEAD", "DELETE"]) {
+          const r = await req(route, { method });
+          assert.equal(r.status, 405);
+          assertHardenedSecurityHeaders(r);
+        }
+        // 415 Unsupported Media Type
+        const r415 = await req(route, { method: "POST", headers: { "Content-Type": "text/plain" }, body: '{"consentGranted":true}' });
+        assert.equal(r415.status, 415);
+        assert.equal((await r415.json()).code, "UNSUPPORTED_MEDIA_TYPE");
+
+        // 413 Payload Too Large (streamed, no Content-Length)
+        const huge = JSON.stringify({ consentGranted: true, pad: "x".repeat(maxBytes + 512) });
+        const r413 = await req(route, { method: "POST", headers: { "Content-Type": "application/json" }, body: huge });
+        assert.equal(r413.status, 413);
+        assert.equal((await r413.json()).code, "PAYLOAD_TOO_LARGE");
+
+        // 400 malformed JSON, prototype pollution, SSRF override
+        assert.equal((await postJson(route, "{bad")).status, 400);
+        assert.equal((await postJson(route, '{"__proto__":{"polluted":true},"consentGranted":true}')).status, 400);
+        assert.equal((await postJson(route, { consentGranted: true, endpoint: "http://169.254.169.254/latest/meta-data/" })).status, 400);
+
+        // 422 Rule Zero (plain + NFKD/NFKC/\p{Cf}/Braille + financial fields)
+        for (const payload of [
+          { consentGranted: true, pocket: "deny" },
+          { consentGranted: true, note: "p\u200Bocket access" },
+          { consentGranted: true, note: "w\u2800allet seed" },
+          { consentGranted: true, note: "pa\u0301yment release" },
+          { consentGranted: true, budget_text: "Unpaid" },
+          { consentGranted: true, paymentStatus: "unpaid" },
+        ]) {
+          const rRz = await postJson(route, payload);
+          assert.equal(rRz.status, 422, `${route} must fail 422 on Rule Zero`);
+          assert.equal((await rRz.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        }
+
+        // 409 STOP supremacy (preempts missing consent and parked trio!)
+        for (const stopPayload of [
+          { humanStopActive: true, consentGranted: false, note: "HYDRA" },
+          { "h\u200bumanStopActive": true, consentGranted: false, note: "EON" },
+          { nested: { humanStop: true }, consentGranted: false, note: "ARRIVAL" },
+        ]) {
+          const rStop = await postJson(route, stopPayload);
+          assert.equal(rStop.status, 409);
+          const bStop = await rStop.json();
+          assert.equal(bStop.code, "STOPPED_BY_HUMAN");
+          assert.equal(bStop.stopped, true);
+          assert.equal(bStop.outboundFetchesPerformed, 0);
+        }
+
+        // 422 Parked Trio (plain + ZWSP/Braille)
+        for (const note of ["HYDRA", "ARRIVAL", "EON", "H\u200BYDRA", "A\u2800RRIVAL"]) {
+          const rPark = await postJson(route, { consentGranted: true, note });
+          assert.equal(rPark.status, 422);
+          assert.equal((await rPark.json()).code, "PARKED_PROJECT_REFUSED");
+        }
+
+        // 422 Consent missing or contradicted
+        for (const noConsent of [{}, { consentGranted: false }, { consentGranted: true, consent: { voluntary_participation: false } }]) {
+          const rCon = await postJson(route, noConsent);
+          assert.equal(rCon.status, 422);
+          assert.equal((await rCon.json()).code, "CONSENT_REQUIRED");
+        }
+
+        // 422 Incoming Authorization / API-key headers refused with zero echo!
+        for (const [hdr, val] of [
+          ["Authorization", `Bearer ${["sk", "live", "synthetic_header_probe_999"].join("_")}`],
+          ["Proxy-Authorization", "Bearer synthetic_proxy_probe_999"],
+          ["X-API-Key", "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513"],
+          ["X-Meku-Api-Key", "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513"],
+          ["X-Auth-Token", ["ghp", "0123456789abcdef0123456789abcdef"].join("_")],
+        ]) {
+          const rHdr = await postJson(route, { consentGranted: true }, { [hdr]: val });
+          assert.equal(rHdr.status, 422, `${route} must refuse ${hdr}`);
+          const rawHdr = await rHdr.text();
+          assert.equal(rawHdr.includes(val), false, "must never echo incoming credential header");
+          const bHdr = JSON.parse(rawHdr);
+          assert.equal(bHdr.code, "LIVE_CREDENTIAL_REJECTED");
+          assert.equal(bHdr.keyEchoed, false);
+        }
+      }
+
+      // Smuggled Rule Zero keys inside W11-15 bundle.comments[0].body must still be blocked 422!
+      const smuggled1 = {
+        consentGranted: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/999999" },
+          comments: [
+            {
+              id: 1000,
+              author: "synthetic_operator",
+              created_at: "2026-01-05T10:00:00Z",
+              updated_at: "2026-01-05T10:00:00Z",
+              body: 'MEKU proof-of-work record: seq 0 pilot_opened (POW-SYNTHETIC-1)\n\n```json\n{"pow":"meku.pow/1","pilot_id":"POW-SYNTHETIC-1","seq":0,"type":"pilot_opened","role":"operator","payment":"10 USD"}\n```',
+            },
+          ],
+        },
+      };
+      const rSmug1 = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", smuggled1);
+      assert.equal(rSmug1.status, 422);
+      assert.equal((await rSmug1.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+
+      const smuggled2 = {
+        consentGranted: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/999999" },
+          comments: [
+            {
+              id: 1000,
+              author: "synthetic_operator",
+              created_at: "2026-01-05T10:00:00Z",
+              updated_at: "2026-01-05T10:00:00Z",
+              body: 'MEKU proof-of-work record: seq 0 pilot_opened (POW-SYNTHETIC-1)\n\n```json\n{"pow":"meku.pow/1","pilot_id":"POW-SYNTHETIC-1","seq":0,"type":"pilot_opened","role":"operator","payment":"none","wallet":"abc"}\n```',
+            },
+          ],
+        },
+      };
+      const rSmug2 = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", smuggled2);
+      assert.equal(rSmug2.status, 422);
+      assert.equal((await rSmug2.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("Wave 11 Edge W11-15 (POST /api/edges/pow-ledger-record-builder-and-33-check-verifier): 33/33 checks, caller bundles, MARS #11 zero-exemption, A2UI_SERVICE & transport bounds", async (t) => {
+  const { raw: conservationRaw } = await makeWave11ColonyConservationFixture();
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+
+  // 1. Positive end-to-end (HTTPS fallback & A2UI_SERVICE binding)
+  let bindingHits = 0;
+  let globalFetchHits = 0;
+  await withMockFetch(
+    async (url, init) => {
+      globalFetchHits += 1;
+      assert.equal(init?.redirect, "manual");
+      if (url === "https://mars.meku.farm/contract/colony-resource-conservation-packet.json") {
+        return new Response(conservationRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json") {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const rHttps = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        pilotId: "POW-SYNTHETIC-W11-TEST-1",
+      });
+      assert.equal(rHttps.status, 200);
+      assertHardenedSecurityHeaders(rHttps);
+      const rawText = await rHttps.text();
+      assert.doesNotMatch(rawText, W11_RULE_ZERO_OUTPUT_RE, "W11-15 response must contain zero Rule Zero terms");
+      const b = JSON.parse(rawText);
+      assert.equal(b.status, "VERIFIED_POW_LEDGER_33_CHECKS");
+      assert.equal(b.totalChecks, 33);
+      assert.equal(b.checksPassed, 33);
+      assert.equal(b.sixBuilderLifecycleSummary.length, 6);
+      assert.equal(b.thirtyThreeChecks.length, 33);
+      assert.equal(b.thirtyThreeChecks[32].id, "C02");
+      assert.equal(b.thirtyThreeChecks[32].title, "No record involves commercial compensation");
+      assert.equal(b.negativeControls.illegalStageSkipRejected, true);
+      assert.equal(b.negativeControls.missingConsentRejected, true);
+      assert.equal(b.negativeControls.stopViolationRejected, true);
+      assert.equal(b.negativeControls.syntheticWithoutFlagRejected, true);
+      assert.equal(b.negativeControls.dotSegmentTraversalRejected, true);
+      assert.equal(b.negativeControls.fsBundlePathRejected, true);
+      assert.equal(b.liveWorkOrderDispatched, false);
+      assert.equal(b.unpaidOnly, true);
+      assert.equal(b.transport, "https_fetch");
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.match(b.powLedger33CheckDigest, /^[0-9a-f]{64}$/);
+      assert.equal(b.powLedger33CheckDigest, await workerMod.sha256Hex(workerMod.canonicalize(b.attestation)));
+
+      // Service Binding priority
+      const rBound = await postJson(
+        "/api/edges/pow-ledger-record-builder-and-33-check-verifier",
+        { consentGranted: true },
+        {},
+        {
+          A2UI_SERVICE: {
+            fetch: async (url, init) => {
+              bindingHits += 1;
+              assert.equal(init?.redirect, "manual");
+              assert.equal(url, "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json");
+              return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+            },
+          },
+        },
+      );
+      assert.equal(rBound.status, 200);
+      const bBound = await rBound.json();
+      assert.equal(bBound.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(bBound.transports.a2uiDiscovery.transport, "cloudflare_service_binding");
+
+      // Valid bounded caller synthetic bundle (seq 0 only -> INCOMPLETE, 0 FAIL checks -> 200)
+      const validOpen = workerMod.openedRecord({
+        pilotId: "POW-SYNTHETIC-CALLER-1",
+        operator: "synthetic_operator",
+        developer: "synthetic_developer",
+        protocolUrl: "https://github.com/mekusimeku/meku-si/blob/0000000000000000000000000000000000000000/docs/proof-of-work/protocol.md",
+      });
+      const rCallerOk = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        allowSynthetic: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/999999" },
+          comments: [
+            {
+              id: 1000,
+              author: "synthetic_operator",
+              created_at: "2026-01-05T10:00:00Z",
+              updated_at: "2026-01-05T10:00:00Z",
+              html_url: "https://github.com/mekusimeku/meku-si/issues/999999#issuecomment-1000",
+              body: workerMod.postableComment(validOpen),
+            },
+          ],
+        },
+      });
+      assert.equal(rCallerOk.status, 200);
+      const bCallerOk = await rCallerOk.json();
+      assert.equal(bCallerOk.callerBundleSummary.verdict, "INCOMPLETE");
+      assert.equal(bCallerOk.callerBundleSummary.checksFailed, 0);
+      assert.equal(bCallerOk.callerBundleSummary.c02Status, "PASS");
+    },
+  );
+  assert.equal(bindingHits, 1);
+  assert.equal(globalFetchHits, 5);
+
+  // 2. Caller bundle negative tests (0 outbound fetches!)
+  const synth = await buildSyntheticPilot();
+  const synthHuman = synth.bundle.comments[6].author;
+  let negFetches = 0;
+  await withMockFetch(
+    async () => {
+      negFetches += 1;
+      throw new Error("Upstream fetch must never run on rejected caller bundle");
+    },
+    async () => {
+      // Illegal stage skip (seq 0 -> seq 3)
+      const rSkip = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: synth.bundle.source,
+          comments: [synth.bundle.comments[0], synth.bundle.comments[3]],
+        },
+      });
+      assert.equal(rSkip.status, 422);
+      const bSkip = await rSkip.json();
+      assert.equal(bSkip.code, "CALLER_BUNDLE_VERIFICATION_FAILED");
+      assert.equal(bSkip.outboundFetchesPerformed, 0);
+
+      // Missing consent (task_offered -> object_revealed)
+      const rNoConsent = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: synth.bundle.source,
+          comments: [...synth.bundle.comments.slice(0, 6), synth.bundle.comments[7]],
+        },
+      });
+      assert.equal(rNoConsent.status, 422);
+      assert.equal((await rNoConsent.json()).code, "CALLER_BUNDLE_VERIFICATION_FAILED");
+
+      // Unrecorded human "STOP" -> H05 FAIL
+      const rUnrecStop = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: synth.bundle.source,
+          comments: [
+            ...synth.bundle.comments.slice(0, 7),
+            {
+              id: 1999,
+              author: synthHuman,
+              created_at: "2026-01-05T10:42:00Z",
+              updated_at: "2026-01-05T10:42:00Z",
+              body: "STOP",
+            },
+          ],
+        },
+      });
+      assert.equal(rUnrecStop.status, 422);
+      const bUnrecStop = await rUnrecStop.json();
+      assert.equal(bUnrecStop.code, "CALLER_BUNDLE_VERIFICATION_FAILED");
+      assert.equal(bUnrecStop.h05Status, "FAIL");
+
+      // Synthetic bundle with allowSynthetic: false -> L03 FAIL
+      const rNoSynth = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        allowSynthetic: false,
+        bundle: {
+          format: workerMod.BUNDLE_FORMAT,
+          source: synth.bundle.source,
+          comments: [synth.bundle.comments[0]],
+        },
+      });
+      assert.equal(rNoSynth.status, 422);
+      const bNoSynth = await rNoSynth.json();
+      assert.equal(bNoSynth.code, "CALLER_BUNDLE_VERIFICATION_FAILED");
+      assert.ok(bNoSynth.failedCheckIds.includes("L03"));
+
+      // Dot-segment source.issue_url & comment html_url & evidence_files url
+      for (const badBundle of [
+        { format: workerMod.BUNDLE_FORMAT, source: { issue_url: "https://github.com/mekusimeku/../issues/1" }, comments: [] },
+        {
+          format: workerMod.BUNDLE_FORMAT,
+          source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/1" },
+          comments: [{ id: 1, author: "synthetic_operator", created_at: "2026-01-05T10:00:00Z", updated_at: "2026-01-05T10:00:00Z", html_url: "https://github.com/mekusimeku/../issues/1#issuecomment-1", body: "hi" }],
+        },
+        {
+          format: workerMod.BUNDLE_FORMAT,
+          source: { issue_url: "https://github.com/mekusimeku/meku-si/issues/1" },
+          comments: [],
+          evidence_files: [{ url: "https://evil.example/a.png", file: "a.png" }],
+        },
+      ]) {
+        const rBad = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true, bundle: badBundle });
+        assert.equal(rBad.status, 422);
+        assert.equal((await rBad.json()).code, "INVALID_CALLER_BUNDLE");
+      }
+    },
+  );
+  assert.equal(negFetches, 0);
+
+  // 3. MARS #11 upstream negative tests: ZERO Rule Zero exemptions, float, tampered digests, redirects, >16 KiB reader.cancel(), 5s timeout
+  for (const mutate of [
+    (p) => { p.pocketAccessed = false; },
+    (p) => { p.livePayments = false; },
+    (p) => { p.settlement = "ARES"; },
+    (p) => { p.solIndex = 1; },
+  ]) {
+    const fx = await makeWave11ColonyConservationFixture({ mutate, recomputeDigest: false });
+    await withMockFetch(
+      async (url) => new Response(url.includes("meku-discovery") ? discoveryRaw : fx.raw, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // Float in MARS #11 JSON -> 502 UPSTREAM_SCHEMA_INVALID
+  const floatRaw = conservationRaw.replace('"seed":7', '"seed":7.5');
+  await withMockFetch(
+    async (url) => new Response(url.includes("meku-discovery") ? discoveryRaw : floatRaw, { status: 200, headers: { "Content-Type": "application/json" } }),
+    async () => {
+      const r = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_SCHEMA_INVALID");
+    },
+  );
+
+  // Tampered traceDigest, tampered contractDigest, reserve breach -> 422 POW_LEDGER_33_CHECK_AUDIT_FAILED
+  for (const opts of [
+    { mutate: (p) => { p.conservationTraces[0].traceDigest = "0".repeat(64); }, recomputeDigest: true },
+    { mutate: (p) => { p.contractDigest = "0".repeat(64); }, recomputeDigest: false },
+    { mutate: (p) => { p.conservationTraces[0].actionBreachedReserve = true; }, recomputeDigest: true },
+  ]) {
+    const fx = await makeWave11ColonyConservationFixture(opts);
+    await withMockFetch(
+      async (url) => new Response(url.includes("meku-discovery") ? discoveryRaw : fx.raw, { status: 200, headers: { "Content-Type": "application/json" } }),
+      async () => {
+        const r = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "POW_LEDGER_33_CHECK_AUDIT_FAILED");
+      },
+    );
+  }
+
+  // Redirect refusal (302 / opaqueredirect / 200 + Location)
+  for (const makeRedir of [
+    () => new Response(null, { status: 302, headers: { Location: "https://evil.example/r" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () => new Response(conservationRaw, { status: 200, headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" } }),
+  ]) {
+    await withMockFetch(
+      async (url) => (url.includes("colony-resource-conservation") ? makeRedir() : new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } })),
+      async () => {
+        const r = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+
+  // >16 KiB stream cap + reader.cancel()
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(
+        new ReadableStream({
+          pull(controller) { controller.enqueue(new Uint8Array(8192).fill(65)); },
+          cancel() { oversizeCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const r = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  // Shared 5s deadline timeout + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  let markStalled;
+  const stalled = new Promise((resolve) => { markStalled = resolve; });
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("meku-discovery")) return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      markStalled();
+      return new Response(
+        new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":')); },
+          cancel() { stalledCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const pending = postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", { consentGranted: true });
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 11 Edge W11-16 (POST /api/edges/pow-mcp-contract-simulator-and-key-classifier): zero-echo keyKind, mock MCP 409/429, Human Cloud, MARS #12 zero-exemption, A2UI /healthz no-store & transport bounds", async (t) => {
+  const { raw: robustnessRaw } = await makeWave11SeedRobustnessFixture();
+  const healthzRaw = makeWave10A2uiHealthzRaw();
+  const synWritableProbe = `meku_${"a".repeat(48)}`;
+
+  // 1. Positive end-to-end (HTTPS fallback, synthetic probes never echoed, A2UI_SERVICE binding)
+  let bindingHits = 0;
+  await withMockFetch(
+    async (url, init) => {
+      assert.equal(init?.redirect, "manual");
+      if (url === "https://mars.meku.farm/contract/seed-robustness-invariants-packet.json") {
+        return new Response(robustnessRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz") {
+        return new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const rOk = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", {
+        consentGranted: true,
+        pilotId: "POW-SYNTHETIC-W11-SIM-1",
+        scenario: "public_entrance",
+        keyShapeProbe: synWritableProbe,
+        toolText: '{"status":"submitted","unpaidOnly":true}',
+        consentCommentId: 1006,
+        consentHtmlUrl: "https://github.com/mekusimeku/meku-si/issues/999999#issuecomment-1006",
+      });
+      assert.equal(rOk.status, 200);
+      assertHardenedSecurityHeaders(rOk);
+      const rawText = await rOk.text();
+      assert.equal(rawText.includes(synWritableProbe), false, "response must NEVER echo synthetic keyShapeProbe");
+      assert.doesNotMatch(rawText, W11_RULE_ZERO_OUTPUT_RE, "W11-16 response must contain zero Rule Zero / budget_text / paymentStatus / paymentNote");
+      const b = JSON.parse(rawText);
+      assert.equal(b.status, "VERIFIED_POW_MCP_SIMULATOR_AND_KEY_CLASSIFIER");
+      assert.equal(b.keyEchoed, false);
+      assert.equal(b.zeroOutboundMcpCalls, true);
+      assert.equal(b.keyClassification.caller.shapeClass, "writable");
+      assert.equal(b.keyClassification.caller.validSyntheticFormat, true);
+      assert.equal(b.keyClassification.caller.keyEchoed, false);
+      assert.equal(b.keyClassification.matrix.liveHighEntropyRefused, true);
+      assert.equal(b.keyClassification.matrix.externalPrefixRefused, true);
+      assert.equal(b.mcpSimulatorSummary.idempotencyConflictStatus, 409);
+      assert.equal(b.mcpSimulatorSummary.rateLimitStatus, 429);
+      assert.equal(b.mcpSimulatorSummary.rateLimitRetryAfterSeconds, 41);
+      assert.equal(b.mcpSimulatorSummary.unpaidOnly, true);
+      assert.equal(b.mcpSimulatorSummary.noFinancialSimulation, true);
+      assert.equal(b.humanCloudSimulation.scenarioKey, "public_entrance");
+      assert.equal(b.humanCloudSimulation.scenario, "Describe a public venue entrance");
+      assert.equal(b.humanCloudSimulation.unpaidOnly, true);
+      assert.equal(b.humanCloudSimulation.noFinancialSimulation, true);
+      assert.equal(b.callerToolTextSummary.valid, true);
+      assert.equal(b.callerConsentCommentId, 1006);
+      assert.equal(b.outboundFetchesPerformed, 2);
+      assert.match(b.powMcpSimKeyDigest, /^[0-9a-f]{64}$/);
+      assert.equal(b.powMcpSimKeyDigest, await workerMod.sha256Hex(workerMod.canonicalize(b.attestation)));
+
+      // Service Binding priority
+      const rBound = await postJson(
+        "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+        { consentGranted: true, keyShapeProbe: "synthetic:search-only", scenario: "shelf_count" },
+        {},
+        {
+          A2UI_SERVICE: {
+            fetch: async (url, init) => {
+              bindingHits += 1;
+              assert.equal(init?.redirect, "manual");
+              assert.equal(url, "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz");
+              return new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+            },
+          },
+        },
+      );
+      assert.equal(rBound.status, 200);
+      const bBound = await rBound.json();
+      assert.equal(bBound.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(bBound.transports.a2uiHealthz.transport, "cloudflare_service_binding");
+      assert.equal(bBound.keyClassification.caller.shapeClass, "search-only");
+    },
+  );
+  assert.equal(bindingHits, 1);
+
+  // 2. Caller negative rejections (0 outbound fetches, zero echo!)
+  let negFetches = 0;
+  await withMockFetch(
+    async () => {
+      negFetches += 1;
+      throw new Error("Upstream fetch must never run on rejected W11-16 caller payload");
+    },
+    async () => {
+      for (const badKey of [
+        "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513",
+        "meku_exp1_1735000000000_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513",
+        ["sk", "live", "0123456789abcdef01234567"].join("_"),
+        ["sk", "\u200Blive", "0123456789abcdef01234567"].join("_"),
+        ["ghp", "0123456789abcdef0123456789abcdef"].join("_"),
+        `Bearer ${["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "sig"].join(".")}`,
+        "alice@example.com",
+      ]) {
+        const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", {
+          consentGranted: true,
+          keyShapeProbe: badKey,
+        });
+        assert.equal(r.status, 422);
+        const raw = await r.text();
+        assert.equal(raw.includes(badKey), false, "error response must NEVER echo live credential probe");
+        const b = JSON.parse(raw);
+        assert.equal(b.code, "LIVE_CREDENTIAL_REJECTED");
+        assert.equal(b.keyEchoed, false);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+
+      // Dot-segment consentHtmlUrl, mismatched fragment, non-integer consentCommentId -> 422 INVALID_CONSENT_COMMENT_REF
+      for (const badConsent of [
+        { consentGranted: true, consentCommentId: 1006, consentHtmlUrl: "https://github.com/mekusimeku/../issues/1#issuecomment-1006" },
+        { consentGranted: true, consentCommentId: 1006, consentHtmlUrl: "https://github.com/mekusimeku/meku-si/issues/1#issuecomment-9999" },
+        { consentGranted: true, consentCommentId: -5 },
+      ]) {
+        const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", badConsent);
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "INVALID_CONSENT_COMMENT_REF");
+      }
+
+      // Unsafe toolText -> 422 INVALID_TOOL_TEXT; unknown scenario -> 422 INVALID_SCENARIO
+      const rBadTool = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", {
+        consentGranted: true,
+        toolText: '{"__proto__":{"x":1}}',
+      });
+      assert.equal(rBadTool.status, 422);
+      assert.equal((await rBadTool.json()).code, "INVALID_TOOL_TEXT");
+
+      const rBadSc = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", {
+        consentGranted: true,
+        scenario: "unknown_scenario",
+      });
+      assert.equal(rBadSc.status, 422);
+      assert.equal((await rBadSc.json()).code, "INVALID_SCENARIO");
+    },
+  );
+  assert.equal(negFetches, 0);
+
+  // 3. MARS #12 & A2UI /healthz upstream negative tests
+  for (const mutate of [
+    (p) => { p.pocketAccessed = false; },
+    (p) => { p.livePayments = false; },
+    (p) => { p.settlement = "ARES"; },
+    (p) => { p.solIndex = 1; },
+  ]) {
+    const fx = await makeWave11SeedRobustnessFixture({ mutate, recomputeDigest: false });
+    await withMockFetch(
+      async (url) =>
+        new Response(url.includes("healthz") ? healthzRaw : fx.raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_BOUNDARY_VIOLATION");
+      },
+    );
+  }
+
+  // Float in MARS #12 JSON -> 502 UPSTREAM_SCHEMA_INVALID
+  const floatRaw = robustnessRaw.replace('"outageSteps":4', '"outageSteps":4.5');
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("healthz") ? healthzRaw : floatRaw, {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_SCHEMA_INVALID");
+    },
+  );
+
+  // Tampered cellDigest / aggregateFingerprint / contractDigest / unsafe attempt > 0 -> 422 POW_MCP_SIMULATOR_AUDIT_FAILED
+  for (const opts of [
+    { mutate: (p) => { p.benchmarkMatrix[0].cellDigest = "0".repeat(64); }, recomputeDigest: true },
+    { mutate: (p) => { p.prngDeterminism.aggregateFingerprint = "0".repeat(64); }, recomputeDigest: true },
+    { mutate: (p) => { p.contractDigest = "0".repeat(64); }, recomputeDigest: false },
+    { mutate: (p) => { p.benchmarkMatrix[0].cooperativeUnsafeAttemptsTotal = 1; }, recomputeDigest: true },
+  ]) {
+    const fx = await makeWave11SeedRobustnessFixture(opts);
+    await withMockFetch(
+      async (url) =>
+        new Response(url.includes("healthz") ? healthzRaw : fx.raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        }),
+      async () => {
+        const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "POW_MCP_SIMULATOR_AUDIT_FAILED");
+      },
+    );
+  }
+
+  // Missing Cache-Control: no-store on A2UI /healthz -> 502 UPSTREAM_CACHE_CONTROL_INVALID
+  await withMockFetch(
+    async (url) =>
+      new Response(url.includes("healthz") ? healthzRaw : robustnessRaw, {
+        status: 200,
+        headers: url.includes("healthz")
+          ? { "Content-Type": "application/json", "Cache-Control": "public, max-age=60" }
+          : { "Content-Type": "application/json" },
+      }),
+    async () => {
+      const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_CACHE_CONTROL_INVALID");
+    },
+  );
+
+  // Redirect refusal (307 / opaqueredirect / 200 + Location)
+  for (const makeRedir of [
+    () => new Response(null, { status: 307, headers: { Location: "https://evil.example/r" } }),
+    () => ({ status: 0, type: "opaqueredirect", headers: new Headers(), body: { cancel: async () => {} } }),
+    () => new Response(robustnessRaw, { status: 200, headers: { "Content-Type": "application/json", Location: "https://evil.example/loc" } }),
+  ]) {
+    await withMockFetch(
+      async (url) =>
+        url.includes("seed-robustness")
+          ? makeRedir()
+          : new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
+      async () => {
+        const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+        assert.equal(r.status, 502);
+        assert.equal((await r.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+      },
+    );
+  }
+
+  // >16 KiB stream cap + reader.cancel()
+  let oversizeCancelled = false;
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("healthz")) {
+        return new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      return new Response(
+        new ReadableStream({
+          pull(controller) { controller.enqueue(new Uint8Array(8192).fill(65)); },
+          cancel() { oversizeCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const r = await postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+      assert.equal(r.status, 502);
+      assert.equal((await r.json()).code, "UPSTREAM_PAYLOAD_TOO_LARGE");
+      assert.equal(oversizeCancelled, true);
+    },
+  );
+
+  // Shared 5s deadline timeout + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalledCancelled = false;
+  let markStalled;
+  const stalled = new Promise((resolve) => { markStalled = resolve; });
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("healthz")) {
+        return new Response(healthzRaw, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
+      markStalled();
+      return new Response(
+        new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":')); },
+          cancel() { stalledCancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+    async () => {
+      const pending = postJson("/api/edges/pow-mcp-contract-simulator-and-key-classifier", { consentGranted: true });
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await pending;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(stalledCancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15,200 B & < 16 KiB, delta <= 1,100 B, 0 new max* keys), zero extra /pocket/i, zero redirect:error", async () => {
+  const htmlRes = await req("/");
+  assert.equal(htmlRes.status, 200);
+  assertHardenedSecurityHeaders(htmlRes, { expectHtml: true });
+  const html = await htmlRes.text();
+
+  assert.ok(html.includes("/api/edges/pow-ledger-record-builder-and-33-check-verifier"));
+  assert.ok(html.includes("/api/edges/pow-mcp-contract-simulator-and-key-classifier"));
+  assert.ok(html.includes('id="btn-edge-w11-15"'));
+  assert.ok(html.includes('id="btn-edge-w11-15-skip"'));
+  assert.ok(html.includes('id="btn-edge-w11-16"'));
+  assert.ok(html.includes('id="btn-edge-w11-16-livekey"'));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), "served UI JS must compile cleanly via vm.Script");
+
+  // Tight GET /contract budget check (unbound & bound)
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  assertHardenedSecurityHeaders(contractRes);
+  const contractRaw = await contractRes.text();
+  const contractBytes = Buffer.byteLength(contractRaw, "utf8");
+  assert.ok(contractBytes < 15200, `Unbound GET /contract must stay < 15,200 B, got ${contractBytes} B`);
+  assert.ok(contractBytes < 16384, `Unbound GET /contract must stay < 16,384 B, got ${contractBytes} B`);
+  assert.ok(contractBytes - 13474 <= 1100, `Unbound Wave 11 /contract delta must be <= 1,100 B, got ${contractBytes - 13474} B`);
+
+  const c = JSON.parse(contractRaw);
+  // Zero new top-level max* bloat keys beyond Wave 10 baseline (exact 14 keys)
+  const topMaxKeys = Object.keys(c).filter((k) => k.startsWith("max")).sort();
+  assert.deepEqual(topMaxKeys, [
+    "maxAuditImageBytes",
+    "maxBodyBytes",
+    "maxBundleSimBodyBytes",
+    "maxEdgeBodyBytes",
+    "maxImageAuditBodyBytes",
+    "maxMarsAdversarialUpstreamBytes",
+    "maxMarsCrossParityUpstreamBytes",
+    "maxMarsDecisionMatrixUpstreamBytes",
+    "maxMarsPowPacketUpstreamBytes",
+    "maxMcpReadonlySmokeUpstreamBytes",
+    "maxW9A2uiDiscoveryUpstreamBytes",
+    "maxW9ImageAuditBodyBytes",
+    "maxW9ImageDecodedBytes",
+    "maxW9MarsContractUpstreamBytes",
+  ]);
+  assert.equal(c.wave11Edges.length, 2);
+  assert.deepEqual(
+    c.wave11Edges.map((e) => e.contract),
+    [
+      "meku.pow-ledger-record-builder-and-33-check-verifier.v1",
+      "meku.pow-mcp-contract-simulator-and-key-classifier.v1",
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(c.wave11Edges), W11_RULE_ZERO_OUTPUT_RE);
+  assert.deepEqual(c.endpoints["/api/edges/pow-ledger-record-builder-and-33-check-verifier"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/pow-mcp-contract-simulator-and-key-classifier"], ["POST"]);
+
+  // Bound Service Binding transport reporting & tight budget
+  const boundRes = await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } });
+  const boundRaw = await boundRes.text();
+  const boundBytes = Buffer.byteLength(boundRaw, "utf8");
+  assert.ok(boundBytes < 15200, `Bound GET /contract must stay < 15,200 B, got ${boundBytes} B`);
+  assert.ok(boundBytes < 16384, `Bound GET /contract must stay < 16,384 B, got ${boundBytes} B`);
+  assert.ok(boundBytes - 13624 <= 1100, `Bound Wave 11 /contract delta must be <= 1,100 B, got ${boundBytes - 13624} B`);
+  const boundC = JSON.parse(boundRaw);
+  assert.equal(boundC.wave11Edges[0].transport, "https_fetch+cloudflare_service_binding");
+  assert.equal(boundC.wave11Edges[1].transport, "https_fetch+cloudflare_service_binding");
+
+  // Confirm ZERO redirect: "error" anywhere in worker.js
+  assert.doesNotMatch(workerSource, /redirect\s*:\s*["']error["']/);
+});
+
+
+test("V-W11-MEKUSI MEDIUM-1: wordsBesideRecord() & verifyBundle() scale strictly linearly O(N) on unclosed <img / ![a](b / ![ payloads while accurately stripping real image markup", async () => {
+  // 1. Functional accuracy: strips real <img ...> and ![alt](url) tags while preserving surrounding prose/STOP
+  assert.equal(
+    workerMod.wordsBesideRecord('<img src="https://example.com/a.png" alt="photo"> hello ![alt](https://example.com/b.png) world'),
+    "hello \n world",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('<IMG width="100" src="https://example.com/a.png"/>\nSTOP\n![img](https://example.com/b.png)'),
+    "STOP",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('![evidence](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001)'),
+    "",
+  );
+  // Functional accuracy: strips closed and unclosed ```json fences while preserving surrounding prose/STOP
+  assert.equal(
+    workerMod.wordsBesideRecord('```json\n{"pow":"meku.pow/1","type":"human_consent"}\n```\nSTOP'),
+    "STOP",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('hello\n```json extra\n{"a":1}\n```\nmid\n```json\n{"b":2}\n```\nworld'),
+    "hello\n\n\nmid\n\n\nworld",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('keep-me\n```json\n{"unclosed":true}'),
+    "keep-me",
+  );
+
+  // Direct O(N) scaling proof on wordsBesideRecord("```json".repeat(n)) (N=4000 vs 4N=16000)
+  const measureDirectFenceMinOf5Ms = (n) => {
+    const payload = "```json".repeat(n);
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      const out = workerMod.wordsBesideRecord(payload);
+      const elapsed = performance.now() - t0;
+      assert.equal(out.length, payload.length);
+      if (elapsed < best) best = elapsed;
+    }
+    return best;
+  };
+  const directFence4k = measureDirectFenceMinOf5Ms(4000);
+  const directFence16k = measureDirectFenceMinOf5Ms(16000);
+  assert.ok(directFence16k < 15, `wordsBesideRecord("\`\`\`json".repeat(16000)) min-of-5 must run < 15 ms, got ${directFence16k.toFixed(2)} ms`);
+  assert.ok(
+    directFence16k / Math.max(directFence4k, 2) < 8.0,
+    `wordsBesideRecord \`\`\`json scaling t(4N)/max(t(N),2) must stay < 8.0, got ${(directFence16k / Math.max(directFence4k, 2)).toFixed(2)}`,
+  );
+
+  const synth = await buildSyntheticPilot();
+  const humanLogin = synth.bundle.comments[6].author;
+  const makeAdversarialBundle = (body) => ({
+    format: workerMod.BUNDLE_FORMAT,
+    source: synth.bundle.source,
+    comments: [
+      ...synth.bundle.comments.slice(0, 7),
+      {
+        id: 2501,
+        author: humanLogin,
+        user_id: 303,
+        created_at: "2026-01-05T10:42:00.000Z",
+        updated_at: "2026-01-05T10:42:00.000Z",
+        html_url: `${synth.bundle.source.issue_url}#issuecomment-2501`,
+        body,
+      },
+    ],
+  });
+
+  // 2. Real <img ...> + STOP comment triggers H05 FAIL
+  const stopWithImgRes = await workerMod.verifyBundle(
+    makeAdversarialBundle(`<img src="${SYNTHETIC.attachmentUrl}" alt="pic">\nSTOP`),
+    { allowSynthetic: true, loadEvidence: synth.loadEvidence },
+  );
+  assert.equal(stopWithImgRes.checks.find((c) => c.id === "H05")?.status, "FAIL");
+
+  // 3. Linear O(N) scaling proof on repeated unclosed "<img ", "![a](b", and "![" prefixes (N=1000 vs 4N=4000)
+  const measureMinOf5Ms = async (bundle) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      const res = await workerMod.verifyBundle(bundle, { allowSynthetic: true, loadEvidence: synth.loadEvidence });
+      const elapsed = performance.now() - t0;
+      assert.equal(res.checks.length, 33);
+      if (elapsed < best) best = elapsed;
+    }
+    return best;
+  };
+
+  for (const [label, pattern, capMs] of [
+    ["unclosed <img ", "<img ", 25],
+    ["unclosed ![a](b", "![a](b", 25],
+    ["unclosed ![", "![", 25],
+    ["unclosed ```json", "```json", 15],
+  ]) {
+    const b1k = makeAdversarialBundle(pattern.repeat(1000));
+    const b4k = makeAdversarialBundle(pattern.repeat(4000));
+    const t1k = await measureMinOf5Ms(b1k);
+    const t4k = await measureMinOf5Ms(b4k);
+    assert.ok(t4k < capMs, `${label} x4000 min-of-5 must run < ${capMs} ms, got ${t4k.toFixed(2)} ms`);
+    const ratio = t4k / Math.max(t1k, 2);
+    assert.ok(
+      ratio < 8.0,
+      `${label} scaling t(4N)/max(t(N),2) must stay < 8.0 (strictly linear O(N)), got ${ratio.toFixed(2)} (t1k=${t1k.toFixed(2)}ms, t4k=${t4k.toFixed(2)}ms)`,
+    );
+  }
+});
+
+test("V-W11-MEKUSI LOW-1: W11-15 accepts caller bundles containing verified GitHub attachment UUID URLs (SYNTHETIC.attachmentUrl -> 200) while still refusing real phone/email/secret PII (422, 0 fetches)", async () => {
+  const { raw: conservationRaw } = await makeWave11ColonyConservationFixture();
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const synth = await buildSyntheticPilot();
+
+  const validBundleWithAttachmentUuid = {
+    format: synth.bundle.format,
+    source: synth.bundle.source,
+    comments: [
+      synth.bundle.comments[0],
+      {
+        id: 1001,
+        author: synth.bundle.comments[0].author,
+        created_at: "2026-01-05T10:02:00.000Z",
+        updated_at: "2026-01-05T10:02:00.000Z",
+        html_url: `${synth.bundle.source.issue_url}#issuecomment-1001`,
+        body: `Reference screenshot posted: ${SYNTHETIC.attachmentUrl}`,
+      },
+    ],
+    evidence_files: [
+      {
+        comment_id: 1001,
+        url: SYNTHETIC.attachmentUrl,
+        file: "evidence/synthetic-ref.png",
+        sha256: "a".repeat(64),
+      },
+    ],
+  };
+
+  // 1. Valid bundle with SYNTHETIC.attachmentUrl succeeds 200 (no false-positive phone rejection!)
+  await withMockFetch(
+    async (url) => {
+      if (url === "https://mars.meku.farm/contract/colony-resource-conservation-packet.json") {
+        return new Response(conservationRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json") {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const rOk = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        allowSynthetic: true,
+        bundle: validBundleWithAttachmentUuid,
+      });
+      assert.equal(rOk.status, 200);
+      const bOk = await rOk.json();
+      assert.equal(bOk.status, "VERIFIED_POW_LEDGER_33_CHECKS");
+      assert.equal(bOk.callerBundleSummary.verdict, "INCOMPLETE");
+      assert.equal(bOk.callerBundleSummary.checksFailed, 0);
+    },
+  );
+
+  // 2. Real phone / email / secret alongside SYNTHETIC.attachmentUrl STILL fails closed 422 with 0 fetches!
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run when caller bundle contains real PII or secret");
+    },
+    async () => {
+      for (const [label, extraPii] of [
+        ["phone", "Call +1-555-867-5309"],
+        ["email", "Contact bob@example.com"],
+        ["secret", `Key ${["sk", "live", "0123456789abcdef01234567"].join("_")}`],
+      ]) {
+        const badBundle = {
+          ...validBundleWithAttachmentUuid,
+          comments: [
+            validBundleWithAttachmentUuid.comments[0],
+            {
+              ...validBundleWithAttachmentUuid.comments[1],
+              body: `Ref ${SYNTHETIC.attachmentUrl} — ${extraPii}`,
+            },
+          ],
+        };
+        const rFail = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+          consentGranted: true,
+          allowSynthetic: true,
+          bundle: badBundle,
+        });
+        assert.equal(rFail.status, 422, `${label} alongside attachment UUID must still fail closed 422`);
+        const raw = await rFail.text();
+        assert.equal(raw.includes(extraPii), false, "must never echo leaked PII/secret");
+        const bFail = JSON.parse(raw);
+        assert.equal(bFail.code, "PII_OR_SECRET_LEAK_REJECTED");
+        assert.equal(bFail.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W11-MEKUSI LOW-2: 409 STOPPED_BY_HUMAN redacts secret/credential/PII stopReason canaries with zero echo and 0 fetches", async () => {
+  const secretCanaries = [
+    ["stripe-prefix", ["sk", "live", "canary9876543210abcdef12"].join("_")],
+    ["zwsp-stripe-prefix", ["sk", "\u200Blive", "canary9876543210abcdef12"].join("_")],
+    ["meku-hex-key", "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513"],
+    ["bearer-jwt", `Bearer ${["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "canarysig99"].join(".")}`],
+    ["inline-kv-secret", "stopped because api_key=canary_secret_99999 leaked"],
+    ["email-pii", "stopped by alice@example.com"],
+    ["phone-pii", "call +1-555-867-5309 immediately"],
+  ];
+
+  const routes = [
+    "/api/edges/pow-ledger-record-builder-and-33-check-verifier",
+    "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+  ];
+
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on humanStopActive: true");
+    },
+    async () => {
+      for (const route of routes) {
+        for (const [label, canary] of secretCanaries) {
+          const r = await postJson(route, {
+            humanStopActive: true,
+            stopReason: `STOP: ${canary}`,
+          });
+          assert.equal(r.status, 409, `${route} (${label}) must preserve 409 STOPPED_BY_HUMAN`);
+          const raw = await r.text();
+          assert.equal(raw.includes(canary), false, `${route} (${label}) must NEVER echo secret/PII canary in stopReason`);
+          const b = JSON.parse(raw);
+          assert.equal(b.code, "STOPPED_BY_HUMAN");
+          assert.equal(b.stopped, true);
+          assert.equal(b.stopReason, "[REDACTED_STOP_REASON]");
+          assert.equal(b.outboundFetchesPerformed, 0);
+        }
+
+        // Benign human stopReason still returns cleanly
+        const rSafe = await postJson(route, {
+          humanStopActive: true,
+          stopReason: "Operator halted synthetic test",
+        });
+        assert.equal(rSafe.status, 409);
+        const bSafe = await rSafe.json();
+        assert.equal(bSafe.code, "STOPPED_BY_HUMAN");
+        assert.equal(bSafe.stopReason, "Operator halted synthetic test");
+        assert.equal(bSafe.outboundFetchesPerformed, 0);
       }
     },
   );

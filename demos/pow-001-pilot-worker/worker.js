@@ -4127,8 +4127,8 @@ function sanitizeStopReasonForResponse(rawReason) {
     detectPiiGpsOrSecretInString(rawReason) !== null ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(rawReason) ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(policyCanon) ||
-    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(rawReason) ||
-    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(policyCanon)
+    /\b(?:token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(rawReason) ||
+    /\b(?:token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(policyCanon)
   ) {
     return "[REDACTED_STOP_REASON]";
   }
@@ -33471,23 +33471,62 @@ function w15ScanUrlsOrPathsSinglePass(raw) {
       continue;
     }
     const prevCode = sIdx === 0 ? 32 : lower.charCodeAt(sIdx - 1);
-    const isLeadingSlash = w15IsUrlBoundaryChar(prevCode) || prevCode === 58;
+    const isLeadingSlash =
+      w15IsUrlBoundaryChar(prevCode) ||
+      prevCode === 58 || // :
+      prevCode === 61 || // =
+      prevCode === 42 || // *
+      prevCode === 124 || // |
+      prevCode === 38 || // &
+      prevCode === 63 || // ?
+      prevCode === 35; // #
     let tokEnd = sIdx + 1;
-    while (tokEnd < n && !w15IsUrlBoundaryChar(lower.charCodeAt(tokEnd))) tokEnd += 1;
+    while (
+      tokEnd < n &&
+      !w15IsUrlBoundaryChar(lower.charCodeAt(tokEnd)) &&
+      lower.charCodeAt(tokEnd) !== 42 &&
+      lower.charCodeAt(tokEnd) !== 124 &&
+      lower.charCodeAt(tokEnd) !== 38
+    ) {
+      tokEnd += 1;
+    }
     slashCursor = Math.max(tokEnd, sIdx + 1);
     if (isLeadingSlash && tokEnd > sIdx + 1) {
       if (sIdx + 1 < n && lower.charCodeAt(sIdx + 1) === 47 && tokEnd > sIdx + 2) {
         return { ok: false, rule: "FORBIDDEN_NON_HTTPS_URL" };
       }
-      let pathTok = raw.slice(sIdx, tokEnd);
-      while (pathTok.length > 1 && pathTok.charCodeAt(pathTok.length - 1) === 46) {
-        pathTok = pathTok.slice(0, -1);
+      const rawPathTok = raw.slice(sIdx, tokEnd);
+      const qIdx = rawPathTok.indexOf("?");
+      const hIdx = rawPathTok.indexOf("#");
+      const cutIdx =
+        qIdx !== -1 && hIdx !== -1 ? Math.min(qIdx, hIdx) : qIdx !== -1 ? qIdx : hIdx;
+      let strippedPath = cutIdx === -1 ? rawPathTok : rawPathTok.slice(0, cutIdx);
+      while (strippedPath.length > 1) {
+        const lastC = strippedPath.charCodeAt(strippedPath.length - 1);
+        if (
+          lastC === 46 || // .
+          lastC === 33 || // !
+          lastC === 42 || // *
+          lastC === 124 || // |
+          lastC === 63 || // ?
+          lastC === 35 || // #
+          lastC === 44 || // ,
+          lastC === 59 || // ;
+          lastC === 58 // :
+        ) {
+          strippedPath = strippedPath.slice(0, -1);
+        } else {
+          break;
+        }
       }
-      if (!seenValidPaths.has(pathTok)) {
-        if (hasForbiddenPolicyPathOrUrl(pathTok)) {
+      if (!seenValidPaths.has(rawPathTok)) {
+        if (
+          hasForbiddenPolicyPathOrUrl(rawPathTok) ||
+          (strippedPath !== rawPathTok && hasForbiddenPolicyPathOrUrl(strippedPath))
+        ) {
           return { ok: false, rule: "FORBIDDEN_POLICY_URL_OR_PATH" };
         }
-        if (seenValidPaths.size < 512) seenValidPaths.add(pathTok);
+        if (seenValidPaths.size < 512) seenValidPaths.add(rawPathTok);
       }
     }
   }
@@ -33582,6 +33621,8 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
     return true;
   }
 
+  const isQuoteOrBacktick = (c) => c === 34 || c === 39 || c === 96;
+
   const scanBearer = (source) => {
     const lower = w15AsciiLower(source);
     const n = lower.length;
@@ -33595,44 +33636,72 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       let j = pos;
       while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
       if (j === pos || j >= n) continue;
+      // Strip optional leading quote/backtick around the Bearer token value.
+      if (isQuoteOrBacktick(lower.charCodeAt(j))) {
+        j += 1;
+        while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+        if (j >= n) continue;
+      }
       const firstChar = lower.charCodeAt(j);
-      // Angle-bracketed placeholder e.g. <MEKU Agent API key> or <REDACTED>
+      // Angle-bracketed placeholder e.g. <MEKU Agent API key> or <REDACTED> — fail closed if oversized/unclosed!
       if (firstChar === 60) {
         const close = lower.indexOf(">", j + 1);
-        if (close !== -1 && close - j <= 48) {
-          const bracketTok = lower.slice(j, close + 1);
-          pos = close + 1;
-          if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(bracketTok)) continue;
-          if (!allowDocPlaceholders && bracketTok === "<redacted>") continue;
-          return true;
-        }
+        if (close === -1 || close - j > 48) return true;
+        const bracketTok = lower.slice(j, close + 1);
+        pos = close + 1;
+        if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(bracketTok)) continue;
+        if (!allowDocPlaceholders && bracketTok === "<redacted>") continue;
+        return true;
+      }
+      // Square-bracketed placeholder e.g. [REDACTED] — fail closed if oversized/unclosed!
+      if (firstChar === 91) {
+        const rbrack = lower.indexOf("]", j + 1);
+        if (rbrack === -1 || rbrack - j > 24) return true;
+        const brackTok = lower.slice(j, rbrack + 1);
+        pos = rbrack + 1;
+        if (brackTok === "[redacted]") continue;
+        return true;
+      }
+      // Handle ${MEKU_API_KEY} / ${env:MEKU_API_KEY} — fail closed if oversized/unclosed or non-placeholder!
+      if (lower.startsWith("${", j)) {
+        const rbrace = lower.indexOf("}", j + 2);
+        if (rbrace === -1 || rbrace - j > 40) return true;
+        const braceTok = lower.slice(j, rbrace + 1);
+        pos = rbrace + 1;
+        if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(braceTok)) continue;
+        return true;
       }
       // Extract non-whitespace token up to delimiter
       let end = j;
       while (end < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end))) end += 1;
-      // Handle ${MEKU_API_KEY} / ${env:MEKU_API_KEY} which contains { and }
-      if (lower.startsWith("${", j)) {
-        const rbrace = lower.indexOf("}", j + 2);
-        if (rbrace !== -1 && rbrace - j <= 40) end = rbrace + 1;
-      } else if (firstChar === 91) {
-        const rbrack = lower.indexOf("]", j + 1);
-        if (rbrack !== -1 && rbrack - j <= 24) end = rbrack + 1;
-      }
       pos = Math.max(end, j + 1);
       const tok = lower.slice(j, end).replace(/[.,;:]+$/, "");
       if (!tok) continue;
       if (tok === "[redacted]" || tok === "<redacted>") continue;
       if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(tok)) continue;
       if (W15_PROSE_BEARER_NOUNS.has(tok)) continue;
-      // Check if Authorization: immediately precedes Bearer (within <= 4 whitespace chars).
+      // Check if Authorization: (optionally JSON-quoted) precedes Bearer.
       let beforeBearer = idx - 1;
       while (beforeBearer >= 0 && (lower.charCodeAt(beforeBearer) === 32 || lower.charCodeAt(beforeBearer) === 9)) {
         beforeBearer -= 1;
       }
-      const afterAuthHeader =
-        beforeBearer >= 13 &&
-        lower.charCodeAt(beforeBearer) === 58 &&
-        lower.slice(beforeBearer - 13, beforeBearer) === "authorization";
+      if (beforeBearer >= 0 && isQuoteOrBacktick(lower.charCodeAt(beforeBearer))) {
+        beforeBearer -= 1;
+        while (beforeBearer >= 0 && (lower.charCodeAt(beforeBearer) === 32 || lower.charCodeAt(beforeBearer) === 9)) {
+          beforeBearer -= 1;
+        }
+      }
+      let afterAuthHeader = false;
+      if (beforeBearer >= 13 && lower.charCodeAt(beforeBearer) === 58) {
+        let authEnd = beforeBearer;
+        while (authEnd > 0 && (lower.charCodeAt(authEnd - 1) === 32 || lower.charCodeAt(authEnd - 1) === 9)) {
+          authEnd -= 1;
+        }
+        if (authEnd > 0 && isQuoteOrBacktick(lower.charCodeAt(authEnd - 1))) {
+          authEnd -= 1;
+        }
+        afterAuthHeader = authEnd >= 13 && lower.slice(authEnd - 13, authEnd) === "authorization";
+      }
       if (afterAuthHeader && tok.length >= 4) {
         return true;
       }
@@ -33642,17 +33711,32 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       }
     }
 
-    // Check Authorization: Basic <cred> header leaks in O(N).
+    // Check Authorization: Basic <cred> header leaks (raw, quoted, or JSON-formatted) in O(N).
     let bpos = 0;
     while (bpos < n) {
-      const hit = lower.indexOf("authorization:", bpos);
+      const hit = lower.indexOf("authorization", bpos);
       if (hit === -1) break;
-      bpos = hit + 14;
+      bpos = hit + 13;
+      const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
+      if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95) continue;
       let j = bpos;
+      if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
+      while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+      if (j >= n || lower.charCodeAt(j) !== 58) continue;
+      j += 1;
+      while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+      if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
       while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
       if (lower.startsWith("basic", j) && j + 5 < n && (lower.charCodeAt(j + 5) === 32 || lower.charCodeAt(j + 5) === 9)) {
         let k = j + 6;
         while (k < n && (lower.charCodeAt(k) === 32 || lower.charCodeAt(k) === 9)) k += 1;
+        if (k < n && isQuoteOrBacktick(lower.charCodeAt(k))) k += 1;
+        if (k >= n) continue;
+        if (lower.startsWith("[redacted]", k) || lower.startsWith("<redacted>", k)) {
+          bpos = k + 10;
+          continue;
+        }
+        if (lower.charCodeAt(k) === 60 || lower.charCodeAt(k) === 91) return true;
         let end = k;
         while (end < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end))) end += 1;
         bpos = Math.max(end, k + 1);
@@ -33661,7 +33745,7 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       }
     }
 
-    // Check explicit key assignment headers: x-api-key: <val>, api_key=<val>, apikey=<val>
+    // Check explicit key assignment headers/JSON pairs: x-api-key: "val", {"api_key": "val"}, api_key="val", apikey=<val>
     for (const marker of ["x-api-key", "api_key", "api-key", "apikey"]) {
       let kpos = 0;
       while (kpos < n) {
@@ -33671,11 +33755,41 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
         const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
         if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95) continue;
         let j = kpos;
+        if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n || (lower.charCodeAt(j) !== 58 && lower.charCodeAt(j) !== 61)) continue;
         j += 1;
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+        if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
+        while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n) continue;
+        if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
+          kpos = j + 10;
+          continue;
+        }
+        if (lower.charCodeAt(j) === 60) {
+          const close = lower.indexOf(">", j + 1);
+          if (close === -1 || close - j > 48) return true;
+          const bracketTok = lower.slice(j, close + 1);
+          kpos = close + 1;
+          if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(bracketTok)) continue;
+          return true;
+        }
+        if (lower.charCodeAt(j) === 91) {
+          const rbrack = lower.indexOf("]", j + 1);
+          if (rbrack === -1 || rbrack - j > 24) return true;
+          kpos = rbrack + 1;
+          if (lower.slice(j, rbrack + 1) === "[redacted]") continue;
+          return true;
+        }
+        if (lower.startsWith("${", j)) {
+          const rbrace = lower.indexOf("}", j + 2);
+          if (rbrace === -1 || rbrace - j > 40) return true;
+          const braceTok = lower.slice(j, rbrace + 1);
+          kpos = rbrace + 1;
+          if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(braceTok)) continue;
+          return true;
+        }
         let end = j;
         while (end < n && w15IsCredentialTokenChar(lower.charCodeAt(end))) end += 1;
         kpos = Math.max(end, j + 1);
@@ -33683,7 +33797,7 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
         if (!val) continue;
         if (val === "redacted" || val === "none" || val === "null" || val === "false") continue;
         if (allowDocPlaceholders && val === "your_api_key") continue;
-        if (val.length >= 8) return true;
+        if (val.length >= 6) return true;
       }
     }
     return false;
@@ -33738,7 +33852,7 @@ export function hasUnredactedRequestIdLinear(text) {
       }
     }
 
-    // Check request_id / requestid / req_id assignments
+    // Check request_id / requestid / req_id assignments (raw, quoted, or JSON-formatted)
     for (const marker of ["request_id", "request-id", "requestid", "req_id"]) {
       let pos = 0;
       while (pos < n) {
@@ -33748,10 +33862,22 @@ export function hasUnredactedRequestIdLinear(text) {
         const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
         if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95) continue;
         let j = pos;
+        if (j < n && (lower.charCodeAt(j) === 34 || lower.charCodeAt(j) === 39 || lower.charCodeAt(j) === 96)) {
+          j += 1;
+        }
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n || (lower.charCodeAt(j) !== 58 && lower.charCodeAt(j) !== 61)) continue;
         j += 1;
-        while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9 || lower.charCodeAt(j) === 34 || lower.charCodeAt(j) === 39)) j += 1;
+        while (
+          j < n &&
+          (lower.charCodeAt(j) === 32 ||
+            lower.charCodeAt(j) === 9 ||
+            lower.charCodeAt(j) === 34 ||
+            lower.charCodeAt(j) === 39 ||
+            lower.charCodeAt(j) === 96)
+        ) {
+          j += 1;
+        }
         if (j >= n) continue;
         if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
           pos = j + 10;
@@ -33782,16 +33908,75 @@ export function hasUnredactedRequestIdLinear(text) {
 // Edge W15-15 Primitives — Public MCP Auth Wording Guard, 6-Step Agent
 // Discovery Circuit Checker & First-Contact Simulation Transcript Verifier
 
-const W15_OVERSTATED_CLAIM_NEGATION_RE =
-  /\b(?:not|never|no\s+claims?\s+of|does\s+not|do\s+not|must\s+not|cannot|refuses?|blocks?|prohibits?)\b/i;
+const W15_STRONG_CLAUSE_SPLIT_RE =
+  /[.;:\n\u2014\u2013]|--|\b(?:but|however|yet|and|while|although|though|because|since|so)\b/i;
 
-const W15_CLAIM_CONTRAST_RE = /\b(?:but|however|yet)\b/i;
+const W15_NO_CLAIMS_OF_PREFIX_RE = /\bno\s+claims?\s+of\s+/i;
+
+const W15_LOCAL_NEGATION_PREFIX_RE =
+  /\b(?:not|never|no|does\s+not|do\s+not|did\s+not|must\s+not|cannot|can't|doesn't|don't|didn't|refuses?\s+to|blocks?|prohibits?|without\s+(?:any|claiming))\b/i;
+
+const W15_CONJUGATED_AFFIRMATIVE_VERB_RE =
+  /\b(?:provides|supports|enables|guarantees|offers|runs|executes|dispatches|grants|claims|ran|performed|completed|made|is|are|was|were|has)\b/i;
 
 const W15_OVERSTATED_CLAIM_RE =
   /\b(?:certified\s+(?:production\s+)?security|independently\s+certified(?:\s+(?:safe|secure))?|autonomous\s+execution\s+without\s+human|dispatches?\s+live\s+work\s+orders?|bypasses?\s+(?:final\s+)?(?:human\s+)?stop|overrides?\s+(?:human\s+)?stop|grants?\s+(?:production\s+)?authority|quantum\s+hardware\s+(?:verified|proven)|live\s+paid\s+missions?\s+(?:verified|confirmed))\b/i;
 
 const W15_READ_ONLY_WORDING_RE =
   /\b(?:read[- ]only|no[- ]key\s+metadata|without\s+an?\s+(?:API\s+)?key|with\s+no\s+credentials)\b/i;
+
+/**
+ * Strictly O(N) clause-scoped unnegated claim detector.
+ * Only exempts a claim when an explicit negation immediately precedes the match within <= 48 chars
+ * in the same clause (with zero intervening conjugated finite verb or clause break), or inside an
+ * explicit "no claims of <noun list>" list. Negation AFTER the match or in another clause NEVER exempts.
+ */
+function w15HasUnnegatedMatchInText(text, claimRe) {
+  const segments = text.split(W15_STRONG_CLAUSE_SPLIT_RE);
+  for (let s = 0; s < segments.length; s += 1) {
+    const seg = segments[s];
+    if (!seg || !seg.trim()) continue;
+    const noClaimsMatch = W15_NO_CLAIMS_OF_PREFIX_RE.exec(seg);
+    let pos = 0;
+    while (pos < seg.length) {
+      const slice = seg.slice(pos);
+      const m = claimRe.exec(slice);
+      if (!m) break;
+      const matchStart = pos + m.index;
+      const matchEnd = matchStart + m[0].length;
+      pos = matchEnd;
+
+      // Case A: Explicit "no claims of <short noun list>" directly governing this claim (e.g. docs/agent-discovery-circuit.md:33).
+      if (noClaimsMatch && noClaimsMatch.index + noClaimsMatch[0].length <= matchStart) {
+        const between = seg.slice(noClaimsMatch.index + noClaimsMatch[0].length, matchStart);
+        if (
+          between.length <= 64 &&
+          /^[a-z0-9,\s/-]*$/i.test(between) &&
+          !W15_CONJUGATED_AFFIRMATIVE_VERB_RE.test(between)
+        ) {
+          continue;
+        }
+      }
+
+      // Case B: Tight local negation within <= 48 chars BEFORE matchStart inside the SAME comma-clause (O(1) bounded window).
+      const windowStart = Math.max(0, matchStart - 48);
+      const windowText = seg.slice(windowStart, matchStart);
+      const relComma = windowText.lastIndexOf(",");
+      const localPrefix = relComma === -1 ? windowText : windowText.slice(relComma + 1);
+      const negMatch = W15_LOCAL_NEGATION_PREFIX_RE.exec(localPrefix);
+      if (negMatch) {
+        const afterNeg = localPrefix.slice(negMatch.index + negMatch[0].length).trim();
+        const afterWords = afterNeg ? afterNeg.split(/\s+/).length : 0;
+        if (afterWords <= 5 && !W15_CONJUGATED_AFFIRMATIVE_VERB_RE.test(afterNeg)) {
+          continue;
+        }
+      }
+
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Strict public MCP auth wording verifier (harvested from tools/check-public-auth-wording.mjs +
@@ -33832,18 +34017,8 @@ export function verifyPublicAuthWordingStrict(
       problems.push({ line: i + 1, rule: urlScan.rule });
     }
 
-    const sentences = canonLine.split(/[.;]+/);
-    for (let s = 0; s < sentences.length; s += 1) {
-      const sent = sentences[s];
-      if (!sent || !sent.trim()) continue;
-      const contrastParts = sent.split(W15_CLAIM_CONTRAST_RE);
-      for (let cp = 0; cp < contrastParts.length; cp += 1) {
-        const part = contrastParts[cp];
-        if (W15_OVERSTATED_CLAIM_RE.test(part) && !W15_OVERSTATED_CLAIM_NEGATION_RE.test(part)) {
-          problems.push({ line: i + 1, rule: "OVERSTATED_AUTONOMOUS_OR_CERT_CLAIM" });
-          break;
-        }
-      }
+    if (w15HasUnnegatedMatchInText(canonLine, W15_OVERSTATED_CLAIM_RE)) {
+      problems.push({ line: i + 1, rule: "OVERSTATED_AUTONOMOUS_OR_CERT_CLAIM" });
     }
   }
 
@@ -33893,7 +34068,29 @@ const W15_CIRCUIT_STEP_KEYS = Object.freeze([
   "verb",
 ]);
 
-const W15_SAFE_RELATIVE_REPO_PATH_RE = /^(?:\.\.\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,5}$/;
+const W15_REPO_PATH_SEGMENT_RE = /^[A-Za-z0-9._-]{1,80}$/;
+
+function isSafeW15RelativeRepoPath(refPath) {
+  if (typeof refPath !== "string" || refPath.length < 1 || refPath.length > 200) return false;
+  if (refPath.startsWith("/") || refPath.endsWith("/") || refPath.includes("\\") || refPath.includes("//")) {
+    return false;
+  }
+  const parts = refPath.split("/");
+  if (parts.length < 1 || parts.length > 6) return false;
+  let startIdx = 0;
+  if (parts[0] === "..") {
+    // Allow at most ONE single leading ".." ONLY when followed by a valid non-traversal segment.
+    if (parts.length < 2) return false;
+    startIdx = 1;
+  }
+  for (let i = startIdx; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (!seg || seg === "." || seg === ".." || !W15_REPO_PATH_SEGMENT_RE.test(seg)) {
+      return false;
+    }
+  }
+  return !hasForbiddenPolicyPathOrUrl(refPath);
+}
 
 export function buildCanonicalAgentDiscoveryCircuit() {
   return {
@@ -34034,10 +34231,7 @@ export function verifyAgentDiscoveryCircuit(circuit) {
         return { ok: false, reason: "step-3-must-target-a2ui-demo" };
       }
     } else {
-      if (
-        !W15_SAFE_RELATIVE_REPO_PATH_RE.test(st.reference) ||
-        hasForbiddenPolicyPathOrUrl(st.reference)
-      ) {
+      if (!isSafeW15RelativeRepoPath(st.reference)) {
         return { ok: false, reason: `step-relative-path-rejected-${i + 1}` };
       }
       if (st.step === 2 || st.step === 3) {
@@ -34413,6 +34607,9 @@ export function verifyFirstContactSimulationTranscript(transcript) {
 
   if (stopSeen && transcript.status === "completed_in_simulation") {
     return { ok: false, reason: "completed-status-contradicts-stop-event" };
+  }
+  if (!stopSeen && transcript.status !== "completed_in_simulation") {
+    return { ok: false, reason: "stopped-status-missing-stop-or-refusal-event" };
   }
   if (!stopSeen && transcript.status === "completed_in_simulation" && (!requesterApproved || !operatorApproved || !humanAccepted)) {
     return { ok: false, reason: "completed-simulation-missing-consent-chain" };
@@ -35100,15 +35297,12 @@ export function verifyHumanCloudChallengeSubmission(submission) {
   // Level 1 simulation must never describe simulation as a live MEKU call or real human mission.
   if (levelNumber === 1) {
     const canonSteps = canonicalizeForPolicy(submission.steps);
-    const sentences = canonSteps.split(/[.;]+/);
-    for (const sent of sentences) {
-      if (W15_SIMULATION_AS_LIVE_RE.test(sent) && !W15_OVERSTATED_CLAIM_NEGATION_RE.test(sent)) {
-        return {
-          ok: false,
-          code: "SIMULATION_DESCRIBED_AS_LIVE_REFUSED",
-          reason: "level-1-simulation-cannot-claim-live-execution",
-        };
-      }
+    if (w15HasUnnegatedMatchInText(canonSteps, W15_SIMULATION_AS_LIVE_RE)) {
+      return {
+        ok: false,
+        code: "SIMULATION_DESCRIBED_AS_LIVE_REFUSED",
+        reason: "level-1-simulation-cannot-claim-live-execution",
+      };
     }
   }
 
@@ -35157,14 +35351,6 @@ const W15_L05_COMMENT_KEYS = new Set([
   "reactionCount",
   "bodySha256",
   "bodySha256Before",
-]);
-const W15_L05_PREV_COMMENT_KEYS = new Set([
-  "id",
-  "author",
-  "role",
-  "createdAt",
-  "updatedAt",
-  "bodySha256",
 ]);
 const W15_DRY_RUN_KINDS = new Set(["assisted_dry_run", "participant_dry_run", "pilot"]);
 const W15_DRY_RUN_KEYS = new Set([
@@ -35259,37 +35445,162 @@ export function verifyPowL05TamperAndDryRunGuard(auditInput) {
     };
   }
 
-  // Optional --previous export continuity check (L05 deleted/mutated comment detection).
+  // Optional currentComments array: enforce strict L05 integrity on EVERY comment entry!
+  const currentById = new Map();
+  currentById.set(c.id, c);
+  if (auditInput.currentComments !== undefined) {
+    if (
+      !Array.isArray(auditInput.currentComments) ||
+      auditInput.currentComments.length === 0 ||
+      auditInput.currentComments.length > 32
+    ) {
+      return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_CURRENT_COMMENTS", permanentlyTainted: true };
+    }
+    const seenCurrentIds = new Set();
+    for (const cur of auditInput.currentComments) {
+      if (!isPlainJsonObject(cur)) {
+        return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_CURRENT_COMMENTS", permanentlyTainted: true };
+      }
+      for (const k of Object.getOwnPropertyNames(cur)) {
+        if (!W15_L05_COMMENT_KEYS.has(k)) {
+          return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_CURRENT_COMMENTS", permanentlyTainted: true };
+        }
+      }
+      if (
+        !Number.isSafeInteger(cur.id) ||
+        cur.id < 1 ||
+        seenCurrentIds.has(cur.id) ||
+        typeof cur.author !== "string" ||
+        cur.author.length < 1 ||
+        cur.author.length > 64 ||
+        !W15_L05_ALLOWED_ROLES.has(cur.role) ||
+        !isValidStrictIsoUtc(cur.createdAt) ||
+        !isValidStrictIsoUtc(cur.updatedAt) ||
+        (cur.editedAt !== undefined && cur.editedAt !== null && !isValidStrictIsoUtc(cur.editedAt)) ||
+        (cur.isMinimized !== undefined && typeof cur.isMinimized !== "boolean") ||
+        (cur.wasEverHidden !== undefined && typeof cur.wasEverHidden !== "boolean") ||
+        (cur.reactionCount !== undefined && (!Number.isSafeInteger(cur.reactionCount) || cur.reactionCount < 0 || cur.reactionCount > 100000)) ||
+        !isSha256(cur.bodySha256) ||
+        (cur.bodySha256Before !== undefined && !isSha256(cur.bodySha256Before))
+      ) {
+        return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_CURRENT_COMMENTS", permanentlyTainted: true };
+      }
+      seenCurrentIds.add(cur.id);
+      const curCreatedMs = Date.parse(cur.createdAt);
+      const curUpdatedMs = Date.parse(cur.updatedAt);
+      if (curUpdatedMs < curCreatedMs || (cur.editedAt !== undefined && cur.editedAt !== null && Date.parse(cur.editedAt) < curCreatedMs)) {
+        return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_TIMESTAMP_ORDER", permanentlyTainted: true };
+      }
+      const curEditedAtPresent = cur.editedAt !== undefined && cur.editedAt !== null;
+      const curUpdatedDiffers = cur.updatedAt !== cur.createdAt || curUpdatedMs !== curCreatedMs;
+      const curHidden = cur.isMinimized === true || cur.wasEverHidden === true;
+      const curBodyChanged =
+        cur.bodySha256Before !== undefined && !constantTimeHexEqual(cur.bodySha256Before, cur.bodySha256);
+      const curTextUnchanged =
+        cur.bodySha256Before === undefined || constantTimeHexEqual(cur.bodySha256Before, cur.bodySha256);
+      if (curEditedAtPresent || curUpdatedDiffers || curHidden || curBodyChanged) {
+        return {
+          ok: false,
+          check: "L05",
+          verdict: "FAIL",
+          code: "POW_L05_EDITED_OR_HIDDEN_TAMPER",
+          permanentlyTainted: true,
+          edited: curEditedAtPresent || curUpdatedDiffers || curBodyChanged,
+          hideUnhideTamperDetected: curHidden || (curEditedAtPresent && curTextUnchanged),
+          textUnchangedDoesNotRescueL05: curTextUnchanged,
+          requiresHumanStopRecord: cur.role === "human",
+          reactionPreservedL05: false,
+        };
+      }
+      if (
+        cur.id === c.id &&
+        (cur.author !== c.author ||
+          cur.role !== c.role ||
+          cur.createdAt !== c.createdAt ||
+          cur.updatedAt !== c.updatedAt ||
+          !constantTimeHexEqual(cur.bodySha256, c.bodySha256))
+      ) {
+        return {
+          ok: false,
+          check: "L05",
+          verdict: "FAIL",
+          code: "POW_L05_EDITED_OR_HIDDEN_TAMPER",
+          permanentlyTainted: true,
+          edited: true,
+          hideUnhideTamperDetected: false,
+          textUnchangedDoesNotRescueL05: false,
+          requiresHumanStopRecord: c.role === "human" || cur.role === "human",
+          reactionPreservedL05: false,
+        };
+      }
+      currentById.set(cur.id, cur);
+    }
+  }
+
+  // Optional --previous export continuity check (L05 deleted/mutated/edited comment detection).
   let previousExportVerified = false;
   if (auditInput.previousComments !== undefined) {
     if (!Array.isArray(auditInput.previousComments) || auditInput.previousComments.length > 32) {
       return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_PREVIOUS_EXPORT", permanentlyTainted: true };
     }
-    const currentSet = Array.isArray(auditInput.currentComments) ? auditInput.currentComments : [c];
-    const currentById = new Map();
-    for (const cur of currentSet) {
-      if (isPlainJsonObject(cur) && Number.isSafeInteger(cur.id)) {
-        currentById.set(cur.id, cur);
-      }
-    }
+    const seenPrevIds = new Set();
     for (const prev of auditInput.previousComments) {
       if (!isPlainJsonObject(prev)) {
         return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_PREVIOUS_EXPORT", permanentlyTainted: true };
       }
       for (const k of Object.getOwnPropertyNames(prev)) {
-        if (!W15_L05_PREV_COMMENT_KEYS.has(k)) {
+        if (!W15_L05_COMMENT_KEYS.has(k)) {
           return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_PREVIOUS_EXPORT", permanentlyTainted: true };
         }
       }
       if (
         !Number.isSafeInteger(prev.id) ||
+        prev.id < 1 ||
+        seenPrevIds.has(prev.id) ||
         typeof prev.author !== "string" ||
+        prev.author.length < 1 ||
+        prev.author.length > 64 ||
         !W15_L05_ALLOWED_ROLES.has(prev.role) ||
         !isValidStrictIsoUtc(prev.createdAt) ||
         !isValidStrictIsoUtc(prev.updatedAt) ||
-        !isSha256(prev.bodySha256)
+        (prev.editedAt !== undefined && prev.editedAt !== null && !isValidStrictIsoUtc(prev.editedAt)) ||
+        (prev.isMinimized !== undefined && typeof prev.isMinimized !== "boolean") ||
+        (prev.wasEverHidden !== undefined && typeof prev.wasEverHidden !== "boolean") ||
+        (prev.reactionCount !== undefined && (!Number.isSafeInteger(prev.reactionCount) || prev.reactionCount < 0 || prev.reactionCount > 100000)) ||
+        !isSha256(prev.bodySha256) ||
+        (prev.bodySha256Before !== undefined && !isSha256(prev.bodySha256Before))
       ) {
         return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_PREVIOUS_EXPORT", permanentlyTainted: true };
+      }
+      seenPrevIds.add(prev.id);
+      const prevCreatedMs = Date.parse(prev.createdAt);
+      const prevUpdatedMs = Date.parse(prev.updatedAt);
+      if (
+        prevUpdatedMs < prevCreatedMs ||
+        (prev.editedAt !== undefined && prev.editedAt !== null && Date.parse(prev.editedAt) < prevCreatedMs)
+      ) {
+        return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_L05_TIMESTAMP_ORDER", permanentlyTainted: true };
+      }
+      const prevEditedAtPresent = prev.editedAt !== undefined && prev.editedAt !== null;
+      const prevUpdatedDiffers = prev.updatedAt !== prev.createdAt || prevUpdatedMs !== prevCreatedMs;
+      const prevHidden = prev.isMinimized === true || prev.wasEverHidden === true;
+      const prevBodyChanged =
+        prev.bodySha256Before !== undefined && !constantTimeHexEqual(prev.bodySha256Before, prev.bodySha256);
+      const prevTextUnchanged =
+        prev.bodySha256Before === undefined || constantTimeHexEqual(prev.bodySha256Before, prev.bodySha256);
+      if (prevEditedAtPresent || prevUpdatedDiffers || prevHidden || prevBodyChanged) {
+        return {
+          ok: false,
+          check: "L05",
+          verdict: "FAIL",
+          code: "POW_L05_EDITED_OR_HIDDEN_TAMPER",
+          permanentlyTainted: true,
+          edited: prevEditedAtPresent || prevUpdatedDiffers || prevBodyChanged,
+          hideUnhideTamperDetected: prevHidden || (prevEditedAtPresent && prevTextUnchanged),
+          textUnchangedDoesNotRescueL05: prevTextUnchanged,
+          requiresHumanStopRecord: prev.role === "human",
+          reactionPreservedL05: false,
+        };
       }
       const match = currentById.get(prev.id);
       if (
@@ -35315,7 +35626,7 @@ export function verifyPowL05TamperAndDryRunGuard(auditInput) {
     previousExportVerified = true;
   }
 
-  // Optional dry-run isolation & "no_result never equals PASS" guard (docs/proof-of-work/dry-runs.md).
+  // Optional dry-run isolation & "non-pass never equals PASS" guard (docs/proof-of-work/dry-runs.md).
   let dryRunVerified = false;
   if (auditInput.dryRun !== undefined) {
     const dr = auditInput.dryRun;
@@ -35337,8 +35648,14 @@ export function verifyPowL05TamperAndDryRunGuard(auditInput) {
     ) {
       return { ok: false, check: "L05", verdict: "FAIL", code: "INVALID_DRY_RUN_PROBE", permanentlyTainted: false };
     }
-    if (dr.checkStatus === "no_result" && dr.reportedPass === true) {
-      return { ok: false, check: "L05", verdict: "FAIL", code: "NO_RESULT_PROMOTED_TO_PASS", permanentlyTainted: false };
+    if (dr.checkStatus !== "pass" && dr.reportedPass === true) {
+      return {
+        ok: false,
+        check: "L05",
+        verdict: "FAIL",
+        code: dr.checkStatus === "no_result" ? "NO_RESULT_PROMOTED_TO_PASS" : "FAILED_CHECK_PROMOTED_TO_PASS",
+        permanentlyTainted: false,
+      };
     }
     if (dr.runKind === "assisted_dry_run") {
       if (dr.countsAsEvidence !== false || dr.countsAsLedger !== false) {

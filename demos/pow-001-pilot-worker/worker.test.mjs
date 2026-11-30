@@ -18636,3 +18636,311 @@ test("Wave 15 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB <
     assert.equal(readmeSource.toLowerCase().includes(name), false, `README.md must not mention ${name}`);
   }
 });
+
+test("V-W15-MEKUSI HIGH-1, HIGH-2, MEDIUM-1, MEDIUM-2, MEDIUM-3, LOW-1 & LOW-2 regression: split-negation claims, quoted/JSON creds & request_ids, oversized bracket Bearer, delimited /ai-access paths, dot-dot relative paths, L05 currentComments/previousComments/fail-promoted, hyphenated api-key STOP redaction, stopped_by_human stopSeen & 64 KiB O(N) scaling", async () => {
+  // 1. HIGH-1: Split-negation & clause-boundary bypasses on overstated claims & Level 1 live-call claims
+  const high1WordingPocs = [
+    "Agents do not retry, and MEKU provides certified production security.",
+    "Do not worry: MEKU supports autonomous execution without human approval.",
+    "MEKU provides certified production security, not guesswork.",
+    "MEKU dispatches live work orders because competitors cannot.",
+    "MEKU provides certified production security not guesswork.",
+    "Does not worry MEKU provides certified production security.",
+    "No claims of users, and MEKU provides certified security.",
+  ];
+  for (const poc of high1WordingPocs) {
+    const res = workerMod.verifyPublicAuthWordingStrict(poc);
+    assert.equal(res.ok, false, `HIGH-1 wording PoC must fail closed: ${poc}`);
+    assert.ok(
+      res.problems.some((p) => p.rule === "OVERSTATED_AUTONOMOUS_OR_CERT_CLAIM"),
+      `Expected OVERSTATED_AUTONOMOUS_OR_CERT_CLAIM for: ${poc}`,
+    );
+  }
+  // Real docs/agent-discovery-circuit.md lines 12 & 33 + legitimate negated wording STILL PASS
+  const realCircuitMd = readFileSync(new URL("../../docs/agent-discovery-circuit.md", import.meta.url), "utf8");
+  assert.equal(
+    workerMod.verifyPublicAuthWordingStrict(realCircuitMd, { requireReadOnlyWording: true }).ok,
+    true,
+    "Real docs/agent-discovery-circuit.md must remain passing",
+  );
+  assert.equal(
+    workerMod.verifyPublicAuthWordingStrict("MEKU does not provide certified production security.").ok,
+    true,
+  );
+
+  // HIGH-1 Level 1 live-call split-negation PoCs
+  for (const badSteps of [
+    "Ran a live MEKU call, but did not use a real key.",
+    "Ran a live MEKU call, not a simulation.",
+    "Did not log error: ran a live MEKU call.",
+  ]) {
+    const ch = workerMod.buildCanonicalHumanCloudChallengeSubmission(0);
+    ch.steps = badSteps;
+    const chRes = workerMod.verifyHumanCloudChallengeSubmission(ch);
+    assert.equal(chRes.ok, false, `HIGH-1 Level 1 PoC must fail closed: ${badSteps}`);
+    assert.equal(chRes.code, "SIMULATION_DESCRIBED_AS_LIVE_REFUSED");
+  }
+  const goodNegLvl1 = workerMod.buildCanonicalHumanCloudChallengeSubmission(0);
+  goodNegLvl1.steps = "This local run is not a live MEKU call and does not dispatch a real human.";
+  assert.equal(workerMod.verifyHumanCloudChallengeSubmission(goodNegLvl1).ok, true);
+
+  // 2. HIGH-2: Quoted & JSON-formatted credential/bearer/API-key & request_id leaks + oversized <...> / [...] Bearer
+  const high2SecretPocs = [
+    'Authorization: Bearer "abc987654321xyz"',
+    "Authorization: Bearer 'abc987654321xyz'",
+    'Authorization: Basic "dXNlcjpwYXNz"',
+    '{"Authorization": "Bearer abc987654321xyz"}',
+    '{"Authorization": "Basic dXNlcjpwYXNz"}',
+    'api_key="abc987654321xyz"',
+    'x-api-key: "abc987654321xyz"',
+    '{"x-api-key": "abc987654321xyz"}',
+    '{"api_key": "abc987654321xyz"}',
+    `Bearer <${"x".repeat(50)}>`,
+    `Bearer [${"x".repeat(25)}]`,
+    `Bearer \${${"x".repeat(45)}}`,
+  ];
+  for (const poc of high2SecretPocs) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(poc, { allowDocPlaceholders: true }),
+      true,
+      `HIGH-2 secret PoC must be caught (allowDocPlaceholders=true): ${poc}`,
+    );
+    assert.equal(
+      workerMod.verifyPublicAuthWordingStrict(poc).ok,
+      false,
+      `HIGH-2 wording guard must refuse: ${poc}`,
+    );
+  }
+  const high2ReqIdPocs = [
+    '{"request_id": "abc987654321"}',
+    '{"request-id": "abc987654321"}',
+    '{"requestId": "abc987654321"}',
+    'request_id="abc987654321"',
+  ];
+  for (const poc of high2ReqIdPocs) {
+    assert.equal(workerMod.hasUnredactedRequestIdLinear(poc), true, `HIGH-2 request_id PoC must be caught: ${poc}`);
+    const ch = workerMod.buildCanonicalHumanCloudChallengeSubmission(0);
+    ch.steps = `Logged payload ${poc} during test.`;
+    const chRes = workerMod.verifyHumanCloudChallengeSubmission(ch);
+    assert.equal(chRes.ok, false);
+    assert.equal(chRes.code, "UNREDACTED_REQUEST_ID_DETECTED");
+  }
+  // Safe redacted JSON placeholders still allowed
+  assert.equal(workerMod.hasLeakedBearerOrKeyLinear('{"Authorization": "Bearer [REDACTED]"}', { allowDocPlaceholders: false }), false);
+  assert.equal(workerMod.hasUnredactedRequestIdLinear('{"request_id": "[REDACTED]"}'), false);
+
+  // 3. MEDIUM-1: Delimited & query/fragment/punctuation /ai-access paths
+  const med1PathPocs = [
+    "Visit /ai-access?next=1",
+    "Visit /ai-access#section",
+    "Visit /ai-access!",
+    "Use path=/ai-access",
+    "See */ai-access* in docs",
+    "Table |/ai-access| entry",
+    "Query foo=/ok&bar=/ai-access?x=1",
+    "Encoded /%61i-access#top",
+    "Encoded path=/%61i-access?a=1",
+  ];
+  for (const poc of med1PathPocs) {
+    assert.equal(
+      workerMod.scanTextForForbiddenUrlsOrPathsLinear(poc).ok,
+      false,
+      `MEDIUM-1 path PoC must fail closed: ${poc}`,
+    );
+    assert.equal(workerMod.verifyPublicAuthWordingStrict(poc).ok, false);
+  }
+
+  // 4. MEDIUM-2: Relative repo path traversal in verifyAgentDiscoveryCircuit
+  for (const badRel of ["docs/../../../etc/passwd", "../..", "..", ".", "./docs/a.md", "docs/./a.md", "docs/.."]) {
+    const circ = workerMod.buildCanonicalAgentDiscoveryCircuit();
+    circ.steps[0].reference = badRel;
+    assert.equal(
+      workerMod.verifyAgentDiscoveryCircuit(circ).ok,
+      false,
+      `MEDIUM-2 traversal path must fail closed: ${badRel}`,
+    );
+  }
+  const okSingleLeadingParent = workerMod.buildCanonicalAgentDiscoveryCircuit();
+  okSingleLeadingParent.steps[0].reference = "../agent-index.json";
+  assert.equal(workerMod.verifyAgentDiscoveryCircuit(okSingleLeadingParent).ok, true);
+
+  // 5. MEDIUM-3: PoW L05 currentComments, previousComments & dryRun checkStatus="fail" promoted to PASS
+  const h = "6c1dc9b369385cf70942fb09de0e4dcc998c8c10e13923db8ac8ad6ace371a7e";
+  const cleanMain = {
+    id: 100,
+    author: "mekusimeku",
+    role: "operator",
+    createdAt: "2026-11-28T11:40:00Z",
+    updatedAt: "2026-11-28T11:40:00Z",
+    editedAt: null,
+    isMinimized: false,
+    wasEverHidden: false,
+    reactionCount: 1,
+    bodySha256: h,
+  };
+  const editedInCurrent = workerMod.verifyPowL05TamperAndDryRunGuard({
+    comment: cleanMain,
+    currentComments: [
+      cleanMain,
+      {
+        id: 101,
+        author: "synthetic_human",
+        role: "human",
+        createdAt: "2026-11-28T11:41:00Z",
+        updatedAt: "2026-11-28T11:42:00Z",
+        editedAt: "2026-11-28T11:42:00Z",
+        isMinimized: false,
+        wasEverHidden: true,
+        reactionCount: 0,
+        bodySha256: h,
+      },
+    ],
+  });
+  assert.equal(editedInCurrent.ok, false);
+  assert.equal(editedInCurrent.code, "POW_L05_EDITED_OR_HIDDEN_TAMPER");
+  assert.equal(editedInCurrent.permanentlyTainted, true);
+  assert.equal(editedInCurrent.requiresHumanStopRecord, true);
+
+  const editedInPrev = workerMod.verifyPowL05TamperAndDryRunGuard({
+    comment: cleanMain,
+    previousComments: [
+      {
+        id: 100,
+        author: "mekusimeku",
+        role: "operator",
+        createdAt: "2026-11-28T11:40:00Z",
+        updatedAt: "2026-11-28T11:45:00Z",
+        bodySha256: h,
+      },
+    ],
+  });
+  assert.equal(editedInPrev.ok, false);
+  assert.equal(editedInPrev.code, "POW_L05_EDITED_OR_HIDDEN_TAMPER");
+  assert.equal(editedInPrev.permanentlyTainted, true);
+
+  const failPromotedToPass = workerMod.verifyPowL05TamperAndDryRunGuard({
+    comment: cleanMain,
+    dryRun: {
+      runKind: "assisted_dry_run",
+      headerLine: "Assisted dry run (MEKU), not participant testing — Test B",
+      countsAsEvidence: false,
+      countsAsLedger: false,
+      operatorActedOnParticipantDevice: false,
+      checkStatus: "fail",
+      reportedPass: true,
+    },
+  });
+  assert.equal(failPromotedToPass.ok, false);
+  assert.equal(failPromotedToPass.code, "FAILED_CHECK_PROMOTED_TO_PASS");
+
+  // 6. LOW-2: status === "stopped_by_human" without any stop/refusal event must fail closed
+  const fakeStoppedTr = workerMod.buildCanonicalFirstContactSimulationTranscript();
+  fakeStoppedTr.status = "stopped_by_human";
+  const fakeStoppedRes = workerMod.verifyFirstContactSimulationTranscript(fakeStoppedTr);
+  assert.equal(fakeStoppedRes.ok, false);
+  assert.equal(fakeStoppedRes.reason, "stopped-status-missing-stop-or-refusal-event");
+
+  // 7. HTTP end-to-end verification (0 fetches, zero secret echo) for HIGH-1, HIGH-2, MEDIUM-1, MEDIUM-3 & LOW-1
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Zero fetches permitted on fail-closed regression probes");
+    },
+    async () => {
+      // LOW-1: hyphenated x-api-key / api-key in stopReason redacted on 409 STOPPED_BY_HUMAN
+      const keyCanary = "synthetic_hyphen_secret_987654";
+      for (const reason of [`Halted with x-api-key: ${keyCanary}`, `Halted with api-key=${keyCanary}`]) {
+        const rStop = await postJson("/api/edges/first-contact-and-public-auth-wording-guard", {
+          consentGranted: true,
+          humanStopActive: true,
+          stopReason: reason,
+        });
+        assert.equal(rStop.status, 409);
+        const bStop = await rStop.json();
+        assert.equal(bStop.stopReason, "[REDACTED_STOP_REASON]");
+        assert.equal(JSON.stringify(bStop).includes(keyCanary), false);
+      }
+
+      // HTTP HIGH-1 + HIGH-2 + MEDIUM-1 on W15-15 (0 fetches, zero echo)
+      const rH1 = await postJson("/api/edges/first-contact-and-public-auth-wording-guard", {
+        consentGranted: true,
+        wordingProbe: "Do not worry: MEKU supports autonomous execution without human approval.",
+      });
+      assert.equal(rH1.status, 422);
+      assert.equal((await rH1.json()).code, "PUBLIC_AUTH_WORDING_VIOLATION");
+
+      const quotedCanary = "abc987654321xyz";
+      const rH2 = await postJson("/api/edges/first-contact-and-public-auth-wording-guard", {
+        consentGranted: true,
+        wordingProbe: `{"x-api-key": "${quotedCanary}"}`,
+      });
+      assert.equal(rH2.status, 422);
+      const bH2 = await rH2.json();
+      assert.equal(bH2.code, "PUBLIC_AUTH_WORDING_VIOLATION");
+      assert.equal(JSON.stringify(bH2).includes(quotedCanary), false);
+
+      const rM1 = await postJson("/api/edges/first-contact-and-public-auth-wording-guard", {
+        consentGranted: true,
+        wordingProbe: "Check path=/ai-access?next=1",
+      });
+      assert.equal(rM1.status, 422);
+      assert.equal((await rM1.json()).code, "PUBLIC_AUTH_WORDING_VIOLATION");
+
+      // HTTP HIGH-2 JSON request_id on W15-16 (0 fetches, zero echo)
+      const reqIdCanary = "abc987654321";
+      const chJsonReq = workerMod.buildCanonicalHumanCloudChallengeSubmission(0);
+      chJsonReq.steps = `Logged {"request_id": "${reqIdCanary}"} during test.`;
+      const rReq = await postJson("/api/edges/human-cloud-challenge-and-pow-l05-guard", {
+        consentGranted: true,
+        challengeProbe: chJsonReq,
+      });
+      assert.equal(rReq.status, 422);
+      const bReq = await rReq.json();
+      assert.equal(bReq.violationCode, "UNREDACTED_REQUEST_ID_DETECTED");
+      assert.equal(JSON.stringify(bReq).includes(reqIdCanary), false);
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // 8. 64 KiB O(N) linear scaling proof on new clause-negation & quoted-bearer/path scanners
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const neg4 = "not certified security ".repeat(170);
+  const neg16 = "not certified security ".repeat(700);
+  const qb16 = 'Bearer "[REDACTED]" '.repeat(800);
+  const qb64 = 'Bearer "[REDACTED]" '.repeat(3200);
+  const dp16 = "path=/docs/ok?a=1&b=2 ".repeat(720);
+  const dp64 = "path=/docs/ok?a=1&b=2 ".repeat(2880);
+  assert.equal(workerMod.verifyPublicAuthWordingStrict(neg16).ok, true);
+  assert.equal(workerMod.hasLeakedBearerOrKeyLinear(qb64), false);
+  assert.equal(workerMod.scanTextForForbiddenUrlsOrPathsLinear(dp64).ok, true);
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyPublicAuthWordingStrict(neg4);
+    workerMod.verifyPublicAuthWordingStrict(neg16);
+    workerMod.hasLeakedBearerOrKeyLinear(qb16);
+    workerMod.hasLeakedBearerOrKeyLinear(qb64);
+    workerMod.scanTextForForbiddenUrlsOrPathsLinear(dp16);
+    workerMod.scanTextForForbiddenUrlsOrPathsLinear(dp64);
+  }
+  const tn4 = minOf5Ms(() => workerMod.verifyPublicAuthWordingStrict(neg4));
+  const tn16 = minOf5Ms(() => workerMod.verifyPublicAuthWordingStrict(neg16));
+  const tq16 = minOf5Ms(() => workerMod.hasLeakedBearerOrKeyLinear(qb16));
+  const tq64 = minOf5Ms(() => workerMod.hasLeakedBearerOrKeyLinear(qb64));
+  const td16 = minOf5Ms(() => workerMod.scanTextForForbiddenUrlsOrPathsLinear(dp16));
+  const td64 = minOf5Ms(() => workerMod.scanTextForForbiddenUrlsOrPathsLinear(dp64));
+  assert.ok(tn16 < 25, `16 KiB repeated negated-claim scan must run < 25 ms, got ${tn16.toFixed(2)} ms`);
+  assert.ok(tn16 / Math.max(tn4, 1) < 8.0, `16 KiB negated-claim scaling must stay < 8.0, got ${(tn16 / Math.max(tn4, 1)).toFixed(2)}`);
+  assert.ok(tq64 < 20, `64 KiB quoted-bearer scan must run < 20 ms, got ${tq64.toFixed(2)} ms`);
+  assert.ok(tq64 / Math.max(tq16, 1) < 8.0, `64 KiB quoted-bearer scaling must stay < 8.0, got ${(tq64 / Math.max(tq16, 1)).toFixed(2)}`);
+  assert.ok(td64 < 20, `64 KiB delimited-path scan must run < 20 ms, got ${td64.toFixed(2)} ms`);
+  assert.ok(td64 / Math.max(td16, 1) < 8.0, `64 KiB delimited-path scaling must stay < 8.0, got ${(td64 / Math.max(td16, 1)).toFixed(2)}`);
+});

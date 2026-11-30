@@ -27100,7 +27100,8 @@ export const W13_PUBLIC_BOUNDARY_METADATA_KEYS = Object.freeze([
 const W13_PUBLIC_BOUNDARY_METADATA_KEY_SET = Object.freeze(new Set(W13_PUBLIC_BOUNDARY_METADATA_KEYS));
 const W13_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]+$/;
 const W13_SAFE_DOC_PATH_RE = /^\/[a-z0-9][a-z0-9/_-]{0,78}$/;
-const W13_FORBIDDEN_DOC_SEGMENT_RE = /(?:^|\/)(?:admin|internal|private|debug|secret|config)(?:\/|$)/i;
+const W13_FORBIDDEN_DOC_SEGMENT_RE =
+  /(?:^|\/)(?:admin|internal|private|debug|secret|config|ai[-_]?access|pocket|hydra|eon|arrival|wallet|payment|checkout|payout)(?:\/|$)/i;
 const W13_FORBIDDEN_DOC_EXT_RE = /\.(?:tsx|ts|jsx|js|mjs|cjs|env|sql|json|yml|yaml|key|pem)$/i;
 
 const W13_CLEAN_IMAGE_CSP_REQUIRED = Object.freeze({
@@ -27473,15 +27474,26 @@ export function evaluateCleanImageE2eMatrix(
   };
 }
 
-/** Generic safe public relative documentation path validator (rejects traversal, external URLs, private/source paths). */
+/** Generic safe public relative documentation path validator (rejects traversal, external URLs, excluded/private/Rule Zero/parked-trio paths). */
 export function validateSafePublicDocPath(docPath) {
   if (typeof docPath !== "string" || docPath.length < 2 || docPath.length > 80) return false;
   if (!isWellFormedString(docPath) || UNSAFE_TEXT_RE.test(docPath) || MARKUP_TEXT_RE.test(docPath)) return false;
-  if (!W13_SAFE_DOC_PATH_RE.test(docPath)) return false;
-  if (docPath.includes("//") || docPath.includes("..") || RAW_DOT_SEGMENT_RE.test(docPath) || RAW_ENCODED_TRAVERSAL_RE.test(docPath)) {
+  if (
+    docPath.includes("//") ||
+    docPath.includes("\\") ||
+    docPath.includes("..") ||
+    RAW_DOT_SEGMENT_RE.test(docPath) ||
+    RAW_ENCODED_TRAVERSAL_RE.test(docPath)
+  ) {
     return false;
   }
-  if (W13_FORBIDDEN_DOC_SEGMENT_RE.test(docPath) || W13_FORBIDDEN_DOC_EXT_RE.test(docPath)) {
+  if (!W13_SAFE_DOC_PATH_RE.test(docPath)) return false;
+  if (
+    W13_FORBIDDEN_DOC_SEGMENT_RE.test(docPath) ||
+    W13_FORBIDDEN_DOC_EXT_RE.test(docPath) ||
+    containsRuleZeroValue(docPath) ||
+    findParkedTrioInString(docPath) !== null
+  ) {
     return false;
   }
   return true;
@@ -28538,7 +28550,7 @@ function renderHtml(nonce) {
         <span class="pill">verifier: meku.pow-verify/3</span>
         <span class="pill pill-warn">UNPAID ONLY</span>
         <span class="pill pill-warn">NO WALLETS / NO POCKET</span>
-        <span class="pill">18 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11)</span>
+        <span class="pill">22 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)</span>
         <span class="pill">grantsAuthority: false</span>
       </div>
     </header>
@@ -28583,7 +28595,7 @@ function renderHtml(nonce) {
 
     <section class="panel" aria-label="Live Cross-Service and Wave Verification Edges">
       <div class="panel-head">
-        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11)</h2>
+        <h2>Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)</h2>
         <span class="pill pill-ok">CONSENT-GATED &middot; STOP-PREEMPTED &middot; SSRF-PINNED</span>
       </div>
       <div class="edge-controls">

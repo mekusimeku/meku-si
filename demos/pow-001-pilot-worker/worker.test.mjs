@@ -14560,6 +14560,9 @@ test("Wave 13 UI controls, new vm.Script(uiJs), ultra-tight GET /contract budget
   assert.ok(html.includes('id="btn-edge-w13-15-writefilter"'));
   assert.ok(html.includes('id="btn-edge-w13-16"'));
   assert.ok(html.includes('id="btn-edge-w13-16-readonly"'));
+  assert.ok(html.includes("22 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)"));
+  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13)"));
+  assert.equal(html.includes("18 EDGES"), false);
   assert.doesNotMatch(html, /\.innerHTML\b/);
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
 
@@ -14667,4 +14670,108 @@ test("Wave 13 UI controls, new vm.Script(uiJs), ultra-tight GET /contract budget
   assert.equal(w13WorkerSlice.toLowerCase().includes(w13NeuraRepo), false, "Wave 13 worker code must never mention private repo");
   assert.equal(w13TestSlice.toLowerCase().includes(w13NeuraRepo), false, "Wave 13 tests must never mention private repo");
   assert.equal(readmeSource.toLowerCase().includes(w13NeuraRepo), false, "README.md must never mention private repo");
+});
+
+test("V-W13-MEKUSI MEDIUM-1 & LOW-1 regression: validateSafePublicDocPath, probePublicAgentBoundaryGeneric & POST /api/edges/agent-boundary-image-e2e refuse excluded, traversal, Rule Zero & parked-trio doc paths (0 fetches)", async () => {
+  const disallowedDocPaths = [
+    "//evil.example/docs",
+    "/docs//nested",
+    "/docs\\secret",
+    "/docs/../secret",
+    "/docs/%2e%2e/secret",
+    "javascript:alert(1)",
+    "/ai-access",
+    "/docs/ai-access",
+    "/ai_access",
+    "/aiaccess",
+    "/pocket",
+    "/docs/pocket",
+    "/wallet",
+    "/payment",
+    "/checkout",
+    "/payout",
+    "/hydra",
+    "/eon",
+    "/arrival",
+    "/docs/hydra",
+  ];
+
+  // 1. Direct validateSafePublicDocPath negative controls
+  for (const badPath of disallowedDocPaths) {
+    assert.equal(
+      workerMod.validateSafePublicDocPath(badPath),
+      false,
+      `validateSafePublicDocPath must reject ${JSON.stringify(badPath)}`,
+    );
+  }
+  assert.equal(workerMod.validateSafePublicDocPath("/docs/mcp"), true);
+  assert.equal(workerMod.validateSafePublicDocPath("/quickstart"), true);
+
+  // 2. probePublicAgentBoundaryGeneric rejects every disallowed documentation path
+  for (const badPath of disallowedDocPaths) {
+    const res = await workerMod.probePublicAgentBoundaryGeneric(async (targetUrl) => {
+      if (String(targetUrl).includes("/agent/requests")) {
+        return new Response(JSON.stringify({ error: "Missing API key." }), {
+          status: 401,
+          headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          name: "meku-human-cloud",
+          transport: "streamable-http",
+          authentication: "Bearer key for tools/call.",
+          documentation: badPath,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    assert.equal(res[0].ok, true);
+    assert.equal(
+      res[1].ok,
+      false,
+      `probePublicAgentBoundaryGeneric must reject metadata documentation=${JSON.stringify(badPath)}`,
+    );
+  }
+
+  // 3. HTTP POST /api/edges/agent-boundary-image-e2e rejects all disallowed documentationPathProbe values with 0 fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected documentationPathProbe");
+    },
+    async () => {
+      const expectedCases = [
+        ["/ai-access", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/docs/ai-access", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/ai_access", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/docs//nested", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/docs\\secret", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/docs/../secret", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["/docs/%2e%2e/secret", 422, "INVALID_PUBLIC_DOC_PATH"],
+        ["//evil.example/docs", 400, "SSRF_OVERRIDE_REJECTED"],
+        ["javascript:alert(1)", 400, "SSRF_OVERRIDE_REJECTED"],
+        ["/pocket", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["/wallet", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["/payment", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["/checkout", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["/payout", 422, "FORBIDDEN_NONFINANCIAL_BOUNDARY"],
+        ["/hydra", 422, "PARKED_PROJECT_REFUSED"],
+        ["/eon", 422, "PARKED_PROJECT_REFUSED"],
+        ["/arrival", 422, "PARKED_PROJECT_REFUSED"],
+      ];
+      for (const [docPath, expectedStatus, expectedCode] of expectedCases) {
+        const r = await postJson("/api/edges/agent-boundary-image-e2e", {
+          consentGranted: true,
+          documentationPathProbe: docPath,
+        });
+        assert.equal(r.status, expectedStatus, `HTTP status for documentationPathProbe=${JSON.stringify(docPath)}`);
+        const b = await r.json();
+        assert.equal(b.code, expectedCode, `Error code for documentationPathProbe=${JSON.stringify(docPath)}`);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
 });

@@ -30676,6 +30676,7 @@ const W14_TEMPLATE_URL_ATTR_NAMES = new Set([
   "formaction",
   "poster",
   "srcset",
+  "imagesrcset",
   "data",
   "xlink:href",
   "background",
@@ -30692,7 +30693,10 @@ const W14_TEMPLATE_FORBIDDEN_TAGS = new Set([
   "frameset",
   "applet",
   "portal",
+  "svg",
+  "math",
 ]);
+const W14_ALLOWED_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript"]);
 
 const W14_HTML_NAMED_ENTITIES = Object.freeze({
   colon: ":",
@@ -30892,11 +30896,173 @@ function w14HasExternalCssUrlOrImport(lowerHtml) {
   return false;
 }
 
+/**
+ * Strictly O(N) CSS Syntax Level 3 backslash/hex unescaper.
+ * Handles up to 6 hex digits (+ optional single trailing whitespace) and \<non-newline char>.
+ */
+function w14UnescapeCss(str) {
+  if (typeof str !== "string" || !str.includes("\\")) return str;
+  const n = str.length;
+  const parts = [];
+  let pos = 0;
+  while (pos < n) {
+    const bs = str.indexOf("\\", pos);
+    if (bs === -1) {
+      parts.push(str.slice(pos));
+      break;
+    }
+    if (bs > pos) parts.push(str.slice(pos, bs));
+    if (bs + 1 >= n) {
+      parts.push("\\");
+      pos = n;
+      break;
+    }
+    const ch1 = str.charCodeAt(bs + 1);
+    const hexDigit = (c) => {
+      if (c >= 48 && c <= 57) return c - 48;
+      if (c >= 97 && c <= 102) return c - 87;
+      if (c >= 65 && c <= 70) return c - 55;
+      return -1;
+    };
+    if (hexDigit(ch1) !== -1) {
+      let i = bs + 1;
+      const limit = Math.min(n, bs + 7);
+      let cp = 0;
+      while (i < limit) {
+        const d = hexDigit(str.charCodeAt(i));
+        if (d === -1) break;
+        cp = cp * 16 + d;
+        i += 1;
+      }
+      if (i < n) {
+        const ws = str.charCodeAt(i);
+        if (ws === 13 && i + 1 < n && str.charCodeAt(i + 1) === 10) i += 2;
+        else if (ws === 32 || ws === 9 || ws === 10 || ws === 12 || ws === 13) i += 1;
+      }
+      if (cp >= 1 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+        parts.push(String.fromCodePoint(cp));
+      } else {
+        parts.push("\ufffd");
+      }
+      pos = i;
+      continue;
+    }
+    if (ch1 === 13 && bs + 2 < n && str.charCodeAt(bs + 2) === 10) {
+      pos = bs + 3;
+      continue;
+    }
+    if (ch1 === 10 || ch1 === 12 || ch1 === 13) {
+      pos = bs + 2;
+      continue;
+    }
+    parts.push(str[bs + 1]);
+    pos = bs + 2;
+  }
+  return parts.join("");
+}
+
+/** Fail-closed CSS inspector for <style> bodies and inline style="..." attributes (raw + CSS-unescaped). */
+function w14HasDisallowedCss(cssText) {
+  if (typeof cssText !== "string" || cssText.length === 0) return false;
+  if (cssText.includes("\\")) return true;
+  if (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(cssText) || w14HasExternalCssUrlOrImport(cssText.toLowerCase())) {
+    return true;
+  }
+  const unescaped = w14UnescapeCss(cssText);
+  if (
+    unescaped !== cssText &&
+    (W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(unescaped) || w14HasExternalCssUrlOrImport(unescaped.toLowerCase()))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strictly O(N) static ES module import / export ... from detector for <script> bodies.
+ * Catches `import "..."`, `import * as x from "..."`, `import { a } from "..."`, `import x from "..."`,
+ * `export * from "..."`, `export { a } from "..."`, and `import(...)` with zero regex backtracking.
+ */
+function w14HasStaticEsmImportOrExport(scriptBody) {
+  if (typeof scriptBody !== "string" || scriptBody.length === 0) return false;
+  const n = scriptBody.length;
+  const isIdent = (c) =>
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+  const skipWsAndJsComments = (idx) => {
+    let i = idx;
+    while (i < n) {
+      while (i < n && scriptBody.charCodeAt(i) <= 32) i += 1;
+      if (i + 1 < n && scriptBody.charCodeAt(i) === 47 && scriptBody.charCodeAt(i + 1) === 42) {
+        const end = scriptBody.indexOf("*/", i + 2);
+        i = end === -1 ? n : end + 2;
+        continue;
+      }
+      if (i + 1 < n && scriptBody.charCodeAt(i) === 47 && scriptBody.charCodeAt(i + 1) === 47) {
+        const end = scriptBody.indexOf("\n", i + 2);
+        i = end === -1 ? n : end + 1;
+        continue;
+      }
+      break;
+    }
+    return i;
+  };
+  let pos = 0;
+  while (pos < n) {
+    const imp = scriptBody.indexOf("import", pos);
+    const exp = scriptBody.indexOf("export", pos);
+    if (imp === -1 && exp === -1) break;
+    const isImport = imp !== -1 && (exp === -1 || imp < exp);
+    const idx = isImport ? imp : exp;
+    const kwLen = 6;
+    const prevOk =
+      idx === 0 || (!isIdent(scriptBody.charCodeAt(idx - 1)) && scriptBody.charCodeAt(idx - 1) !== 46 /* '.' */);
+    const nextCh = idx + kwLen < n ? scriptBody.charCodeAt(idx + kwLen) : 0;
+    const nextOk = idx + kwLen >= n || !isIdent(nextCh);
+    if (!prevOk || !nextOk) {
+      pos = idx + kwLen;
+      continue;
+    }
+    const after = skipWsAndJsComments(idx + kwLen);
+    if (after >= n) break;
+    if (isImport) {
+      const c = scriptBody.charCodeAt(after);
+      // import "...", import '...', import(...), import * ..., import { ..., import ident ...
+      if (c === 34 || c === 39 || c === 40 || c === 42 || c === 123 || isIdent(c)) {
+        return true;
+      }
+      pos = after;
+    } else {
+      // export ... from "..." / export ... from '...'
+      let j = after;
+      while (j < n) {
+        const ch = scriptBody.charCodeAt(j);
+        if (ch === 59 /* ';' */ || ch === 10 || ch === 13) break;
+        if (
+          ch === 102 /* 'f' */ &&
+          scriptBody.startsWith("from", j) &&
+          (j === after || !isIdent(scriptBody.charCodeAt(j - 1))) &&
+          (j + 4 >= n || !isIdent(scriptBody.charCodeAt(j + 4)))
+        ) {
+          const afterFrom = skipWsAndJsComments(j + 4);
+          if (afterFrom < n && (scriptBody.charCodeAt(afterFrom) === 34 || scriptBody.charCodeAt(afterFrom) === 39)) {
+            return true;
+          }
+          j = Math.max(afterFrom, j + 4);
+          continue;
+        }
+        j += 1;
+      }
+      pos = Math.max(j, idx + kwLen);
+    }
+  }
+  return false;
+}
+
 function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
   const checkSingle = (candidate) => {
     const compact = candidate.replace(/[\s\u0000-\u0020]+/g, "").toLowerCase();
     if (compact.length === 0) return false;
-    if (tagName === "img" && (attrName === "src" || attrName === "srcset")) return true;
+    if (tagName === "img" && (attrName === "src" || attrName === "srcset" || attrName === "imagesrcset")) return true;
     return (
       compact.startsWith("http:") ||
       compact.startsWith("https:") ||
@@ -30911,7 +31077,7 @@ function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
     );
   };
   const checkForm = (form) => {
-    if (attrName === "srcset") {
+    if (attrName === "srcset" || attrName === "imagesrcset") {
       const parts = form.split(",");
       for (let i = 0; i < parts.length; i += 1) {
         const token = parts[i].trim().split(/\s+/)[0] || "";
@@ -31066,6 +31232,7 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
       const endStd = html.indexOf("-->", lt + 4);
       const endBang = html.indexOf("--!>", lt + 4);
       if (endStd === -1 && endBang === -1) {
+        externalTagFound = true;
         pos = n;
       } else if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
         pos = endStd + 3;
@@ -31076,17 +31243,75 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
     }
 
     const nextCh = lowerHtml.charCodeAt(lt + 1);
-    const isTagOpenChar =
-      (nextCh >= 97 && nextCh <= 122) || nextCh === 47 /* '/' */ || nextCh === 33 /* '!' */ || nextCh === 63 /* '?' */;
-    if (!isTagOpenChar) {
+
+    // HTML5 §13.2.5.41: <?... is a bogus comment — closes at FIRST '>' with NO quote parsing.
+    if (nextCh === 63 /* '?' */) {
+      const gt = html.indexOf(">", lt + 1);
+      if (gt === -1) {
+        externalTagFound = true;
+        pos = n;
+      } else {
+        pos = gt + 1;
+      }
+      continue;
+    }
+
+    // HTML5 §13.2.5.7: </ followed by non-[A-Za-z] is a bogus comment (closes at FIRST '>');
+    // valid end tags must not hide '>' inside quotes or '<'.
+    if (nextCh === 47 /* '/' */) {
+      const ch2 = lt + 2 < n ? lowerHtml.charCodeAt(lt + 2) : 0;
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        externalTagFound = true;
+        pos = n;
+      } else {
+        if (ch2 >= 97 && ch2 <= 122) {
+          const endSlice = html.slice(lt + 2, gt);
+          if (endSlice.includes('"') || endSlice.includes("'") || endSlice.includes("<")) {
+            externalTagFound = true;
+          }
+        }
+        pos = gt + 1;
+      }
+      continue;
+    }
+
+    // HTML5 markup declaration / DOCTYPE vs bogus comment (<!x, <!-, etc.).
+    if (nextCh === 33 /* '!' */) {
+      const isDoctype =
+        lowerHtml.startsWith("<!doctype", lt) &&
+        (lt + 9 >= n || lowerHtml.charCodeAt(lt + 9) <= 32 || lowerHtml.charCodeAt(lt + 9) === 62);
+      const gt = html.indexOf(">", isDoctype ? lt + 9 : lt + 2);
+      if (gt === -1) {
+        externalTagFound = true;
+        pos = n;
+      } else {
+        if (isDoctype) {
+          const doctypeBody = html.slice(lt + 9, gt);
+          if (
+            doctypeBody.includes('"') ||
+            doctypeBody.includes("'") ||
+            doctypeBody.includes("<") ||
+            doctypeBody.trim().toLowerCase() !== "html"
+          ) {
+            externalTagFound = true;
+          }
+        }
+        pos = gt + 1;
+      }
+      continue;
+    }
+
+    // Only ASCII [a-z] opens a real HTML start tag.
+    if (!(nextCh >= 97 && nextCh <= 122)) {
       pos = lt + 1;
       continue;
     }
 
     const parsedTag = w14ParseHtmlTagAt(html, lowerHtml, lt);
     pos = parsedTag.nextPos;
-    const { tagName, isClosing, attrs, unclosedQuote } = parsedTag;
-    if (unclosedQuote) {
+    const { tagName, isClosing, attrs, unclosedQuote, foundCloseGt } = parsedTag;
+    if (unclosedQuote || !foundCloseGt) {
       externalTagFound = true;
     }
 
@@ -31097,6 +31322,8 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
       let metaDuplicateName = false;
       let metaDuplicateContent = false;
       let metaAnyRefreshEquiv = false;
+      let scriptType = null;
+      let scriptDuplicateType = false;
 
       for (let ai = 0; ai < attrs.length; ai += 1) {
         const a = attrs[ai];
@@ -31109,10 +31336,7 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
         }
         if (a.name === "style") {
           const decodedStyle = w14DecodeHtmlCharRefs(a.value);
-          if (
-            W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(decodedStyle) ||
-            w14HasExternalCssUrlOrImport(decodedStyle.toLowerCase())
-          ) {
+          if (w14HasDisallowedCss(a.value) || w14HasDisallowedCss(decodedStyle)) {
             externalTagFound = true;
           }
         }
@@ -31129,10 +31353,16 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
             if (decodedMetaVal === "refresh") metaAnyRefreshEquiv = true;
           }
         }
-        if (tagName === "script" && a.name === "src") {
-          externalTagFound = true;
+        if (tagName === "script") {
+          if (a.name === "src") {
+            externalTagFound = true;
+          } else if (a.name === "type") {
+            const decodedType = w14DecodeHtmlCharRefs(a.value).trim().toLowerCase();
+            if (scriptType === null) scriptType = decodedType;
+            else scriptDuplicateType = true;
+          }
         }
-        if (tagName === "link" && a.name === "href") {
+        if (tagName === "link" && (a.name === "href" || a.name === "imagesrcset")) {
           externalTagFound = true;
         }
         if (W14_TEMPLATE_URL_ATTR_NAMES.has(a.name)) {
@@ -31153,25 +31383,53 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
             badReferrerMetaFound = true;
           }
         }
+      } else if (tagName === "script") {
+        if (scriptDuplicateType || (scriptType !== null && !W14_ALLOWED_SCRIPT_TYPES.has(scriptType))) {
+          externalTagFound = true;
+        }
       } else if (W14_TEMPLATE_FORBIDDEN_TAGS.has(tagName)) {
         externalTagFound = true;
       }
 
       if (tagName === "script") {
+        const bodyStart = pos;
         const closeIdx = lowerHtml.indexOf("</script", pos);
+        const bodyEnd = closeIdx === -1 ? n : closeIdx;
+        if (w14HasStaticEsmImportOrExport(html.slice(bodyStart, bodyEnd))) {
+          checks.zeroExternalNetworkApis = false;
+          externalTagFound = true;
+        }
         if (closeIdx === -1) {
+          externalTagFound = true;
           pos = n;
         } else {
           const closeGt = lowerHtml.indexOf(">", closeIdx + 8);
-          pos = closeGt === -1 ? n : closeGt + 1;
+          if (closeGt === -1) {
+            externalTagFound = true;
+            pos = n;
+          } else {
+            pos = closeGt + 1;
+          }
         }
       } else if (tagName === "style") {
+        const bodyStart = pos;
         const closeIdx = lowerHtml.indexOf("</style", pos);
+        const bodyEnd = closeIdx === -1 ? n : closeIdx;
+        if (w14HasDisallowedCss(html.slice(bodyStart, bodyEnd))) {
+          checks.zeroExternalUrls = false;
+          externalTagFound = true;
+        }
         if (closeIdx === -1) {
+          externalTagFound = true;
           pos = n;
         } else {
           const closeGt = lowerHtml.indexOf(">", closeIdx + 7);
-          pos = closeGt === -1 ? n : closeGt + 1;
+          if (closeGt === -1) {
+            externalTagFound = true;
+            pos = n;
+          } else {
+            pos = closeGt + 1;
+          }
         }
       }
     }

@@ -16813,3 +16813,130 @@ test("V-W14-MEKUSI R2 MEDIUM-1, MEDIUM-2, LOW-1 & Workers code-10021 regression:
     }
   }
 });
+
+test("V-W14-MEKUSI R3 HIGH-1, MEDIUM-1 & MEDIUM-2 regression: HTML5 bogus comment/DOCTYPE quote-desync, CSS backslash/hex escapes & <svg>/<math>, static ESM import/export & <link imagesrcset>, plus 64 KiB O(N) scaling", async () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+
+  // 1. HIGH-1: HTML5 bogus comment, malformed DOCTYPE & end-tag quote-desync bypasses
+  const bogusCommentBypasses = [
+    ["<!x bogus comment quote-desync", `${meta}<!x="><${"script"} ${"src"}=//evil.example/a.js></${"script"}>">`],
+    ["<?x bogus comment quote-desync", `${meta}<?x a="><img src='//evil.example/a.png'>">`],
+    ["</1 bogus comment quote-desync", `${meta}</1 a="><img src='//evil.example/a.png'>">`],
+    ["</ bogus comment quote-desync", `${meta}</ a="><img src='//evil.example/a.png'>">`],
+    ["<!- bogus comment quote-desync", `${meta}<!- a="><img src='//evil.example/a.png'>">`],
+    ["<!doctype malformed quote-desync", `${meta}<!doctype x="><${"script"} ${"src"}=//evil.example/a.js></${"script"}>">`],
+    ["end tag hiding quote '>'", `${meta}</div a="><img src='//evil.example/a.png'>">`],
+    ["unclosed <!-- comment", `${meta}<!-- unclosed`],
+  ];
+  for (const [label, html] of bogusCommentBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // 2. MEDIUM-1: CSS backslash/hex escapes & <svg>/<math> foreign content
+  const cssAndForeignBypasses = [
+    ["CSS \\75rl", `${meta}<style>body{background:\\75rl("//evil.example/a.png")}</style>`],
+    ["CSS u\\72l", `${meta}<style>body{background:u\\72l("//evil.example/a.png")}</style>`],
+    ["CSS @i\\6d port", `${meta}<style>@i\\6d port "//evil.example/a.css";</style>`],
+    ["CSS https\\3a //", `${meta}<style>body{background:url("https\\3a //evil.example/a.png")}</style>`],
+    ["CSS \\u\\r\\l", `${meta}<style>body{background:\\u\\r\\l("//evil.example/a.png")}</style>`],
+    ["inline style CSS escape", `${meta}<div style="background:\\75rl('//evil.example/a.png')"></div>`],
+    ["foreign <svg> tag", `${meta}<svg><style>@import "//evil.example/a.css";</style></svg>`],
+    ["foreign <svg> benign wrapper refused", `${meta}<svg></svg>`],
+    ["foreign <math> tag", `${meta}<math><mtext>x</mtext></math>`],
+  ];
+  for (const [label, html] of cssAndForeignBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // 3. MEDIUM-2: Static ES module import/export, script type=module/importmap/speculationrules & <link imagesrcset>
+  const esmAndLinkBypasses = [
+    ["script type=module static import", `${meta}<script type="module">import "//evil.example/a.js";</script>`],
+    ["script static export * from", `${meta}<script>export * from "//evil.example/a.js";</script>`],
+    ["script static export {a} from no-space", `${meta}<script>export*from"//evil.example/a.js";</script>`],
+    ["script static import no-space", `${meta}<script>import"//evil.example/a.js";</script>`],
+    ["script type=importmap", `${meta}<script type="importmap">{"imports":{"x":"//evil.example/x.js"}}</script>`],
+    ["script type=speculationrules", `${meta}<script type="speculationrules">{"prefetch":[]}</script>`],
+    ["script entity type=module", `${meta}<script type="&#x6d;odule">console.log(1)</script>`],
+    ["link preload imagesrcset //", `${meta}<link rel="preload" as="image" imagesrcset="//evil.example/a.png 1x">`],
+    ["link imagesrcset data:", `${meta}<link rel="preload" as="image" imagesrcset="data:image/png;base64,AA==">`],
+    ["img imagesrcset //", `${meta}<img imagesrcset="//evil.example/a.png 1x">`],
+  ];
+  for (const [label, html] of esmAndLinkBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // Real tools/pow/clean-image.template.html still passes all 9 checks!
+  const realTemplateHtml = readFileSync(new URL("../../tools/pow/clean-image.template.html", import.meta.url), "utf8");
+  assert.equal(workerMod.verifyCleanImageTemplateHygiene(realTemplateHtml, { requirePlaceholders: true }).ok, true);
+
+  // Verify HTTP POST /api/edges/human-override-report-and-clean-image-template-guard blocks with 0 fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected R3 templateHtmlProbe");
+    },
+    async () => {
+      for (const [, html] of [
+        bogusCommentBypasses[0],
+        bogusCommentBypasses[1],
+        cssAndForeignBypasses[0],
+        cssAndForeignBypasses[6],
+        esmAndLinkBypasses[0],
+        esmAndLinkBypasses[7],
+      ]) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+          consentGranted: true,
+          templateHtmlProbe: html,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_CLEAN_IMAGE_TEMPLATE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // 4. Strictly O(N) scaling on 64 KiB CSS escape, bogus comment & ESM script payloads
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const cssEsc16 = `${meta}<style>${"\\61 ".repeat(5000)}</style>`;
+  const cssEsc64 = `${meta}<style>${"\\61 ".repeat(20000)}</style>`;
+  const esm16 = `${meta}<script>export ${"a ".repeat(7500)};</script>`;
+  const esm64 = `${meta}<script>export ${"a ".repeat(30000)};</script>`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(cssEsc16);
+    workerMod.verifyCleanImageTemplateHygiene(cssEsc64);
+    workerMod.verifyCleanImageTemplateHygiene(esm16);
+    workerMod.verifyCleanImageTemplateHygiene(esm64);
+  }
+  const tc16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(cssEsc16));
+  const tc64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(cssEsc64));
+  const te16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(esm16));
+  const te64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(esm64));
+  assert.ok(tc64 < 30, `64 KiB CSS escape scan must run < 30 ms, got ${tc64.toFixed(2)} ms`);
+  assert.ok(tc64 / Math.max(tc16, 1) < 8.0, `64 KiB CSS escape scaling must stay < 8.0, got ${(tc64 / Math.max(tc16, 1)).toFixed(2)}`);
+  assert.ok(te64 < 30, `64 KiB ESM export scan must run < 30 ms, got ${te64.toFixed(2)} ms`);
+  assert.ok(te64 / Math.max(te16, 1) < 8.0, `64 KiB ESM export scaling must stay < 8.0, got ${(te64 / Math.max(te16, 1)).toFixed(2)}`);
+});

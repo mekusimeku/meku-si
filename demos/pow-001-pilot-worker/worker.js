@@ -1939,10 +1939,88 @@ export function isStopWord(text) {
   return words.length > 0 && words.every((w) => STOP_WORD_SET.has(w));
 }
 
-function wordsBesideRecord(body) {
+/**
+ * Strictly O(N) linear scanner replacing `<img\b[^>]*>` and `![alt](url)` markup with `\n`.
+ * Monotonic cached lookahead indices guarantee <= 4N character operations even on adversarial
+ * repeated unclosed `<img `, `![`, and `![a](b` payloads (zero quadratic regex backtracking).
+ */
+function stripImageMarkupLinear(text) {
+  const lower = text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const out = [];
+  let lastEmit = 0;
+  let nextGt = -2;
+  let nextRb = -2;
+  let nextRp = -2;
+  const findNextGt = (from) => {
+    if (nextGt === -1) return -1;
+    if (nextGt >= from) return nextGt;
+    nextGt = text.indexOf(">", from);
+    return nextGt;
+  };
+  const findNextRb = (from) => {
+    if (nextRb === -1) return -1;
+    if (nextRb >= from) return nextRb;
+    nextRb = text.indexOf("]", from);
+    return nextRb;
+  };
+  const findNextRp = (from) => {
+    if (nextRp === -1) return -1;
+    if (nextRp >= from) return nextRp;
+    nextRp = text.indexOf(")", from);
+    return nextRp;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "<") {
+      if (
+        lower.startsWith("<img", i) &&
+        (i + 4 === lower.length || !/[a-z0-9_]/.test(lower[i + 4]))
+      ) {
+        const gt = findNextGt(i + 4);
+        if (gt !== -1) {
+          out.push(text.slice(lastEmit, i), "\n");
+          i = gt + 1;
+          lastEmit = i;
+          continue;
+        }
+        i += 4;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "!" && i + 1 < text.length && text[i + 1] === "[") {
+      const rb = findNextRb(i + 2);
+      if (rb === -1) {
+        i += 2;
+        continue;
+      }
+      if (rb + 1 < text.length && text[rb + 1] === "(") {
+        const rp = findNextRp(rb + 2);
+        if (rp !== -1) {
+          out.push(text.slice(lastEmit, i), "\n");
+          i = rp + 1;
+          lastEmit = i;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  if (lastEmit === 0) return text;
+  if (lastEmit < text.length) out.push(text.slice(lastEmit));
+  return out.join("");
+}
+
+export function wordsBesideRecord(body) {
   let text = String(body ?? "").replace(/\r\n?/g, "\n");
   text = text.replace(/```json[^\n]*\n[\s\S]*?(?:```|$)/g, "\n");
-  text = text.replace(/<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)/gi, "\n");
+  text = stripImageMarkupLinear(text);
   text = text.replace(/^MEKU proof-of-work record:[^\n]*$/gm, "\n");
   const open = text.indexOf("{");
   const close = text.lastIndexOf("}");
@@ -3611,7 +3689,26 @@ function hasA2uiServiceBinding(env) {
   return Boolean(env && env.A2UI_SERVICE && typeof env.A2UI_SERVICE.fetch === "function");
 }
 
+function sanitizeStopReasonForResponse(rawReason) {
+  const fallback = "Human STOP active; preempted consent and outbound fetch";
+  if (typeof rawReason !== "string" || !rawReason.trim()) return fallback;
+  const policyCanon = canonicalizeForPolicy(rawReason).trim();
+  if (
+    W11_EXTERNAL_LIVE_SECRET_RE.test(rawReason) ||
+    W11_EXTERNAL_LIVE_SECRET_RE.test(policyCanon) ||
+    detectPiiGpsOrSecretInString(rawReason) !== null ||
+    /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(rawReason) ||
+    /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(policyCanon) ||
+    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(rawReason) ||
+    /\b(?:token|secret|password|passwd|apikey|api_key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(policyCanon)
+  ) {
+    return "[REDACTED_STOP_REASON]";
+  }
+  return rawReason;
+}
+
 function buildEdgeStoppedResponse(edgeSpec, stopReason) {
+  const safeStopReason = sanitizeStopReasonForResponse(stopReason);
   const verdict = edgeSpec.stopVerdict ?? "STOPPED";
   const httpStatus = edgeSpec.stopStatus ?? 200;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
@@ -3655,7 +3752,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
       stopPreemptedConsentAndFetch: true,
-      stopReason,
+      stopReason: safeStopReason,
       transport: "none",
       outboundFetchesPerformed: 0,
       protocol: PROTOCOL,
@@ -20092,7 +20189,36 @@ async function handleEdgePowLedgerRecordBuilderAnd33CheckVerifier(request, env) 
     );
   }
 
-  const requestPiiHit = inspectBundleForPiiGpsSecrets(input);
+  // Deep zero-PII / zero-GPS / zero-secret scan across request fields (zero raw echo).
+  // Strip ONLY verified GitHub attachment URLs (UUIDs can otherwise match phone-digit patterns)
+  // before scanning bundle comments & evidence_files so real phone/email/address/GPS/secret leaks still fail closed.
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k === "bundle" && isPlainJsonObject(input.bundle)) {
+      const bClone = {};
+      for (const bk of Object.getOwnPropertyNames(input.bundle)) {
+        if (bk === "comments" && Array.isArray(input.bundle.comments)) {
+          bClone.comments = input.bundle.comments.map((c) =>
+            isPlainJsonObject(c) && typeof c.body === "string"
+              ? { ...c, body: c.body.replace(ATTACHMENT_URL_GLOBAL_RE, "") }
+              : c,
+          );
+        } else if (bk === "evidence_files" && Array.isArray(input.bundle.evidence_files)) {
+          bClone.evidence_files = input.bundle.evidence_files.map((ef) =>
+            isPlainJsonObject(ef) && typeof ef.url === "string"
+              ? { ...ef, url: ef.url.replace(ATTACHMENT_URL_GLOBAL_RE, "") }
+              : ef,
+          );
+        } else {
+          bClone[bk] = input.bundle[bk];
+        }
+      }
+      piiScanInput.bundle = bClone;
+    } else {
+      piiScanInput[k] = input[k];
+    }
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
   if (requestPiiHit) {
     return errorResponse(
       422,

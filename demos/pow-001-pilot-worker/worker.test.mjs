@@ -17,7 +17,7 @@ import * as powRecord from "../../tools/pow/record.mjs";
 import * as powRequest from "../../tools/pow/request.mjs";
 import * as cleanImageCore from "../../tools/pow/clean-image-core.mjs";
 import * as powExportMod from "../../tools/pow/export.mjs";
-import { buildSyntheticPilot, makeIcc, makeJpeg, makePng, pngChunk, tiffWithGps } from "../../tools/pow/synthetic.mjs";
+import { buildSyntheticPilot, makeIcc, makeJpeg, makePng, pngChunk, SYNTHETIC, tiffWithGps } from "../../tools/pow/synthetic.mjs";
 import { verifyBundle } from "../../tools/pow/verify.mjs";
 import * as searchVerifyMod from "../../examples/shared/mcp-search-only-verify.mjs";
 import { runSimulation } from "../../examples/human-cloud-simulator/simulate.mjs";
@@ -11663,4 +11663,226 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
 
   // Confirm ZERO redirect: "error" anywhere in worker.js
   assert.doesNotMatch(workerSource, /redirect\s*:\s*["']error["']/);
+});
+
+
+test("V-W11-MEKUSI MEDIUM-1: wordsBesideRecord() & verifyBundle() scale strictly linearly O(N) on unclosed <img / ![a](b / ![ payloads while accurately stripping real image markup", async () => {
+  // 1. Functional accuracy: strips real <img ...> and ![alt](url) tags while preserving surrounding prose/STOP
+  assert.equal(
+    workerMod.wordsBesideRecord('<img src="https://example.com/a.png" alt="photo"> hello ![alt](https://example.com/b.png) world'),
+    "hello \n world",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('<IMG width="100" src="https://example.com/a.png"/>\nSTOP\n![img](https://example.com/b.png)'),
+    "STOP",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('![evidence](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001)'),
+    "",
+  );
+
+  const synth = await buildSyntheticPilot();
+  const humanLogin = synth.bundle.comments[6].author;
+  const makeAdversarialBundle = (body) => ({
+    format: workerMod.BUNDLE_FORMAT,
+    source: synth.bundle.source,
+    comments: [
+      ...synth.bundle.comments.slice(0, 7),
+      {
+        id: 2501,
+        author: humanLogin,
+        user_id: 303,
+        created_at: "2026-01-05T10:42:00.000Z",
+        updated_at: "2026-01-05T10:42:00.000Z",
+        html_url: `${synth.bundle.source.issue_url}#issuecomment-2501`,
+        body,
+      },
+    ],
+  });
+
+  // 2. Real <img ...> + STOP comment triggers H05 FAIL
+  const stopWithImgRes = await workerMod.verifyBundle(
+    makeAdversarialBundle(`<img src="${SYNTHETIC.attachmentUrl}" alt="pic">\nSTOP`),
+    { allowSynthetic: true, loadEvidence: synth.loadEvidence },
+  );
+  assert.equal(stopWithImgRes.checks.find((c) => c.id === "H05")?.status, "FAIL");
+
+  // 3. Linear O(N) scaling proof on repeated unclosed "<img ", "![a](b", and "![" prefixes (N=1000 vs 4N=4000)
+  const measureMinOf5Ms = async (bundle) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      const res = await workerMod.verifyBundle(bundle, { allowSynthetic: true, loadEvidence: synth.loadEvidence });
+      const elapsed = performance.now() - t0;
+      assert.equal(res.checks.length, 33);
+      if (elapsed < best) best = elapsed;
+    }
+    return best;
+  };
+
+  for (const [label, pattern] of [
+    ["unclosed <img ", "<img "],
+    ["unclosed ![a](b", "![a](b"],
+    ["unclosed ![", "!["],
+  ]) {
+    const b1k = makeAdversarialBundle(pattern.repeat(1000));
+    const b4k = makeAdversarialBundle(pattern.repeat(4000));
+    const t1k = await measureMinOf5Ms(b1k);
+    const t4k = await measureMinOf5Ms(b4k);
+    assert.ok(t4k < 25, `${label} x4000 min-of-5 must run < 25 ms, got ${t4k.toFixed(2)} ms`);
+    const ratio = t4k / Math.max(t1k, 2);
+    assert.ok(
+      ratio < 8.0,
+      `${label} scaling t(4N)/max(t(N),2) must stay < 8.0 (strictly linear O(N)), got ${ratio.toFixed(2)} (t1k=${t1k.toFixed(2)}ms, t4k=${t4k.toFixed(2)}ms)`,
+    );
+  }
+});
+
+test("V-W11-MEKUSI LOW-1: W11-15 accepts caller bundles containing verified GitHub attachment UUID URLs (SYNTHETIC.attachmentUrl -> 200) while still refusing real phone/email/secret PII (422, 0 fetches)", async () => {
+  const { raw: conservationRaw } = await makeWave11ColonyConservationFixture();
+  const discoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const synth = await buildSyntheticPilot();
+
+  const validBundleWithAttachmentUuid = {
+    format: synth.bundle.format,
+    source: synth.bundle.source,
+    comments: [
+      synth.bundle.comments[0],
+      {
+        id: 1001,
+        author: synth.bundle.comments[0].author,
+        created_at: "2026-01-05T10:02:00.000Z",
+        updated_at: "2026-01-05T10:02:00.000Z",
+        html_url: `${synth.bundle.source.issue_url}#issuecomment-1001`,
+        body: `Reference screenshot posted: ${SYNTHETIC.attachmentUrl}`,
+      },
+    ],
+    evidence_files: [
+      {
+        comment_id: 1001,
+        url: SYNTHETIC.attachmentUrl,
+        file: "evidence/synthetic-ref.png",
+        sha256: "a".repeat(64),
+      },
+    ],
+  };
+
+  // 1. Valid bundle with SYNTHETIC.attachmentUrl succeeds 200 (no false-positive phone rejection!)
+  await withMockFetch(
+    async (url) => {
+      if (url === "https://mars.meku.farm/contract/colony-resource-conservation-packet.json") {
+        return new Response(conservationRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json") {
+        return new Response(discoveryRaw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+    async () => {
+      const rOk = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+        consentGranted: true,
+        allowSynthetic: true,
+        bundle: validBundleWithAttachmentUuid,
+      });
+      assert.equal(rOk.status, 200);
+      const bOk = await rOk.json();
+      assert.equal(bOk.status, "VERIFIED_POW_LEDGER_33_CHECKS");
+      assert.equal(bOk.callerBundleSummary.verdict, "INCOMPLETE");
+      assert.equal(bOk.callerBundleSummary.checksFailed, 0);
+    },
+  );
+
+  // 2. Real phone / email / secret alongside SYNTHETIC.attachmentUrl STILL fails closed 422 with 0 fetches!
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run when caller bundle contains real PII or secret");
+    },
+    async () => {
+      for (const [label, extraPii] of [
+        ["phone", "Call +1-555-867-5309"],
+        ["email", "Contact bob@example.com"],
+        ["secret", `Key ${["sk", "live", "0123456789abcdef01234567"].join("_")}`],
+      ]) {
+        const badBundle = {
+          ...validBundleWithAttachmentUuid,
+          comments: [
+            validBundleWithAttachmentUuid.comments[0],
+            {
+              ...validBundleWithAttachmentUuid.comments[1],
+              body: `Ref ${SYNTHETIC.attachmentUrl} — ${extraPii}`,
+            },
+          ],
+        };
+        const rFail = await postJson("/api/edges/pow-ledger-record-builder-and-33-check-verifier", {
+          consentGranted: true,
+          allowSynthetic: true,
+          bundle: badBundle,
+        });
+        assert.equal(rFail.status, 422, `${label} alongside attachment UUID must still fail closed 422`);
+        const raw = await rFail.text();
+        assert.equal(raw.includes(extraPii), false, "must never echo leaked PII/secret");
+        const bFail = JSON.parse(raw);
+        assert.equal(bFail.code, "PII_OR_SECRET_LEAK_REJECTED");
+        assert.equal(bFail.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W11-MEKUSI LOW-2: 409 STOPPED_BY_HUMAN redacts secret/credential/PII stopReason canaries with zero echo and 0 fetches", async () => {
+  const secretCanaries = [
+    ["stripe-prefix", ["sk", "live", "canary9876543210abcdef12"].join("_")],
+    ["zwsp-stripe-prefix", ["sk", "\u200Blive", "canary9876543210abcdef12"].join("_")],
+    ["meku-hex-key", "meku_4f9c2a8b1d3e7a60c91f24b85e0d3a7c18f4b2e9a0d7c513"],
+    ["bearer-jwt", `Bearer ${["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "canarysig99"].join(".")}`],
+    ["inline-kv-secret", "stopped because api_key=canary_secret_99999 leaked"],
+    ["email-pii", "stopped by alice@example.com"],
+    ["phone-pii", "call +1-555-867-5309 immediately"],
+  ];
+
+  const routes = [
+    "/api/edges/pow-ledger-record-builder-and-33-check-verifier",
+    "/api/edges/pow-mcp-contract-simulator-and-key-classifier",
+  ];
+
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must never run on humanStopActive: true");
+    },
+    async () => {
+      for (const route of routes) {
+        for (const [label, canary] of secretCanaries) {
+          const r = await postJson(route, {
+            humanStopActive: true,
+            stopReason: `STOP: ${canary}`,
+          });
+          assert.equal(r.status, 409, `${route} (${label}) must preserve 409 STOPPED_BY_HUMAN`);
+          const raw = await r.text();
+          assert.equal(raw.includes(canary), false, `${route} (${label}) must NEVER echo secret/PII canary in stopReason`);
+          const b = JSON.parse(raw);
+          assert.equal(b.code, "STOPPED_BY_HUMAN");
+          assert.equal(b.stopped, true);
+          assert.equal(b.stopReason, "[REDACTED_STOP_REASON]");
+          assert.equal(b.outboundFetchesPerformed, 0);
+        }
+
+        // Benign human stopReason still returns cleanly
+        const rSafe = await postJson(route, {
+          humanStopActive: true,
+          stopReason: "Operator halted synthetic test",
+        });
+        assert.equal(rSafe.status, 409);
+        const bSafe = await rSafe.json();
+        assert.equal(bSafe.code, "STOPPED_BY_HUMAN");
+        assert.equal(bSafe.stopReason, "Operator halted synthetic test");
+        assert.equal(bSafe.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
 });

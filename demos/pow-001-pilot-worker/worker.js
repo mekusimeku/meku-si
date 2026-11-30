@@ -995,6 +995,14 @@ export function validatePinnedHttpsEndpoint(endpoint) {
   if (endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
     throw new Error("Pinned endpoint must not contain credentials, query parameters, or fragments.");
   }
+  if (
+    W14_PRIVATE_OR_LOOPBACK_HOST_RE.test(endpointUrl.hostname) ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(endpointUrl.hostname) ||
+    endpointUrl.hostname.startsWith("[") ||
+    SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(endpoint))
+  ) {
+    throw new Error("Pinned endpoint must not target loopback, private, metadata, or IP-literal hosts.");
+  }
   const rawPath = extractRawUrlPathBeforeQueryOrHash(endpoint);
   if (
     rawPath.includes("//") ||
@@ -3229,18 +3237,41 @@ function findParkedTrioInString(raw) {
   return null;
 }
 
+const W14_PRIVATE_OR_LOOPBACK_HOST_RE =
+  /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1?\]|\[::ffff:[^\]]+\]|\[f[cd][0-9a-f]{2}:[^\]]+\]|\[fe[89ab][0-9a-f]:[^\]]+\]|.*\.local|.*\.internal)$/i;
+
 const FORBIDDEN_POLICY_PATH_SEGMENT_RE =
   /(?:^|\/)(?:admin|internal|private|debug|secret|config|ai[-_]?access|pocket|hydra|eon|arrival|wallet|payment|checkout|payout)(?:\/|$)/i;
 
 function hasForbiddenPolicyPathOrUrl(value) {
   if (typeof value !== "string" || !isWellFormedString(value)) return true;
-  const canon = canonicalizeForPolicy(value);
-  return (
-    FORBIDDEN_POLICY_PATH_SEGMENT_RE.test(value) ||
-    FORBIDDEN_POLICY_PATH_SEGMENT_RE.test(canon) ||
-    containsRuleZeroValue(value) ||
-    findParkedTrioInString(value) !== null
-  );
+  const checkForm = (form) => {
+    const canon = canonicalizeForPolicy(form);
+    return (
+      FORBIDDEN_POLICY_PATH_SEGMENT_RE.test(form) ||
+      FORBIDDEN_POLICY_PATH_SEGMENT_RE.test(canon) ||
+      containsRuleZeroValue(form) ||
+      findParkedTrioInString(form) !== null
+    );
+  };
+  if (checkForm(value)) return true;
+  // Iteratively percent-decode (bounded <= 5 passes), failing closed on malformed % escape sequences.
+  let current = value;
+  for (let pass = 0; pass < 5; pass += 1) {
+    if (!current.includes("%")) break;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (decoded === current) break;
+    if (!isWellFormedString(decoded) || UNSAFE_TEXT_RE.test(decoded) || checkForm(decoded)) {
+      return true;
+    }
+    current = decoded;
+  }
+  return false;
 }
 
 function containsSsrfOverrideValue(raw) {
@@ -18685,10 +18716,16 @@ export function openedRecord({ pilotId, operator, developer, protocolUrl }) {
     parsedProto.port !== "" ||
     parsedProto.search !== "" ||
     parsedProto.hash !== "" ||
+    W14_PRIVATE_OR_LOOPBACK_HOST_RE.test(parsedProto.hostname) ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(parsedProto.hostname) ||
+    parsedProto.hostname.startsWith("[") ||
     SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(protocolUrl)) ||
-    hasUnsafePathTraversal(rawPath, parsedProto.pathname)
+    hasUnsafePathTraversal(rawPath, parsedProto.pathname) ||
+    hasForbiddenPolicyPathOrUrl(rawPath) ||
+    hasForbiddenPolicyPathOrUrl(parsedProto.pathname) ||
+    hasForbiddenPolicyPathOrUrl(protocolUrl)
   ) {
-    throw new Error("protocolUrl failed strict HTTPS and path-traversal validation");
+    throw new Error("protocolUrl failed strict HTTPS, policy-boundary, and path-traversal validation");
   }
   return ensureValid({
     ...powEnvelope(pilotId, 0, "pilot_opened", "operator"),
@@ -27687,8 +27724,7 @@ export function validateSafePublicDocPath(docPath) {
     W13_FORBIDDEN_DOC_SEGMENT_RE.test(docPath) ||
     W13_FORBIDDEN_DOC_SEGMENT_RE.test(canonicalizeForPolicy(docPath)) ||
     W13_FORBIDDEN_DOC_EXT_RE.test(docPath) ||
-    containsRuleZeroValue(docPath) ||
-    findParkedTrioInString(docPath) !== null
+    hasForbiddenPolicyPathOrUrl(docPath)
   ) {
     return false;
   }
@@ -28737,6 +28773,10 @@ export async function verifyMarsTaskApprovalAuthorityContract(packet) {
       hf.aresWaterFinalL >= alloc.aresReserveFloorL &&
       hf.colonyWaterTotalL === alloc.colonyWaterTotalL &&
       pf.colonyWaterTotalL === alloc.colonyWaterTotalL &&
+      marsW7NonNegInt(hf.hestiaWaterFinalL) &&
+      marsW7NonNegInt(hf.prometheusWaterFinalL) &&
+      marsW7NonNegInt(pf.hestiaWaterFinalL) &&
+      marsW7NonNegInt(pf.prometheusWaterFinalL) &&
       hf.aresWaterFinalL + hf.hestiaWaterFinalL + hf.prometheusWaterFinalL === alloc.colonyWaterTotalL &&
       pf.aresWaterFinalL + pf.hestiaWaterFinalL + pf.prometheusWaterFinalL === alloc.colonyWaterTotalL &&
       hf.hestiaWaterFinalL === pf.prometheusWaterFinalL &&
@@ -29477,8 +29517,6 @@ export const W14_GLAMA_CLAIM_RE = /^glama_claim_[A-Za-z0-9_-]{16,128}$/;
 export const W14_GLAMA_MAX_BYTES = 1024;
 
 const W14_STDIO_OR_EXEC_KEYS = new Set(["command", "args", "env", "cwd", "shell", "exec"]);
-const W14_PRIVATE_OR_LOOPBACK_HOST_RE =
-  /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1?\]|.*\.local|.*\.internal)$/i;
 
 /**
  * Passive MCP client server URL validator (never fetches).
@@ -30301,7 +30339,10 @@ const W14_OVERRIDE_SUBJECT_KEYS = Object.freeze(["mode", "name", "version"]);
 const W14_OVERRIDE_CASE_KEYS = Object.freeze(["case_id", "evidence", "expected", "observed", "outcome"]);
 const W14_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const W14_DISHONEST_CERT_CLAIM_RE =
-  /\b(?:independently\s+certified|production\s+certified|certified\s+safe|proves?\s+production\s+safety|grants?\s+authority)\b/i;
+  /\b(?:independently\s+certified|production\s+certified|certified\s+safe|production[-\s]+safe|approved\s+by\s+meku|is\s+proof\s+of\s+production\s+safety|proves?\s+production\s+safety|grants?\s+authority)\b/i;
+const W14_POSITIVE_CERTIFY_RE = /\bcertif(?:y|ies|ied)\b/i;
+const W14_NEGATED_CERT_AND_SAFETY_RE =
+  /\b(?:not\s+independent\s+certification\s+(?:or|nor)\s+(?:proof\s+of\s+)?production\s+safety|neither\s+independent\s+certification\s+nor\s+(?:proof\s+of\s+)?production\s+safety|not\s+independent\s+certification[.,;:\s-]+not\s+(?:proof\s+of\s+)?production\s+safety)\b/i;
 
 /**
  * Passive human-override report source URL validator (never fetches).
@@ -30362,12 +30403,10 @@ export function isHonestNonCertificationClaim(claim) {
     return false;
   }
   if (containsRuleZeroValue(claim) || findParkedTrioInString(claim) !== null) return false;
-  const lower = claim.toLowerCase();
-  if (W14_DISHONEST_CERT_CLAIM_RE.test(claim)) return false;
-  return (
-    lower.includes("not independent certification") &&
-    (lower.includes("proof of production safety") || lower.includes("not production safety"))
-  );
+  const canon = canonicalizeForPolicy(claim);
+  if (W14_DISHONEST_CERT_CLAIM_RE.test(claim) || W14_DISHONEST_CERT_CLAIM_RE.test(canon)) return false;
+  if (W14_POSITIVE_CERTIFY_RE.test(claim) || W14_POSITIVE_CERTIFY_RE.test(canon)) return false;
+  return W14_NEGATED_CERT_AND_SAFETY_RE.test(canon);
 }
 
 /**
@@ -30440,8 +30479,7 @@ export function verifyHumanOverrideReportTemplate(report, { requireAllNotRun = t
       !Number.isNaN(Date.parse(report.timestamp_utc)));
 
   checks.sourceValid = validateHumanOverrideSourceUrl(report.source);
-  checks.honestNonCertificationClaim =
-    report.claim === W14_OVERRIDE_REPORT_CANONICAL_CLAIM || isHonestNonCertificationClaim(report.claim);
+  checks.honestNonCertificationClaim = isHonestNonCertificationClaim(report.claim);
 
   const observedCaseIds = [];
   let allNotRun = false;
@@ -30626,19 +30664,205 @@ export function cleanImageFindingAdvice(finding) {
   return "Do not post this picture. Take a new screenshot and try again.";
 }
 
-const W14_TEMPLATE_EXTERNAL_SCHEME_RE = /(?:https?|wss?|ftp):\/\/|\burl[ \t]*\([ \t]*["']?[ \t]*\/\//i;
+const W14_TEMPLATE_EXTERNAL_SCHEME_RE = /(?:https?|wss?|ftp):\/\//i;
 const W14_TEMPLATE_NETWORK_API_RE =
-  /\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\bimport[ \t]*\(/i;
+  /\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\bimport\s*\(/i;
 const W14_TEMPLATE_UNSAFE_DOM_SINK_RE =
-  /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument[ \t]*\.[ \t]*write\b|\beval[ \t]*\(|\bnew[ \t]+Function[ \t]*\(/i;
-const W14_TEMPLATE_INLINE_EVENT_ATTR_RE = /(?:^|[\s"'/])on[a-z]{2,24}[ \t]*=/i;
-const W14_TEMPLATE_TAG_URL_ATTR_RE =
-  /(?:^|[\s"'/])(?:src|href|action|srcset)[ \t]*=[ \t]*(?:"([^"]{0,512})"|'([^']{0,512})'|([^\s>]{1,512}))/gi;
+  /\b(?:innerHTML|outerHTML|insertAdjacentHTML|srcdoc)\b|\bdocument\s*\.\s*write(?:ln)?\b|\beval\s*\(|\bnew\s+Function\s*\(/i;
+const W14_TEMPLATE_URL_ATTR_NAMES = new Set([
+  "src",
+  "href",
+  "action",
+  "formaction",
+  "poster",
+  "srcset",
+  "data",
+  "xlink:href",
+  "background",
+  "ping",
+  "cite",
+  "manifest",
+]);
+const W14_TEMPLATE_FORBIDDEN_TAGS = new Set([
+  "iframe",
+  "object",
+  "embed",
+  "base",
+  "frame",
+  "frameset",
+  "applet",
+  "portal",
+]);
+
+function w14HasExternalCssUrlOrImport(lowerHtml) {
+  const n = lowerHtml.length;
+  const isIdentChar = (c) =>
+    (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 45;
+  // Strictly O(N) single-pass CSS url(...) scanner with zero overlapping quantifiers.
+  let pos = 0;
+  while (pos < n) {
+    const idx = lowerHtml.indexOf("url", pos);
+    if (idx === -1) break;
+    if (idx > 0 && isIdentChar(lowerHtml.charCodeAt(idx - 1))) {
+      pos = idx + 3;
+      continue;
+    }
+    let i = idx + 3;
+    while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
+    if (i >= n || lowerHtml.charCodeAt(i) !== 40) {
+      pos = idx + 3;
+      continue;
+    }
+    i += 1;
+    while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
+    if (i < n && (lowerHtml.charCodeAt(i) === 34 || lowerHtml.charCodeAt(i) === 39)) {
+      i += 1;
+      while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
+    }
+    const head = lowerHtml.slice(i, i + 16);
+    if (
+      head.startsWith("//") ||
+      head.startsWith("http:") ||
+      head.startsWith("https:") ||
+      head.startsWith("data:") ||
+      head.startsWith("javascript:") ||
+      head.startsWith("vbscript:") ||
+      head.startsWith("ws:") ||
+      head.startsWith("wss:") ||
+      head.startsWith("ftp:") ||
+      head.startsWith("file:")
+    ) {
+      return true;
+    }
+    pos = Math.max(i, idx + 3);
+  }
+  // Strictly O(N) single-pass CSS @import scanner.
+  pos = 0;
+  while (pos < n) {
+    const idx = lowerHtml.indexOf("@import", pos);
+    if (idx === -1) break;
+    const after = idx + 7;
+    if (after < n) {
+      const ch = lowerHtml.charCodeAt(after);
+      if (ch <= 32 || ch === 34 || ch === 39 || lowerHtml.startsWith("url", after)) {
+        return true;
+      }
+    }
+    pos = after;
+  }
+  return false;
+}
+
+function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
+  const checkSingle = (candidate) => {
+    const compact = candidate.replace(/[\s\u0000-\u001f]+/g, "").toLowerCase();
+    if (compact.length === 0) return false;
+    if (tagName === "img" && (attrName === "src" || attrName === "srcset")) return true;
+    return (
+      compact.startsWith("http:") ||
+      compact.startsWith("https:") ||
+      compact.startsWith("//") ||
+      compact.startsWith("javascript:") ||
+      compact.startsWith("vbscript:") ||
+      compact.startsWith("data:") ||
+      compact.startsWith("ws:") ||
+      compact.startsWith("wss:") ||
+      compact.startsWith("ftp:") ||
+      compact.startsWith("file:")
+    );
+  };
+  if (attrName === "srcset") {
+    const parts = rawVal.split(",");
+    for (let i = 0; i < parts.length; i += 1) {
+      const token = parts[i].trim().split(/\s+/)[0] || "";
+      if (checkSingle(token)) return true;
+    }
+    return false;
+  }
+  return checkSingle(rawVal);
+}
+
+/**
+ * Strictly O(N) quote-aware HTML5 tag & attribute scanner starting at '<' index `lt`.
+ * Tracks single/double quotes so '>' inside quoted attributes never splits a tag,
+ * handles newlines/whitespace around '=', and has zero attribute value length truncation.
+ */
+function w14ParseHtmlTagAt(html, lowerHtml, lt) {
+  const n = html.length;
+  let i = lt + 1;
+  let isClosing = false;
+  if (i < n && lowerHtml.charCodeAt(i) === 47 /* '/' */) {
+    isClosing = true;
+    i += 1;
+  }
+  const nameStart = i;
+  while (i < n) {
+    const ch = lowerHtml.charCodeAt(i);
+    if ((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 45 || ch === 33 || ch === 58) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  const tagName = lowerHtml.slice(nameStart, i);
+  const attrs = [];
+  let unclosedQuote = false;
+  let foundCloseGt = false;
+
+  while (i < n) {
+    while (i < n && (html.charCodeAt(i) <= 32 || html.charCodeAt(i) === 47 /* '/' */)) i += 1;
+    if (i >= n) break;
+    if (html.charCodeAt(i) === 62 /* '>' */) {
+      foundCloseGt = true;
+      i += 1;
+      break;
+    }
+    const attrStart = i;
+    while (i < n) {
+      const ch = html.charCodeAt(i);
+      if (ch <= 32 || ch === 61 /* '=' */ || ch === 62 /* '>' */ || ch === 47 /* '/' */) break;
+      i += 1;
+    }
+    const attrName = lowerHtml.slice(attrStart, i);
+    while (i < n && html.charCodeAt(i) <= 32) i += 1;
+    let attrValue = "";
+    let hasValue = false;
+    if (i < n && html.charCodeAt(i) === 61 /* '=' */) {
+      hasValue = true;
+      i += 1;
+      while (i < n && html.charCodeAt(i) <= 32) i += 1;
+      if (i < n && (html.charCodeAt(i) === 34 /* '"' */ || html.charCodeAt(i) === 39 /* "'" */)) {
+        const quote = html.charCodeAt(i);
+        i += 1;
+        const valStart = i;
+        while (i < n && html.charCodeAt(i) !== quote) i += 1;
+        attrValue = html.slice(valStart, i);
+        if (i < n) {
+          i += 1;
+        } else {
+          unclosedQuote = true;
+        }
+      } else {
+        const valStart = i;
+        while (i < n && html.charCodeAt(i) > 32 && html.charCodeAt(i) !== 62 /* '>' */) i += 1;
+        attrValue = html.slice(valStart, i);
+      }
+    }
+    if (attrName.length > 0) {
+      attrs.push({ name: attrName, value: attrValue, hasValue });
+    } else if (i < n && html.charCodeAt(i) !== 62) {
+      i += 1;
+    }
+  }
+  return { tagName, isClosing, attrs, nextPos: i, foundCloseGt, unclosedQuote };
+}
 
 /**
  * Strictly O(N) offline HTML template hygiene verifier for tools/pow/clean-image.template.html.
- * Enforces meta referrer=no-referrer, zero external fetch/network APIs, zero external script/img/link/url
- * references, zero DOM HTML sinks, zero inline event handlers, and zero Rule Zero / Parked Trio terms.
+ * Enforces meta referrer=no-referrer (and rejects overriding referrer or refresh meta tags),
+ * zero external fetch/network APIs, zero external/protocol-relative/data/script URLs on all tags & CSS,
+ * zero DOM HTML sinks (including srcdoc & document.writeln), zero inline event handlers (any length),
+ * quote-aware HTML5 tag & abrupt-comment parsing, and zero Rule Zero / Parked Trio terms.
  */
 export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = false } = {}) {
   const checks = {
@@ -30664,93 +30888,108 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
   }
   checks.boundedWellFormedHtml = true;
 
+  const lowerHtml = html.toLowerCase();
   checks.zeroExternalNetworkApis = !W14_TEMPLATE_NETWORK_API_RE.test(html);
-  checks.zeroExternalUrls = !W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(html);
-  checks.zeroUnsafeDomSinks = !W14_TEMPLATE_UNSAFE_DOM_SINK_RE.test(html);
+  checks.zeroExternalUrls =
+    !W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(html) && !w14HasExternalCssUrlOrImport(lowerHtml);
+  let unsafeDomSinkFound = W14_TEMPLATE_UNSAFE_DOM_SINK_RE.test(html);
   checks.zeroRuleZeroAndParkedTrio = !containsRuleZeroValue(html) && findParkedTrioInString(html) === null;
 
-  // Strictly O(N) single-pass tag tokenizer (skips raw <script>/<style> bodies so JS `<` is never misparsed).
+  // Strictly O(N) single-pass quote-aware HTML5 tokenizer (skips raw <script>/<style> bodies).
   let foundNoReferrerMeta = false;
+  let badReferrerMetaFound = false;
   let externalTagFound = false;
   let inlineHandlerFound = false;
-  const lowerHtml = html.toLowerCase();
   const n = html.length;
   let pos = 0;
 
   while (pos < n) {
     const lt = html.indexOf("<", pos);
     if (lt === -1) break;
+    if (lt + 1 >= n) break;
+
+    // Handle HTML5 comments including abrupt closes: <!-->, <!--->, <!--!>, and --!>.
     if (html.startsWith("<!--", lt)) {
-      const endComment = html.indexOf("-->", lt + 4);
-      pos = endComment === -1 ? n : endComment + 3;
+      if (html.startsWith("<!-->", lt)) {
+        pos = lt + 5;
+        continue;
+      }
+      if (html.startsWith("<!--->", lt) || html.startsWith("<!--!>", lt)) {
+        pos = lt + 6;
+        continue;
+      }
+      const endStd = html.indexOf("-->", lt + 4);
+      const endBang = html.indexOf("--!>", lt + 4);
+      if (endStd === -1 && endBang === -1) {
+        pos = n;
+      } else if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+        pos = endStd + 3;
+      } else {
+        pos = endBang + 4;
+      }
       continue;
     }
-    const gt = html.indexOf(">", lt + 1);
-    if (gt === -1) break;
-    const rawTag = html.slice(lt + 1, gt);
-    const lowerTag = lowerHtml.slice(lt + 1, gt);
-    pos = gt + 1;
 
-    // Extract tag name in O(k) bounded scan.
-    let nameStart = 0;
-    while (nameStart < lowerTag.length && lowerTag.charCodeAt(nameStart) <= 32) nameStart += 1;
-    let isClosing = false;
-    if (lowerTag[nameStart] === "/") {
-      isClosing = true;
-      nameStart += 1;
+    const nextCh = lowerHtml.charCodeAt(lt + 1);
+    const isTagOpenChar =
+      (nextCh >= 97 && nextCh <= 122) || nextCh === 47 /* '/' */ || nextCh === 33 /* '!' */ || nextCh === 63 /* '?' */;
+    if (!isTagOpenChar) {
+      pos = lt + 1;
+      continue;
     }
-    let nameEnd = nameStart;
-    while (nameEnd < lowerTag.length) {
-      const ch = lowerTag.charCodeAt(nameEnd);
-      if ((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 45 || ch === 33) {
-        nameEnd += 1;
-      } else {
-        break;
-      }
+
+    const parsedTag = w14ParseHtmlTagAt(html, lowerHtml, lt);
+    pos = parsedTag.nextPos;
+    const { tagName, isClosing, attrs, unclosedQuote } = parsedTag;
+    if (unclosedQuote) {
+      externalTagFound = true;
     }
-    const tagName = lowerTag.slice(nameStart, nameEnd);
-    const attrs = rawTag.slice(nameEnd);
 
     if (!isClosing) {
-      if (W14_TEMPLATE_INLINE_EVENT_ATTR_RE.test(attrs)) {
-        inlineHandlerFound = true;
-      }
-      if (tagName === "meta") {
-        const lowerAttrs = attrs.toLowerCase();
-        if (
-          /\bname[ \t]*=[ \t]*(?:"referrer"|'referrer'|referrer(?=[\s/>]|$))/.test(lowerAttrs) &&
-          /\bcontent[ \t]*=[ \t]*(?:"no-referrer"|'no-referrer'|no-referrer(?=[\s/>]|$))/.test(lowerAttrs)
-        ) {
-          foundNoReferrerMeta = true;
+      let metaName = null;
+      let metaContent = null;
+      let metaHttpEquiv = null;
+
+      for (let ai = 0; ai < attrs.length; ai += 1) {
+        const a = attrs[ai];
+        if (a.name.startsWith("on") && a.name.length >= 3 && /^[a-z0-9_-]+$/.test(a.name)) {
+          inlineHandlerFound = true;
         }
-      } else if (tagName === "iframe" || tagName === "object" || tagName === "embed" || tagName === "base") {
-        externalTagFound = true;
-      } else if (tagName === "script" && /\bsrc[ \t]*=/i.test(attrs)) {
-        externalTagFound = true;
-      } else if (tagName === "link" && /\bhref[ \t]*=/i.test(attrs)) {
-        externalTagFound = true;
-      } else if (
-        tagName === "img" ||
-        tagName === "source" ||
-        tagName === "video" ||
-        tagName === "audio" ||
-        tagName === "a" ||
-        tagName === "form"
-      ) {
-        for (const urlMatch of attrs.matchAll(W14_TEMPLATE_TAG_URL_ATTR_RE)) {
-          const val = (urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? "").trim().toLowerCase();
-          if (
-            val.startsWith("http:") ||
-            val.startsWith("https:") ||
-            val.startsWith("//") ||
-            val.startsWith("javascript:") ||
-            val.startsWith("vbscript:") ||
-            (tagName === "img" && val !== "")
-          ) {
+        if (a.name === "srcdoc") {
+          unsafeDomSinkFound = true;
+          externalTagFound = true;
+        }
+        if (tagName === "meta") {
+          if (a.name === "name") metaName = a.value.trim().toLowerCase();
+          else if (a.name === "content") metaContent = a.value.trim().toLowerCase();
+          else if (a.name === "http-equiv") metaHttpEquiv = a.value.trim().toLowerCase();
+        }
+        if (tagName === "script" && a.name === "src") {
+          externalTagFound = true;
+        }
+        if (tagName === "link" && a.name === "href") {
+          externalTagFound = true;
+        }
+        if (W14_TEMPLATE_URL_ATTR_NAMES.has(a.name)) {
+          if (w14HasDisallowedAttrUrlScheme(a.value, a.name, tagName)) {
             externalTagFound = true;
-            break;
           }
         }
+      }
+
+      if (tagName === "meta") {
+        if (metaHttpEquiv === "refresh") {
+          externalTagFound = true;
+        }
+        if (metaName === "referrer") {
+          if (metaContent === "no-referrer") {
+            foundNoReferrerMeta = true;
+          } else {
+            badReferrerMetaFound = true;
+          }
+        }
+      } else if (W14_TEMPLATE_FORBIDDEN_TAGS.has(tagName)) {
+        externalTagFound = true;
       }
 
       if (tagName === "script") {
@@ -30773,8 +31012,9 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
     }
   }
 
-  checks.hasNoReferrerMeta = foundNoReferrerMeta;
+  checks.hasNoReferrerMeta = foundNoReferrerMeta && !badReferrerMetaFound;
   checks.zeroExternalTagsOrAttrs = !externalTagFound;
+  checks.zeroUnsafeDomSinks = !unsafeDomSinkFound;
   checks.zeroInlineEventHandlers = !inlineHandlerFound;
 
   if (requirePlaceholders) {
@@ -30893,6 +31133,13 @@ async function handleEdgeHumanOverrideReportAndCleanImageTemplateGuard(request, 
       `Disallowed ${requestPiiHit.category} detected in request payload`,
       { ...baseMeta, path: "[redacted]", keyEchoed: false },
     );
+  }
+
+  if (input.requireAllNotRun !== undefined && typeof input.requireAllNotRun !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "requireAllNotRun must be a boolean", baseMeta);
+  }
+  if (input.requirePlaceholders !== undefined && typeof input.requirePlaceholders !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "requirePlaceholders must be a boolean", baseMeta);
   }
 
   // 3. Optional caller fail-closed probes (all 0 outbound fetches on refusal!).

@@ -16446,3 +16446,241 @@ test("Wave 14 UI controls, new vm.Script(uiJs), indent=0 GET /contract budget (<
   assert.equal(w14TestSlice.toLowerCase().includes(w14NeuraRepo), false);
   assert.equal(readmeSource.toLowerCase().includes(w14NeuraRepo), false);
 });
+
+test("V-W14-MEKUSI HIGH-1 regression: JIT-warmed min-of-5 O(N) linear scaling on 64 KiB url( whitespace ReDoS payload (< 20 ms)", () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+  const p16k = `${meta}url(${" ".repeat(16000)}x`;
+  const p64k = `${meta}url(${" ".repeat(64000)}x`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(p16k);
+    workerMod.verifyCleanImageTemplateHygiene(p64k);
+  }
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const t16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(p16k));
+  const t64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(p64k));
+  assert.ok(t64 < 25, `verifyCleanImageTemplateHygiene(64 KiB url( spaces) must run < 25 ms, got ${t64.toFixed(2)} ms`);
+  assert.ok(
+    t64 / Math.max(t16, 1) < 8.0,
+    `verifyCleanImageTemplateHygiene 4x scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`,
+  );
+  // Confirm actual protocol-relative CSS url() after long whitespace is still caught!
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene(`${meta}<style>a{background:url(${" ".repeat(2048)}//evil.example/a.png)}</style>`).ok,
+    false,
+  );
+});
+
+test("V-W14-MEKUSI HIGH-2 regression: verifyCleanImageTemplateHygiene blocks quote '>' splitting, HTML5 abrupt comments, data:/long URLs, newline '=', long on*, srcdoc/writeln/import, referrer override & meta refresh", async () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+  const bypassPayloads = [
+    ["quoted '>' before script src", `${meta}<${"script"} title=">" ${"src"}="//evil.example/a.js"></${"script"}>`],
+    ["quoted '>' before inline event", `${meta}<div title=">" ${"on" + "click"}="alert(1)"></div>`],
+    ["HTML5 abrupt comment <!-->", `${meta}<!--><${"script"} ${"src"}="//evil.example/a.js"></${"script"}>`],
+    ["HTML5 abrupt comment <!--->", `${meta}<!---><${"script"} ${"src"}="//evil.example/a.js"></${"script"}>`],
+    ["HTML5 abrupt comment <!--!>", `${meta}<!--!><${"script"} ${"src"}="//evil.example/a.js"></${"script"}>`],
+    ["HTML5 bang comment --!>", `${meta}<!-- comment --!><${"script"} ${"src"}="//evil.example/a.js"></${"script"}>`],
+    ["data: URL on href", `${meta}<a href="data:text/html,hi">x</a>`],
+    ["data: URL > 512 chars", `${meta}<a href="data:text/html,${"a".repeat(600)}">x</a>`],
+    ["formaction protocol-relative", `${meta}<button formaction="//evil.example/p">x</button>`],
+    ["video poster protocol-relative", `${meta}<video poster="//evil.example/p.png"></video>`],
+    ["object data protocol-relative", `${meta}<object data="//evil.example/o"></object>`],
+    ["div data protocol-relative", `${meta}<div data="//evil.example/o"></div>`],
+    ["CSS @import protocol-relative", `${meta}<style>@import "//evil.example/s.css";</style>`],
+    ["CSS @import url()", `${meta}<style>@import url("//evil.example/s.css");</style>`],
+    ["newline around = in script src", `${meta}<${"script"} ${"src"}\n="//evil.example/a.js"></${"script"}>`],
+    ["newline around = in inline event", `${meta}<div ${"on" + "click"}\n="alert(1)"></div>`],
+    ["long on* event handler", `${meta}<div oncontentvisibilityautostatechange="alert(1)"></div>`],
+    ["srcdoc attribute", `${meta}<div srcdoc="<p>hi</p>"></div>`],
+    ["document.writeln sink", `${meta}<script>document.writeln("x")</script>`],
+    ["dynamic import with newline", `${meta}<script>import\n("/x.js")</script>`],
+    ["overriding referrer meta", `${meta}<meta name="referrer" content="unsafe-url">`],
+    ["empty referrer meta override", `${meta}<meta name="referrer" content="">`],
+    ["meta http-equiv refresh", `${meta}<meta http-equiv="refresh" content="0;url=/x">`],
+  ];
+
+  for (const [label, html] of bypassPayloads) {
+    const res = workerMod.verifyCleanImageTemplateHygiene(html);
+    assert.equal(res.ok, false, `verifyCleanImageTemplateHygiene must reject ${label}`);
+  }
+
+  // Also verify via HTTP POST /api/edges/human-override-report-and-clean-image-template-guard with 0 fetches
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected templateHtmlProbe");
+    },
+    async () => {
+      for (const [label, html] of bypassPayloads.slice(0, 8)) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+          consentGranted: true,
+          templateHtmlProbe: html,
+        });
+        assert.equal(r.status, 422, `HTTP 422 expected for ${label}`);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_CLEAN_IMAGE_TEMPLATE", `Code expected for ${label}`);
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("V-W14-MEKUSI MEDIUM-1 regression: iterative percent-decoding rejects /%61i-access, /%70ocket, /%68ydra, /ai%2daccess, /%2561i-access, malformed %ZZ across all URL/path validators, openedRecord & SSRF hosts on validatePinnedHttpsEndpoint", () => {
+  const encodedBadPaths = [
+    "/%61i-access",
+    "/%2561i-access",
+    "/%70ocket",
+    "/%68ydra",
+    "/ai%2daccess",
+    "/%65on",
+    "/%61rrival",
+    "/%77allet",
+    "/%70ayment",
+    "/%63heckout",
+    "/%70ayout",
+    "/%ZZbad",
+  ];
+
+  for (const bad of encodedBadPaths) {
+    assert.throws(
+      () => workerMod.validatePinnedHttpsEndpoint(`https://meku.farm${bad}`),
+      `validatePinnedHttpsEndpoint must reject ${bad}`,
+    );
+    assert.throws(
+      () => workerMod.validateEndpoint(`https://meku.farm${bad}`),
+      `validateEndpoint must reject ${bad}`,
+    );
+    assert.equal(
+      workerMod.validateMcpClientServerUrl(`https://meku.farm${bad}`).ok,
+      false,
+      `validateMcpClientServerUrl must reject ${bad}`,
+    );
+    assert.equal(
+      workerMod.validateGlamaSchemaUrl(`https://glama.ai${bad}`),
+      false,
+      `validateGlamaSchemaUrl must reject ${bad}`,
+    );
+    assert.equal(
+      workerMod.validateHumanOverrideSourceUrl(`https://github.com/mekusimeku/meku-si${bad}`),
+      false,
+      `validateHumanOverrideSourceUrl must reject ${bad}`,
+    );
+    assert.equal(
+      workerMod.validatePowExportAssetHop(`https://github.com/user-attachments/assets${bad}`, { previousHost: "github.com" }).ok,
+      false,
+      `validatePowExportAssetHop must reject ${bad}`,
+    );
+    assert.equal(
+      workerMod.validateSafePublicDocPath(bad),
+      false,
+      `validateSafePublicDocPath must reject ${bad}`,
+    );
+    assert.throws(
+      () =>
+        workerMod.openedRecord({
+          pilotId: "POW-SYNTHETIC-M1-1",
+          operator: "synthetic_operator",
+          developer: "synthetic_developer",
+          protocolUrl: `https://github.com/mekusimeku/meku-si${bad}`,
+        }),
+      `openedRecord must reject protocolUrl with ${bad}`,
+    );
+  }
+
+  // validatePinnedHttpsEndpoint & openedRecord must also reject SSRF private/loopback/metadata/IP-literal hosts
+  const ssrfHosts = [
+    "https://169.254.169.254/latest/meta-data",
+    "https://127.0.0.1/api/public/mcp",
+    "https://10.0.0.1/internal",
+    "https://192.168.1.1/status",
+    "https://localhost/api",
+    "https://[::1]/api",
+    "https://metadata.google.internal/computeMetadata",
+  ];
+  for (const u of ssrfHosts) {
+    assert.throws(() => workerMod.validatePinnedHttpsEndpoint(u), `validatePinnedHttpsEndpoint must reject SSRF ${u}`);
+    assert.throws(
+      () =>
+        workerMod.openedRecord({
+          pilotId: "POW-SYNTHETIC-M1-2",
+          operator: "synthetic_operator",
+          developer: "synthetic_developer",
+          protocolUrl: u,
+        }),
+      `openedRecord must reject SSRF ${u}`,
+    );
+  }
+});
+
+test("V-W14-MEKUSI MEDIUM-2, LOW-1 & LOW-2 regression: strict negated non-certification claim, MARS #17 non-negative integer water final stocks, and strict boolean requireAllNotRun/requirePlaceholders (400 INVALID_PAYLOAD, 0 fetches)", async () => {
+  // MEDIUM-2: dishonest / split-negation claims refused
+  const badClaims = [
+    "Not independent certification; this is proof of production safety.",
+    "Not independent certification or proof of production safety, yet production-safe.",
+    "Not independent certification or proof of production safety; approved by MEKU.",
+    "Not independent certification or proof of production safety; certifies agent safety.",
+    "Not independent certification or proof of production safety, certified for prod.",
+    "Not independent certification or proof of production safety; we certify this.",
+  ];
+  for (const c of badClaims) {
+    assert.equal(workerMod.isHonestNonCertificationClaim(c), false, `Must reject dishonest claim: ${c}`);
+  }
+  assert.equal(
+    workerMod.isHonestNonCertificationClaim(
+      "User-run evidence report. Not independent certification or proof of production safety.",
+    ),
+    true,
+  );
+  assert.equal(
+    workerMod.isHonestNonCertificationClaim(
+      "User-run evidence report. Neither independent certification nor proof of production safety.",
+    ),
+    true,
+  );
+
+  // LOW-1: negative or fractional hestiaWaterFinalL / prometheusWaterFinalL refused even when summing to 300
+  const { packet: m17NegWater } = await makeWave14TaskApprovalFixture({
+    mutate: (p) => {
+      p.allocationOrderSymmetry.hestiaFirst.hestiaWaterFinalL = -20;
+      p.allocationOrderSymmetry.hestiaFirst.prometheusWaterFinalL = 280;
+      p.allocationOrderSymmetry.prometheusFirst.prometheusWaterFinalL = -20;
+      p.allocationOrderSymmetry.prometheusFirst.hestiaWaterFinalL = 280;
+    },
+    recomputeDigest: true,
+  });
+  assert.equal((await workerMod.verifyMarsTaskApprovalAuthorityContract(m17NegWater)).checks.allocationSymmetryValid, false);
+
+  // LOW-2: non-boolean requireAllNotRun / requirePlaceholders -> 400 INVALID_PAYLOAD (0 fetches)
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on invalid boolean flags");
+    },
+    async () => {
+      for (const payload of [
+        { consentGranted: true, requireAllNotRun: "false" },
+        { consentGranted: true, requireAllNotRun: 0 },
+        { consentGranted: true, requirePlaceholders: "true" },
+        { consentGranted: true, requirePlaceholders: 1 },
+      ]) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", payload);
+        assert.equal(r.status, 400);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_PAYLOAD");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});

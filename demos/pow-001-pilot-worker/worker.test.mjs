@@ -16684,3 +16684,132 @@ test("V-W14-MEKUSI MEDIUM-2, LOW-1 & LOW-2 regression: strict negated non-certif
   );
   assert.equal(fetches, 0);
 });
+
+test("V-W14-MEKUSI R2 MEDIUM-1, MEDIUM-2, LOW-1 & Workers code-10021 regression: HTML5 char-refs, CSS /*...*/ comments & escapes, duplicate <meta> content, 64 KiB O(N) scaling & Object.prototype named exports", async () => {
+  const meta = '<meta name="referrer" content="no-referrer">';
+
+  // 1. MEDIUM-1: HTML5 character-reference / entity bypasses on URL attributes & inline style
+  const entityBypasses = [
+    ["video poster hex //", `${meta}<video poster="&#x2f;&#x2f;evil.example/x.png"></video>`],
+    ["svg image href hex //", `${meta}<svg><image href="&#x2f;&#x2f;evil.example/x.png"/></svg>`],
+    ["a href decimal javascript:", `${meta}<a href="&#106;avascript:alert(1)">x</a>`],
+    ["a href named &colon; javascript:", `${meta}<a href="javascript&colon;alert(1)">x</a>`],
+    ["a href decimal data:", `${meta}<a href="&#100;ata:text/html,hi">x</a>`],
+    ["a href semicolon-less entity + tab/newline", `${meta}<a href="&#x09;java&#10;script&#58alert(1)">x</a>`],
+    ["a href named &sol;&sol;", `${meta}<a href="&sol;&sol;evil.example/p">x</a>`],
+    ["inline style entity url(//)", `${meta}<div style="background:url(&#x2f;&#x2f;evil.example/a.png)"></div>`],
+    ["inline style entity + comment url()", `${meta}<div style="background:url(/*x*/&sol;&sol;evil.example/a.png)"></div>`],
+    ["meta referrer entity unsafe-url", `<meta name="referrer" content="&#x75;nsafe-url">`],
+  ];
+  for (const [label, html] of entityBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // 2. MEDIUM-2: CSS /*...*/ comment & backslash-escape bypasses in @import and url()
+  const cssCommentBypasses = [
+    ["CSS @import/*x*/", `${meta}<style>@import/*x*/"//evil.example/a.css";</style>`],
+    ["CSS url(/*x*/\"//\")", `${meta}<style>body{background:url(/*x*/"//evil.example/a.png")}</style>`],
+    ["CSS url/*x*/(\"//\")", `${meta}<style>body{background:url/*x*/("//evil.example/a.png")}</style>`],
+    ["CSS url(/* unclosed", `${meta}<style>body{background:url(/* unclosed</style>`],
+    ["CSS @import/* unclosed", `${meta}<style>@import/* unclosed</style>`],
+    ["CSS url backslash escape", `${meta}<style>body{background:url("\\2f\\2f evil.example/a.png")}</style>`],
+    ["CSS @\\69mport escape", `${meta}<style>@\\69mport "//evil.example/a.css";</style>`],
+  ];
+  for (const [label, html] of cssCommentBypasses) {
+    assert.equal(
+      workerMod.verifyCleanImageTemplateHygiene(html).ok,
+      false,
+      `verifyCleanImageTemplateHygiene must reject ${label}`,
+    );
+  }
+
+  // Real tools/pow/clean-image.template.html (with /*@@CORE@@*/ & /*@@SCANNER@@*/) still passes 100%!
+  const realTemplateHtml = readFileSync(new URL("../../tools/pow/clean-image.template.html", import.meta.url), "utf8");
+  assert.equal(workerMod.verifyCleanImageTemplateHygiene(realTemplateHtml, { requirePlaceholders: true }).ok, true);
+
+  // 3. LOW-1: duplicate <meta content> attributes must latch first value & reject duplicates
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene('<meta name="referrer" content="unsafe-url" content="no-referrer">').ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyCleanImageTemplateHygiene('<meta name="referrer" content="no-referrer" content="unsafe-url">').ok,
+    false,
+  );
+
+  // Also verify via HTTP POST /api/edges/human-override-report-and-clean-image-template-guard (0 fetches)
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on rejected entity/CSS-comment templateHtmlProbe");
+    },
+    async () => {
+      for (const [, html] of [...entityBypasses.slice(0, 5), ...cssCommentBypasses.slice(0, 2)]) {
+        const r = await postJson("/api/edges/human-override-report-and-clean-image-template-guard", {
+          consentGranted: true,
+          templateHtmlProbe: html,
+        });
+        assert.equal(r.status, 422);
+        const b = await r.json();
+        assert.equal(b.code, "INVALID_CLEAN_IMAGE_TEMPLATE");
+        assert.equal(b.outboundFetchesPerformed, 0);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // 4. Strictly O(N) performance on 64 KiB HTML5 entity & CSS /*...*/ comment payloads
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const ent16 = `${meta}<a href="${"&#x61;".repeat(2500)}">x</a>`;
+  const ent64 = `${meta}<a href="${"&#x61;".repeat(10000)}">x</a>`;
+  const cmt16 = `${meta}url(${"/*a*/".repeat(3000)}x`;
+  const cmt64 = `${meta}url(${"/*a*/".repeat(12000)}x`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.verifyCleanImageTemplateHygiene(ent16);
+    workerMod.verifyCleanImageTemplateHygiene(ent64);
+    workerMod.verifyCleanImageTemplateHygiene(cmt16);
+    workerMod.verifyCleanImageTemplateHygiene(cmt64);
+  }
+  const te16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(ent16));
+  const te64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(ent64));
+  const tc16 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(cmt16));
+  const tc64 = minOf5Ms(() => workerMod.verifyCleanImageTemplateHygiene(cmt64));
+  assert.ok(te64 < 30, `64 KiB entity decode must run < 30 ms, got ${te64.toFixed(2)} ms`);
+  assert.ok(te64 / Math.max(te16, 1) < 8.0, `64 KiB entity scaling must stay < 8.0, got ${(te64 / Math.max(te16, 1)).toFixed(2)}`);
+  assert.ok(tc64 < 30, `64 KiB CSS comment skip must run < 30 ms, got ${tc64.toFixed(2)} ms`);
+  assert.ok(tc64 / Math.max(tc16, 1) < 8.0, `64 KiB CSS comment scaling must stay < 8.0, got ${(tc64 / Math.max(tc16, 1)).toFixed(2)}`);
+
+  // 5. Cloudflare Workers [code: 10021] guard: EVERY named object export must have prototype chain ending in Object.prototype
+  for (const [exportName, exportVal] of Object.entries(workerMod)) {
+    if (exportVal !== null && typeof exportVal === "object") {
+      let proto = Object.getPrototypeOf(exportVal);
+      let reachesObjectPrototype = false;
+      while (proto !== null) {
+        if (proto === Object.prototype) {
+          reachesObjectPrototype = true;
+          break;
+        }
+        proto = Object.getPrototypeOf(proto);
+      }
+      assert.equal(
+        reachesObjectPrototype,
+        true,
+        `Named object export "${exportName}" must inherit from Object.prototype (Cloudflare Workers code 10021 guard)`,
+      );
+    }
+  }
+});

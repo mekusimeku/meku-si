@@ -30694,11 +30694,128 @@ const W14_TEMPLATE_FORBIDDEN_TAGS = new Set([
   "portal",
 ]);
 
+const W14_HTML_NAMED_ENTITIES = Object.freeze({
+  colon: ":",
+  sol: "/",
+  bsol: "\\",
+  tab: "\t",
+  newline: "\n",
+  nbsp: "\u00a0",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  lpar: "(",
+  rpar: ")",
+  period: ".",
+  comma: ",",
+  semi: ";",
+  num: "#",
+  excl: "!",
+  quest: "?",
+  commat: "@",
+  plus: "+",
+  equals: "=",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+});
+
+/**
+ * Strictly O(N) linear HTML5 character-reference decoder for security scheme & CSS checks.
+ * Decodes decimal (&#\d+;?), hex (&#x[0-9a-f]+;?), and standard named entities (&colon;, &sol;, etc.).
+ */
+function w14DecodeHtmlCharRefs(str) {
+  if (typeof str !== "string" || !str.includes("&")) return str;
+  const n = str.length;
+  const parts = [];
+  let pos = 0;
+  while (pos < n) {
+    const amp = str.indexOf("&", pos);
+    if (amp === -1) {
+      parts.push(str.slice(pos));
+      break;
+    }
+    if (amp > pos) parts.push(str.slice(pos, amp));
+    if (amp + 1 >= n) {
+      parts.push("&");
+      pos = n;
+      break;
+    }
+    const ch1 = str.charCodeAt(amp + 1);
+    if (ch1 === 35 /* '#' */ && amp + 2 < n) {
+      const ch2 = str.charCodeAt(amp + 2);
+      const isHex = ch2 === 120 /* 'x' */ || ch2 === 88 /* 'X' */;
+      let i = isHex ? amp + 3 : amp + 2;
+      const digStart = i;
+      let val = 0;
+      let overflow = false;
+      while (i < n) {
+        const c = str.charCodeAt(i);
+        let d = -1;
+        if (c >= 48 && c <= 57) d = c - 48;
+        else if (isHex && c >= 97 && c <= 102) d = c - 87;
+        else if (isHex && c >= 65 && c <= 70) d = c - 55;
+        else break;
+        if (!overflow) {
+          val = val * (isHex ? 16 : 10) + d;
+          if (val > 0x10ffff) overflow = true;
+        }
+        i += 1;
+      }
+      if (i > digStart) {
+        if (i < n && str.charCodeAt(i) === 59 /* ';' */) i += 1;
+        if (!overflow && val >= 1 && val <= 0x10ffff && !(val >= 0xd800 && val <= 0xdfff)) {
+          parts.push(String.fromCodePoint(val));
+        }
+        pos = i;
+        continue;
+      }
+    } else if ((ch1 >= 97 && ch1 <= 122) || (ch1 >= 65 && ch1 <= 90)) {
+      let i = amp + 1;
+      const maxEnd = Math.min(n, amp + 17);
+      while (i < maxEnd) {
+        const c = str.charCodeAt(i);
+        if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90)) i += 1;
+        else break;
+      }
+      const key = str.slice(amp + 1, i).toLowerCase();
+      if (Object.hasOwn(W14_HTML_NAMED_ENTITIES, key)) {
+        if (i < n && str.charCodeAt(i) === 59 /* ';' */) i += 1;
+        parts.push(W14_HTML_NAMED_ENTITIES[key]);
+        pos = i;
+        continue;
+      }
+    }
+    parts.push("&");
+    pos = amp + 1;
+  }
+  return parts.join("");
+}
+
+/** Strictly O(N) CSS whitespace + block comment skipper; returns -1 on unclosed /* comment. */
+function w14SkipCssWsAndComments(str, idx) {
+  const n = str.length;
+  let i = idx;
+  while (i < n) {
+    while (i < n && str.charCodeAt(i) <= 32) i += 1;
+    if (i + 1 < n && str.charCodeAt(i) === 47 /* '/' */ && str.charCodeAt(i + 1) === 42 /* '*' */) {
+      const end = str.indexOf("*/", i + 2);
+      if (end === -1) return -1;
+      i = end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
 function w14HasExternalCssUrlOrImport(lowerHtml) {
   const n = lowerHtml.length;
   const isIdentChar = (c) =>
     (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 45;
-  // Strictly O(N) single-pass CSS url(...) scanner with zero overlapping quantifiers.
+  // Strictly O(N) single-pass CSS url(...) scanner skipping whitespace and /*...*/ comments.
   let pos = 0;
   while (pos < n) {
     const idx = lowerHtml.indexOf("url", pos);
@@ -30707,19 +30824,31 @@ function w14HasExternalCssUrlOrImport(lowerHtml) {
       pos = idx + 3;
       continue;
     }
-    let i = idx + 3;
-    while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
-    if (i >= n || lowerHtml.charCodeAt(i) !== 40) {
-      pos = idx + 3;
+    let i = w14SkipCssWsAndComments(lowerHtml, idx + 3);
+    if (i === -1) {
+      pos = n;
+      break;
+    }
+    if (i >= n || lowerHtml.charCodeAt(i) !== 40 /* '(' */) {
+      pos = Math.max(i, idx + 3);
       continue;
     }
-    i += 1;
-    while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
+    i = w14SkipCssWsAndComments(lowerHtml, i + 1);
+    if (i === -1) return true; // Fail closed on unclosed /* comment inside url(.
+    let quoteChar = 0;
     if (i < n && (lowerHtml.charCodeAt(i) === 34 || lowerHtml.charCodeAt(i) === 39)) {
+      quoteChar = lowerHtml.charCodeAt(i);
       i += 1;
       while (i < n && lowerHtml.charCodeAt(i) <= 32) i += 1;
     }
-    const head = lowerHtml.slice(i, i + 16);
+    // Fail closed on CSS backslash escapes inside url(...) prefix (e.g. \2f\2f or \68ttps).
+    const headEnd = Math.min(n, i + 16);
+    for (let k = i; k < headEnd; k += 1) {
+      const c = lowerHtml.charCodeAt(k);
+      if (c === 92 /* '\\' */) return true;
+      if (quoteChar !== 0 ? c === quoteChar : c === 41 /* ')' */ || c <= 32) break;
+    }
+    const head = lowerHtml.slice(i, headEnd);
     if (
       head.startsWith("//") ||
       head.startsWith("http:") ||
@@ -30736,26 +30865,36 @@ function w14HasExternalCssUrlOrImport(lowerHtml) {
     }
     pos = Math.max(i, idx + 3);
   }
-  // Strictly O(N) single-pass CSS @import scanner.
+  // Strictly O(N) single-pass CSS @import scanner skipping whitespace and /*...*/ comments.
   pos = 0;
   while (pos < n) {
     const idx = lowerHtml.indexOf("@import", pos);
     if (idx === -1) break;
-    const after = idx + 7;
+    const after = w14SkipCssWsAndComments(lowerHtml, idx + 7);
+    if (after === -1) return true; // Fail closed on unclosed /* comment right after @import.
     if (after < n) {
       const ch = lowerHtml.charCodeAt(after);
-      if (ch <= 32 || ch === 34 || ch === 39 || lowerHtml.startsWith("url", after)) {
+      if (
+        after > idx + 7 ||
+        ch <= 32 ||
+        ch === 34 ||
+        ch === 39 ||
+        ch === 92 ||
+        lowerHtml.startsWith("url", after)
+      ) {
         return true;
       }
     }
-    pos = after;
+    pos = Math.max(after, idx + 7);
   }
+  // Fail closed on CSS-escaped @-rule prefix (e.g. @\69mport).
+  if (lowerHtml.includes("@\\")) return true;
   return false;
 }
 
 function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
   const checkSingle = (candidate) => {
-    const compact = candidate.replace(/[\s\u0000-\u001f]+/g, "").toLowerCase();
+    const compact = candidate.replace(/[\s\u0000-\u0020]+/g, "").toLowerCase();
     if (compact.length === 0) return false;
     if (tagName === "img" && (attrName === "src" || attrName === "srcset")) return true;
     return (
@@ -30771,15 +30910,21 @@ function w14HasDisallowedAttrUrlScheme(rawVal, attrName, tagName) {
       compact.startsWith("file:")
     );
   };
-  if (attrName === "srcset") {
-    const parts = rawVal.split(",");
-    for (let i = 0; i < parts.length; i += 1) {
-      const token = parts[i].trim().split(/\s+/)[0] || "";
-      if (checkSingle(token)) return true;
+  const checkForm = (form) => {
+    if (attrName === "srcset") {
+      const parts = form.split(",");
+      for (let i = 0; i < parts.length; i += 1) {
+        const token = parts[i].trim().split(/\s+/)[0] || "";
+        if (checkSingle(token)) return true;
+      }
+      return false;
     }
-    return false;
-  }
-  return checkSingle(rawVal);
+    return checkSingle(form);
+  };
+  if (checkForm(rawVal)) return true;
+  const decoded = w14DecodeHtmlCharRefs(rawVal);
+  if (decoded !== rawVal && checkForm(decoded)) return true;
+  return false;
 }
 
 /**
@@ -30949,6 +31094,9 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
       let metaName = null;
       let metaContent = null;
       let metaHttpEquiv = null;
+      let metaDuplicateName = false;
+      let metaDuplicateContent = false;
+      let metaAnyRefreshEquiv = false;
 
       for (let ai = 0; ai < attrs.length; ai += 1) {
         const a = attrs[ai];
@@ -30959,10 +31107,27 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
           unsafeDomSinkFound = true;
           externalTagFound = true;
         }
+        if (a.name === "style") {
+          const decodedStyle = w14DecodeHtmlCharRefs(a.value);
+          if (
+            W14_TEMPLATE_EXTERNAL_SCHEME_RE.test(decodedStyle) ||
+            w14HasExternalCssUrlOrImport(decodedStyle.toLowerCase())
+          ) {
+            externalTagFound = true;
+          }
+        }
         if (tagName === "meta") {
-          if (a.name === "name") metaName = a.value.trim().toLowerCase();
-          else if (a.name === "content") metaContent = a.value.trim().toLowerCase();
-          else if (a.name === "http-equiv") metaHttpEquiv = a.value.trim().toLowerCase();
+          const decodedMetaVal = w14DecodeHtmlCharRefs(a.value).trim().toLowerCase();
+          if (a.name === "name") {
+            if (metaName === null) metaName = decodedMetaVal;
+            else metaDuplicateName = true;
+          } else if (a.name === "content") {
+            if (metaContent === null) metaContent = decodedMetaVal;
+            else metaDuplicateContent = true;
+          } else if (a.name === "http-equiv") {
+            if (metaHttpEquiv === null) metaHttpEquiv = decodedMetaVal;
+            if (decodedMetaVal === "refresh") metaAnyRefreshEquiv = true;
+          }
         }
         if (tagName === "script" && a.name === "src") {
           externalTagFound = true;
@@ -30978,11 +31143,11 @@ export function verifyCleanImageTemplateHygiene(html, { requirePlaceholders = fa
       }
 
       if (tagName === "meta") {
-        if (metaHttpEquiv === "refresh") {
+        if (metaHttpEquiv === "refresh" || metaAnyRefreshEquiv) {
           externalTagFound = true;
         }
         if (metaName === "referrer") {
-          if (metaContent === "no-referrer") {
+          if (metaContent === "no-referrer" && !metaDuplicateContent && !metaDuplicateName) {
             foundNoReferrerMeta = true;
           } else {
             badReferrerMetaFound = true;

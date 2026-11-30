@@ -2017,9 +2017,37 @@ function stripImageMarkupLinear(text) {
   return out.join("");
 }
 
+/**
+ * Strictly O(N) linear scanner replacing ```json[^\n]*\n[\s\S]*?(?:```|$) blocks with "\n".
+ * If no newline remains after a ```json opener, appends the remaining suffix and returns
+ * immediately in O(1) — zero O(N^2) rescanning on repeated unclosed ```json fences.
+ */
+function stripJsonFencesLinear(text) {
+  let pos = text.indexOf("```json");
+  if (pos === -1) return text;
+  const out = [];
+  let cursor = 0;
+  while (pos !== -1) {
+    const nl = text.indexOf("\n", pos + 7);
+    if (nl === -1) {
+      out.push(text.slice(cursor));
+      return out.join("");
+    }
+    out.push(text.slice(cursor, pos), "\n");
+    const close = text.indexOf("```", nl + 1);
+    if (close === -1) {
+      return out.join("");
+    }
+    cursor = close + 3;
+    pos = text.indexOf("```json", cursor);
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out.join("");
+}
+
 export function wordsBesideRecord(body) {
   let text = String(body ?? "").replace(/\r\n?/g, "\n");
-  text = text.replace(/```json[^\n]*\n[\s\S]*?(?:```|$)/g, "\n");
+  text = stripJsonFencesLinear(text);
   text = stripImageMarkupLinear(text);
   text = text.replace(/^MEKU proof-of-work record:[^\n]*$/gm, "\n");
   const open = text.indexOf("{");

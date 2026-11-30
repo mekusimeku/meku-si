@@ -11680,6 +11680,40 @@ test("V-W11-MEKUSI MEDIUM-1: wordsBesideRecord() & verifyBundle() scale strictly
     workerMod.wordsBesideRecord('![evidence](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001)'),
     "",
   );
+  // Functional accuracy: strips closed and unclosed ```json fences while preserving surrounding prose/STOP
+  assert.equal(
+    workerMod.wordsBesideRecord('```json\n{"pow":"meku.pow/1","type":"human_consent"}\n```\nSTOP'),
+    "STOP",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('hello\n```json extra\n{"a":1}\n```\nmid\n```json\n{"b":2}\n```\nworld'),
+    "hello\n\n\nmid\n\n\nworld",
+  );
+  assert.equal(
+    workerMod.wordsBesideRecord('keep-me\n```json\n{"unclosed":true}'),
+    "keep-me",
+  );
+
+  // Direct O(N) scaling proof on wordsBesideRecord("```json".repeat(n)) (N=4000 vs 4N=16000)
+  const measureDirectFenceMinOf5Ms = (n) => {
+    const payload = "```json".repeat(n);
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      const out = workerMod.wordsBesideRecord(payload);
+      const elapsed = performance.now() - t0;
+      assert.equal(out.length, payload.length);
+      if (elapsed < best) best = elapsed;
+    }
+    return best;
+  };
+  const directFence4k = measureDirectFenceMinOf5Ms(4000);
+  const directFence16k = measureDirectFenceMinOf5Ms(16000);
+  assert.ok(directFence16k < 15, `wordsBesideRecord("\`\`\`json".repeat(16000)) min-of-5 must run < 15 ms, got ${directFence16k.toFixed(2)} ms`);
+  assert.ok(
+    directFence16k / Math.max(directFence4k, 2) < 8.0,
+    `wordsBesideRecord \`\`\`json scaling t(4N)/max(t(N),2) must stay < 8.0, got ${(directFence16k / Math.max(directFence4k, 2)).toFixed(2)}`,
+  );
 
   const synth = await buildSyntheticPilot();
   const humanLogin = synth.bundle.comments[6].author;
@@ -11720,16 +11754,17 @@ test("V-W11-MEKUSI MEDIUM-1: wordsBesideRecord() & verifyBundle() scale strictly
     return best;
   };
 
-  for (const [label, pattern] of [
-    ["unclosed <img ", "<img "],
-    ["unclosed ![a](b", "![a](b"],
-    ["unclosed ![", "!["],
+  for (const [label, pattern, capMs] of [
+    ["unclosed <img ", "<img ", 25],
+    ["unclosed ![a](b", "![a](b", 25],
+    ["unclosed ![", "![", 25],
+    ["unclosed ```json", "```json", 15],
   ]) {
     const b1k = makeAdversarialBundle(pattern.repeat(1000));
     const b4k = makeAdversarialBundle(pattern.repeat(4000));
     const t1k = await measureMinOf5Ms(b1k);
     const t4k = await measureMinOf5Ms(b4k);
-    assert.ok(t4k < 25, `${label} x4000 min-of-5 must run < 25 ms, got ${t4k.toFixed(2)} ms`);
+    assert.ok(t4k < capMs, `${label} x4000 min-of-5 must run < ${capMs} ms, got ${t4k.toFixed(2)} ms`);
     const ratio = t4k / Math.max(t1k, 2);
     assert.ok(
       ratio < 8.0,

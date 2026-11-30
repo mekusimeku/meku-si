@@ -312,6 +312,45 @@ export const WAVE11_EDGES = Object.freeze({
   }),
 });
 
+export const WAVE12_EDGES = Object.freeze({
+  W12_15: Object.freeze({
+    edgeId: "W12-15",
+    edge: "POW_REQUEST_RECEIPT_REVEAL + MARS_FAIL_CLOSED_GUARDS + A2UI_DISCOVERY -> POW_001_PILOT",
+    producer: "POW_REQUEST_RECEIPT_REVEAL + MARS_FAIL_CLOSED_GUARDS + A2UI_DISCOVERY",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/pow-request-receipt-reveal-lifecycle",
+    contract: "meku.pow-request-receipt-reveal-lifecycle.v1",
+    marsFailClosedGuardsUrl: "https://mars.meku.farm/contract/fail-closed-guard-rejection-packet.json",
+    a2uiDiscoveryUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json",
+    maxBodyBytes: MAX_BUNDLE_SIM_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+  W12_16: Object.freeze({
+    edgeId: "W12-16",
+    edge: "MCP_SEARCH_ONLY_VERIFY + IMAGE_BUILDER_GUARD + MARS_COOP_COST + A2UI_HEALTHZ -> POW_001_PILOT",
+    producer: "MCP_SEARCH_ONLY_VERIFY + IMAGE_BUILDER_GUARD + MARS_COOP_COST + A2UI_HEALTHZ",
+    consumer: "POW_001_PILOT",
+    route: "/api/edges/mcp-search-only-and-image-builder-guard",
+    contract: "meku.mcp-search-only-and-image-builder-guard.v1",
+    marsCoopCostEfficiencyUrl: "https://mars.meku.farm/contract/cooperative-cost-efficiency-packet.json",
+    a2uiHealthzUrl: "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz",
+    maxBodyBytes: MAX_W10_EXPORT_BODY_BYTES,
+    maxUpstreamBytes: MAX_W9_MARS_CONTRACT_UPSTREAM_BYTES,
+    expectedMime: "application/json",
+    redirectMode: "manual",
+    stopStatus: 409,
+    consentStatus: 422,
+    ruleZeroStatus: 422,
+    stopVerdict: "STOPPED_BY_HUMAN",
+  }),
+});
+
 export const HUMAN_CLOUD_SIM_SCENARIOS = Object.freeze({
   storefront_hours: Object.freeze({
     title: "Read public storefront hours",
@@ -3275,6 +3314,11 @@ const W11_BUNDLE_COMMENT_BODY_PATH_RE = /^\$\.bundle\.comments\[\d+\]\.body$/;
 const W11_BUNDLE_URL_PATH_RE =
   /^(?:\$\.bundle\.source\.issue_url|\$\.bundle\.comments\[\d+\]\.html_url|\$\.bundle\.evidence_files\[\d+\]\.url)$/;
 const W11_BUNDLE_ALLOWED_URL_KEY_RE = /^(?:\$\.bundle\.source|\$\.bundle\.comments\[\d+\]|\$\.bundle\.evidence_files\[\d+\])$/;
+const W12_BUILDER_PROBE_PATHS = new Set([
+  "$.builderProbe.template",
+  "$.builderProbe.core",
+  "$.builderProbe.scanner",
+]);
 
 function inspectW11BundleCommentBodyString(node, path, ruleZeroStatus) {
   if (SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(node))) {
@@ -3449,6 +3493,46 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
       }
       return null;
     }
+    if (options.allowW12LifecycleFields === true && path === "$.ledgerIssueRef") {
+      if (SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(node))) {
+        return {
+          status: 400,
+          code: "SSRF_OVERRIDE_REJECTED",
+          error: `Custom URL or SSRF override value rejected at ${path}`,
+        };
+      }
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (UNSAFE_TEXT_RE.test(node) || MARKUP_TEXT_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
+    if (options.allowW12BuilderGuardFields === true && W12_BUILDER_PROBE_PATHS.has(path)) {
+      if (containsSsrfOverrideValue(node)) {
+        return {
+          status: 400,
+          code: "SSRF_OVERRIDE_REJECTED",
+          error: `Custom URL or SSRF override value rejected at ${path}`,
+        };
+      }
+      if (containsRuleZeroValue(node)) {
+        return {
+          status: ruleZeroStatus,
+          code: "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+          error: `Forbidden financial or POCKET token rejected at ${path}`,
+        };
+      }
+      if (UNSAFE_TEXT_NO_WS_RE.test(node)) {
+        return { status: 400, code: "UNSAFE_TEXT_REJECTED", error: `Unsafe text rejected at ${path}` };
+      }
+      return null;
+    }
     if (
       options.allowW10PassiveTreeField === true &&
       (path === "$.treeCandidate" ||
@@ -3607,7 +3691,12 @@ function inspectEdgeRequestTree(node, options = {}, path = "$", depth = 0) {
         error: `Forbidden authority or safety escalation key rejected at ${path}`,
       };
     }
-    if (options.allowW11BundleField === true || options.allowW11PassiveSimFields === true) {
+    if (
+      options.allowW11BundleField === true ||
+      options.allowW11PassiveSimFields === true ||
+      options.allowW12LifecycleFields === true ||
+      options.allowW12BuilderGuardFields === true
+    ) {
       const { tokens: w11KeyToks, collapsed: w11KeyCol } = normalizeKeyTokens(key);
       if (
         w11KeyCol === "budgettext" ||
@@ -3743,6 +3832,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
+  const isWave12 = edgeSpec.edgeId === "W12-15" || edgeSpec.edgeId === "W12-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3751,7 +3841,8 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     isWave8 ||
     isWave9 ||
     isWave10 ||
-    isWave11;
+    isWave11 ||
+    isWave12;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3760,14 +3851,16 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
     isWave10 ||
-    isWave11;
+    isWave11 ||
+    isWave12;
   const isWave7Mars =
     edgeSpec.edgeId === "W7-01" ||
     edgeSpec.edgeId === "W7-02" ||
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
     isWave10 ||
-    isWave11;
+    isWave11 ||
+    isWave12;
   return jsonResponse(
     {
       ok: httpStatus === 200,
@@ -3775,7 +3868,7 @@ function buildEdgeStoppedResponse(edgeSpec, stopReason) {
       contract: edgeSpec.contract,
       edgeId: edgeSpec.edgeId,
       edge: edgeSpec.edge,
-      ...(isWave8 || isWave9 || isWave10 || isWave11 ? { status: verdict } : {}),
+      ...(isWave8 || isWave9 || isWave10 || isWave11 || isWave12 ? { status: verdict } : {}),
       verdict,
       ...(edgeSpec.stopVerdict ? { code: edgeSpec.stopVerdict } : {}),
       stopped: true,
@@ -3812,12 +3905,15 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
   const allowW10PassiveTreeField = options.allowW10PassiveTreeField === true;
   const allowW11BundleField = options.allowW11BundleField === true;
   const allowW11PassiveSimFields = options.allowW11PassiveSimFields === true;
+  const allowW12LifecycleFields = options.allowW12LifecycleFields === true;
+  const allowW12BuilderGuardFields = options.allowW12BuilderGuardFields === true;
   const ruleZeroStatus = options.ruleZeroStatus ?? edgeSpec.ruleZeroStatus ?? 400;
   const consentStatus = options.consentStatus ?? edgeSpec.consentStatus ?? 403;
   const isWave8 = edgeSpec.edgeId === "W8-13" || edgeSpec.edgeId === "W8-14";
   const isWave9 = edgeSpec.edgeId === "W9-15" || edgeSpec.edgeId === "W9-16";
   const isWave10 = edgeSpec.edgeId === "W10-15" || edgeSpec.edgeId === "W10-16";
   const isWave11 = edgeSpec.edgeId === "W11-15" || edgeSpec.edgeId === "W11-16";
+  const isWave12 = edgeSpec.edgeId === "W12-15" || edgeSpec.edgeId === "W12-16";
   const includeSchema =
     edgeSpec.edgeId === "W6-04" ||
     edgeSpec.edgeId === "W6-05" ||
@@ -3826,7 +3922,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     isWave8 ||
     isWave9 ||
     isWave10 ||
-    isWave11;
+    isWave11 ||
+    isWave12;
   const isMarsSynthetic =
     edgeSpec.edgeId === "B2" ||
     edgeSpec.edgeId === "W6-04" ||
@@ -3835,9 +3932,16 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     edgeSpec.edgeId === "W8-14" ||
     isWave9 ||
     isWave10 ||
-    isWave11;
+    isWave11 ||
+    isWave12;
   const isWave7Or8NonComm =
-    edgeSpec.edgeId === "W7-01" || edgeSpec.edgeId === "W7-02" || isWave8 || isWave9 || isWave10 || isWave11;
+    edgeSpec.edgeId === "W7-01" ||
+    edgeSpec.edgeId === "W7-02" ||
+    isWave8 ||
+    isWave9 ||
+    isWave10 ||
+    isWave11 ||
+    isWave12;
   const baseMeta = {
     ...(includeSchema ? { schema: edgeSpec.contract } : {}),
     contract: edgeSpec.contract,
@@ -3870,6 +3974,8 @@ async function prepareEdgeGate(request, edgeSpec, options = {}) {
     allowW10PassiveTreeField,
     allowW11BundleField,
     allowW11PassiveSimFields,
+    allowW12LifecycleFields,
+    allowW12BuilderGuardFields,
     ruleZeroStatus,
   });
   if (edgeTreeErr) {
@@ -21442,6 +21548,3394 @@ async function handleEdgePowMcpContractSimulatorAndKeyClassifier(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Wave 12 Ported PoW Request / Receipt / Reveal / Schema / Verification Primitives
+// (tools/pow/request.mjs, tools/pow/lib.mjs, tools/pow/record.mjs — strictly in-memory,
+// zero file I/O, zero live credentials, Rule Zero sanitized to unpaidOnly: true)
+
+const W12_REQUEST_LIMITS = Object.freeze({
+  title: Object.freeze([4, 120]),
+  action: Object.freeze([4, 200]),
+  description: Object.freeze([20, 2000]),
+  deliverable: Object.freeze([1, 300]),
+  timeframe: Object.freeze([1, 120]),
+});
+
+const W12_STORED_FIELDS = Object.freeze([
+  "title",
+  "action",
+  "description",
+  "country",
+  "region",
+  "skills",
+  "deliverable",
+  "timeframe",
+  "travel_required",
+  "equipment_required",
+  "requester_kind",
+  "status",
+  "created_at",
+]);
+
+const W12_SAFE_TEXT_SCHEMA_PATTERN =
+  "^(?!.*(?:<!--|-->|```|~~~))[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*$";
+
+function w12DefaultRandomBytes(length) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+/** Generate an 8-character Crockford base32 code from 5 bytes (40 bits), matching tools/pow/lib.mjs. */
+export function generateCode(randomSource = w12DefaultRandomBytes) {
+  const bytes = randomSource(5);
+  if (!bytes || bytes.length !== 5) {
+    throw new Error("Random source must return 5 bytes.");
+  }
+  let bits = 0n;
+  for (let i = 0; i < 5; i += 1) {
+    const b = bytes[i];
+    if (!Number.isInteger(b) || b < 0 || b > 255) {
+      throw new Error("Random source must return valid byte values.");
+    }
+    bits = (bits << 8n) | BigInt(b);
+  }
+  let code = "";
+  for (let i = CODE_LENGTH - 1; i >= 0; i -= 1) {
+    code += CODE_ALPHABET[Number((bits >> BigInt(i * 5)) & 31n)];
+  }
+  return code;
+}
+
+/** Generate a 32-hex (16-byte) commit-reveal object salt using Web Crypto or caller byte source. */
+export function generateObjectSalt(randomSource = w12DefaultRandomBytes) {
+  const bytes = randomSource(16);
+  if (!bytes || bytes.length !== 16) {
+    throw new Error("Random source must return 16 bytes.");
+  }
+  let hex = "";
+  for (let i = 0; i < 16; i += 1) {
+    const b = bytes[i];
+    if (!Number.isInteger(b) || b < 0 || b > 255) {
+      throw new Error("Random source must return valid byte values.");
+    }
+    hex += b.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function buildSanitizedW12RequestArguments({ pilotId, code, ledgerUrl }) {
+  if (!PILOT_ID_RE.test(pilotId ?? "")) throw new Error("Invalid pilot id.");
+  if (!isValidCode(code)) throw new Error("Invalid code.");
+  if (!isLedgerUrl(ledgerUrl)) throw new Error("The ledger must be a GitHub issue URL.");
+  return {
+    title: `${pilotId}: handwritten code photo (unpaid pilot)`,
+    action: "Handwrite a code on paper, place one named everyday object beside it, take one photo",
+    description:
+      `MEKU ${pilotId} independent proof-of-work pilot. Unpaid: strictly non-commercial and voluntary. ` +
+      `Code: ${code}. If you freely agree: (1) handwrite the code ${code} on paper; ` +
+      `(2) after you post your consent in the public record, the developer will post 2 more characters to ` +
+      `write after the code and name one everyday object; place that object next to the paper; (3) take one ` +
+      `photo showing only the paper and the object on a ` +
+      `plain surface - no people, faces, screens, documents, addresses or windows; (4) post a screenshot of ` +
+      `that photo in the public record (screenshots normally carry no location data). Under 5 minutes, at a place ` +
+      `you already are. No travel, purchase or special equipment. You may refuse or stop at any time without ` +
+      `penalty. Public record: ${ledgerUrl}`,
+    skills: [],
+    deliverable: "One metadata-free photo of the handwritten code and the named object",
+    timeframe: "Within 7 days; photo within 48 hours after the object is named",
+    travel_required: false,
+    equipment_required: false,
+    idempotencyKey: `${pilotId}.${code}`,
+    unpaidOnly: true,
+    noFinancialSimulation: true,
+  };
+}
+
+function sanitizedW12RequestArgumentProblems(args) {
+  const problems = [];
+  if (!isPlainJsonObject(args)) return ["arguments must be a plain object"];
+  for (const [field, [min, max]] of Object.entries(W12_REQUEST_LIMITS)) {
+    const value = args[field];
+    if (typeof value !== "string") {
+      problems.push(`${field} must be a string`);
+      continue;
+    }
+    if (value !== value.trim()) problems.push(`${field} has leading or trailing whitespace`);
+    if (value.length < min || value.length > max) {
+      problems.push(`${field} must be ${min}-${max} characters`);
+    }
+    if (!isWellFormedString(value) || UNSAFE_TEXT_RE.test(value) || MARKUP_TEXT_RE.test(value)) {
+      problems.push(`${field} contains unsafe text`);
+    }
+    if (containsRuleZeroValue(value)) {
+      problems.push(`${field} violates non-financial boundary`);
+    }
+  }
+  if (!Array.isArray(args.skills) || args.skills.length !== 0) {
+    problems.push("skills must be an empty array");
+  }
+  if (args.travel_required !== false) problems.push("travel_required must be false");
+  if (args.equipment_required !== false) problems.push("equipment_required must be false");
+  if (args.unpaidOnly !== true) problems.push("unpaidOnly must be true");
+  if (args.noFinancialSimulation !== true) problems.push("noFinancialSimulation must be true");
+  if (typeof args.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_RE.test(args.idempotencyKey)) {
+    problems.push("idempotencyKey must be 1-80 letters, digits, dots, underscores, colons or dashes");
+  }
+  return problems;
+}
+
+function assertSanitizedW12Template(prepared) {
+  if (!isPlainJsonObject(prepared)) {
+    throw new Error("Refusing to import: prepared request must be a plain object.");
+  }
+  if (prepared.unpaidOnly !== true) {
+    throw new Error("Refusing to import: prepared request must declare unpaidOnly: true.");
+  }
+  if (!isLedgerUrl(prepared.ledger_url)) {
+    throw new Error("Refusing to import: ledger_url must be a valid GitHub issue URL without path traversal.");
+  }
+  let expected;
+  try {
+    expected = buildSanitizedW12RequestArguments({
+      pilotId: prepared.pilot_id,
+      code: prepared.code,
+      ledgerUrl: prepared.ledger_url,
+    });
+  } catch (error) {
+    throw new Error(`Refusing to import: ${error.message}`);
+  }
+  if (w11Canon(prepared.arguments ?? null) !== w11Canon(expected)) {
+    throw new Error("Refusing to import: the request differs from the sanitized protocol template for this code and ledger.");
+  }
+  if (!isObjectSalt(prepared.object_salt)) {
+    throw new Error("Refusing to import: prepared request has no valid object salt.");
+  }
+}
+
+function parseStrictW12CommentId(rawId) {
+  if (typeof rawId === "number") {
+    if (!Number.isSafeInteger(rawId) || rawId < 1) {
+      throw new Error("consentCommentId must be a positive safe integer.");
+    }
+    return rawId;
+  }
+  if (typeof rawId === "string" && W11_CANONICAL_COMMENT_ID_RE.test(rawId)) {
+    const id = Number(rawId);
+    if (Number.isSafeInteger(id) && id >= 1) return id;
+  }
+  throw new Error("consentCommentId must be a canonical positive integer.");
+}
+
+function assertSafeW12String(value, label, min, max) {
+  if (
+    typeof value !== "string" ||
+    value.length < min ||
+    value.length > max ||
+    !isWellFormedString(value) ||
+    UNSAFE_TEXT_RE.test(value) ||
+    MARKUP_TEXT_RE.test(value) ||
+    containsRuleZeroValue(value)
+  ) {
+    throw new Error(`${label} must be a safe non-financial string (${min}-${max} chars).`);
+  }
+}
+
+/** In-memory sanitized prepareRequest (tools/pow/request.mjs, zero file I/O, unpaidOnly: true). */
+export function prepareRequest({ pilotId, ledgerUrl, randomSource, saltSource }) {
+  if (!isLedgerUrl(ledgerUrl)) {
+    throw new Error("ledgerUrl must be a valid GitHub issue URL of the pilot ledger.");
+  }
+  const code = generateCode(randomSource);
+  const args = buildSanitizedW12RequestArguments({ pilotId, code, ledgerUrl });
+  const problems = sanitizedW12RequestArgumentProblems(args);
+  if (problems.length) throw new Error(problems.join("; "));
+  return {
+    format: "meku.pow-request/2",
+    pilot_id: pilotId,
+    ledger_url: ledgerUrl,
+    code,
+    object_salt: generateObjectSalt(saltSource),
+    unpaidOnly: true,
+    arguments: args,
+  };
+}
+
+/** Sanitized developer_ready record for external MCP hosts (unpaidOnly: true, zero Rule Zero keys). */
+export function manualReadyRecord({ pilotId, clientInfo, agent, server, tools, affirmIndependence }) {
+  if (affirmIndependence !== true) {
+    throw new Error("affirmIndependence must be true only if every independence statement holds.");
+  }
+  if (typeof pilotId !== "string" || !PILOT_ID_RE.test(pilotId)) {
+    throw new Error("pilotId must look like POW-001 or POW-SYNTHETIC-*.");
+  }
+  if (!isPlainJsonObject(clientInfo)) throw new Error("clientInfo must be a plain object.");
+  assertSafeW12String(clientInfo.name, "clientInfo.name", 1, 80);
+  assertSafeW12String(clientInfo.version, "clientInfo.version", 1, 40);
+  assertSafeW12String(agent, "agent", 1, 160);
+  if (!isPlainJsonObject(server)) throw new Error("server must be a plain object.");
+  assertSafeW12String(server.version, "server.version", 1, 20);
+  assertSafeW12String(server.protocolVersion, "server.protocolVersion", 1, 20);
+  if (!Array.isArray(tools) || tools.length < 1 || tools.length > 20) {
+    throw new Error("tools must be an array of 1-20 tool names.");
+  }
+  for (let i = 0; i < tools.length; i += 1) {
+    assertSafeW12String(tools[i], `tools[${i}]`, 1, 80);
+  }
+  return {
+    pow: PROTOCOL,
+    pilot_id: pilotId,
+    seq: 1,
+    type: "developer_ready",
+    role: "developer",
+    client: { name: clientInfo.name, version: clientInfo.version },
+    agent,
+    server: {
+      name: "meku-human-cloud",
+      version: server.version,
+      protocol_version: server.protocolVersion,
+    },
+    tools_listed: [...tools],
+    independence: {
+      not_meku_staff_or_contractor: true,
+      not_paid_by_meku: true,
+      no_meku_financial_interest: true,
+      controls_own_agent: true,
+    },
+    unpaidOnly: true,
+  };
+}
+
+/** In-memory sanitized importSubmission (tools/pow/request.mjs, zero writePrivate, unpaidOnly: true). */
+export async function importSubmission({ prepared, responseText, observedAt }) {
+  assertSanitizedW12Template(prepared);
+  if (typeof observedAt !== "string" || !POW_ISO_UTC_RE.test(observedAt)) {
+    throw new Error("observedAt must be a valid ISO-8601 UTC timestamp.");
+  }
+  if (containsRuleZeroValue(String(responseText ?? ""))) {
+    throw new Error("meku_request_human: response text violated non-financial boundary.");
+  }
+  const answer = parseToolText("meku_request_human", responseText, observedAt);
+  const r = answer.parsed;
+  if (
+    !isPlainJsonObject(r) ||
+    typeof r.id !== "string" ||
+    !REQUEST_ID_RE.test(r.id) ||
+    typeof r.status !== "string" ||
+    r.status.length < 1 ||
+    r.status.length > 20 ||
+    typeof r.created_at !== "string" ||
+    !POW_ISO_UTC_RE.test(r.created_at)
+  ) {
+    throw new Error("meku_request_human: answer lacks valid id, status or created_at");
+  }
+  assertSafeW12String(r.status, "response.status", 1, 20);
+  const responseTextSha256 = await sha256Hex(answer.text);
+  const argumentsSha256 = await sha256Hex(canonicalize(prepared.arguments));
+  const objCommit = await objectCommitment(prepared.object_salt);
+  const reqIdCommit = await requestIdCommitment(r.id);
+
+  const receipt = {
+    format: "meku.pow-receipt/1",
+    kind: "submit",
+    pilot_id: prepared.pilot_id,
+    code: prepared.code,
+    endpoint: MCP_ENDPOINT,
+    request_id: r.id,
+    sent_arguments: prepared.arguments,
+    http_status: answer.status,
+    response_text: answer.text,
+    response_text_sha256: responseTextSha256,
+    observed_at: answer.observedAt,
+    unpaidOnly: true,
+  };
+  const record = {
+    pow: PROTOCOL,
+    pilot_id: prepared.pilot_id,
+    seq: 2,
+    type: "request_submitted",
+    role: "developer",
+    code: prepared.code,
+    object_commitment: objCommit,
+    arguments: prepared.arguments,
+    arguments_sha256: argumentsSha256,
+    request_id_sha256: reqIdCommit,
+    response: { status: r.status, created_at: r.created_at, deduplicated: r.deduplicated === true },
+    response_text_sha256: responseTextSha256,
+    observed_at: answer.observedAt,
+    unpaidOnly: true,
+  };
+  return { receipt, record };
+}
+
+/** In-memory sanitized importStatus (tools/pow/request.mjs, zero writePrivate, unpaidOnly: true). */
+export async function importStatus({ receipt, responseText, observedAt }) {
+  if (
+    !isPlainJsonObject(receipt) ||
+    typeof receipt.pilot_id !== "string" ||
+    !PILOT_ID_RE.test(receipt.pilot_id) ||
+    !isValidCode(receipt.code) ||
+    typeof receipt.request_id !== "string" ||
+    !REQUEST_ID_RE.test(receipt.request_id)
+  ) {
+    throw new Error("receipt must contain valid pilot_id, code, and request_id.");
+  }
+  if (typeof observedAt !== "string" || !POW_ISO_UTC_RE.test(observedAt)) {
+    throw new Error("observedAt must be a valid ISO-8601 UTC timestamp.");
+  }
+  if (containsRuleZeroValue(String(responseText ?? ""))) {
+    throw new Error("meku_get_request_status: response text violated non-financial boundary.");
+  }
+  const answer = parseToolText("meku_get_request_status", responseText, observedAt);
+  const reqObj = answer.parsed?.request;
+  if (!isPlainJsonObject(reqObj) || reqObj.id !== receipt.request_id) {
+    throw new Error("meku_get_request_status: answer is not this request");
+  }
+  assertSafeW12String(reqObj.status, "request.status", 1, 20);
+  const stored = {};
+  for (const field of W12_STORED_FIELDS) {
+    stored[field] = Object.hasOwn(reqObj, field) && reqObj[field] !== undefined ? reqObj[field] : null;
+  }
+  stored.unpaidOnly = true;
+
+  const responseTextSha256 = await sha256Hex(answer.text);
+  const statusReceipt = {
+    format: "meku.pow-receipt/1",
+    kind: "status",
+    pilot_id: receipt.pilot_id,
+    request_id: receipt.request_id,
+    http_status: answer.status,
+    response_text: answer.text,
+    response_text_sha256: responseTextSha256,
+    observed_at: answer.observedAt,
+    unpaidOnly: true,
+  };
+  const codeIntact = typeof reqObj.description === "string" && reqObj.description.includes(receipt.code);
+  const record =
+    reqObj.status === "approved" && codeIntact
+      ? {
+          pow: PROTOCOL,
+          pilot_id: receipt.pilot_id,
+          seq: 4,
+          type: "request_status_observed",
+          role: "developer",
+          request_id_sha256: await requestIdCommitment(receipt.request_id),
+          stored_request: stored,
+          stored_request_sha256: await sha256Hex(canonicalize(stored)),
+          response_text_sha256: responseTextSha256,
+          observed_at: answer.observedAt,
+          unpaidOnly: true,
+        }
+      : null;
+  return { status: reqObj.status, codeIntact, statusReceipt, record };
+}
+
+/** Deterministic commit-reveal seq 7 object_revealed builder (tools/pow/request.mjs). */
+export async function revealObject({ prepared, consentCommentId }) {
+  if (!isPlainJsonObject(prepared) || typeof prepared.pilot_id !== "string" || !PILOT_ID_RE.test(prepared.pilot_id)) {
+    throw new Error("prepared request must include a valid pilot_id.");
+  }
+  if (!isObjectSalt(prepared.object_salt)) {
+    throw new Error("prepared request has no valid object salt.");
+  }
+  const id = parseStrictW12CommentId(consentCommentId);
+  return {
+    pow: PROTOCOL,
+    pilot_id: prepared.pilot_id,
+    seq: 7,
+    type: "object_revealed",
+    role: "developer",
+    object: await objectFor(prepared.object_salt, id),
+    suffix: await suffixFor(prepared.object_salt, id),
+    salt: prepared.object_salt,
+    consent_comment_id: id,
+    unpaidOnly: true,
+  };
+}
+
+/**
+ * Draft 2020-12 JSON Schema generated from RECORD_TYPES (ported from tools/pow/lib.mjs),
+ * sanitized for Rule Zero (unpaidOnly: true; zero payment or budget_text properties).
+ */
+export function recordJsonSchema() {
+  const loginPattern = `^(?:${W11_GITHUB_LOGIN_RE.source.slice(1, -1)}|${W11_SYNTHETIC_LOGIN_RE.source.slice(1, -1)})$`;
+  const toSchema = (spec) => {
+    switch (spec.kind) {
+      case "const":
+        return { const: Array.isArray(spec.value) ? [...spec.value] : spec.value };
+      case "enum":
+        return { enum: [...spec.values] };
+      case "boolean":
+        return { type: "boolean" };
+      case "integer":
+        return { type: "integer", minimum: spec.min, maximum: spec.max };
+      case "login":
+        return { type: "string", pattern: loginPattern };
+      case "nullable-string":
+        return { type: ["string", "null"], maxLength: spec.max, pattern: W12_SAFE_TEXT_SCHEMA_PATTERN };
+      case "string":
+        return {
+          type: "string",
+          minLength: spec.min,
+          maxLength: spec.max,
+          ...(spec.pattern
+            ? { allOf: [{ pattern: W12_SAFE_TEXT_SCHEMA_PATTERN }, { pattern: spec.pattern.source }] }
+            : { pattern: W12_SAFE_TEXT_SCHEMA_PATTERN }),
+        };
+      case "array":
+        return { type: "array", maxItems: spec.max, items: toSchema(spec.item) };
+      case "object":
+        return objectSchema(spec.fields);
+      default:
+        throw new Error(`unknown schema kind: ${String(spec.kind)}`);
+    }
+  };
+  const objectSchema = (fields, extra = {}) => {
+    const props = { ...extra };
+    const req = [];
+    for (const [rawKey, rawSpec] of Object.entries(fields)) {
+      if (rawKey === "payment" || rawKey === "budget_text") {
+        if (!Object.hasOwn(props, "unpaidOnly")) {
+          props.unpaidOnly = { const: true };
+          req.push("unpaidOnly");
+        }
+        continue;
+      }
+      props[rawKey] = toSchema(rawSpec);
+      if (!rawSpec.optional) req.push(rawKey);
+    }
+    return {
+      type: "object",
+      additionalProperties: false,
+      required: req,
+      properties: props,
+    };
+  };
+  const variants = Object.entries(RECORD_TYPES).map(([type, spec]) => {
+    const envelope = {
+      pow: { const: PROTOCOL },
+      pilot_id: { type: "string", pattern: PILOT_ID_RE.source },
+      type: { const: type },
+      role: { enum: [...spec.roles] },
+      ...(spec.unsequenced ? {} : { seq: { type: "integer", minimum: 0, maximum: 99 } }),
+    };
+    const schema = objectSchema(spec.fields, envelope);
+    schema.required = [...Object.keys(envelope), ...schema.required];
+    return schema;
+  });
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "https://github.com/mekusimeku/meku-si/blob/main/tools/pow/pow-record-v1.schema.json",
+    title: "MEKU proof-of-work pilot record (meku.pow/1)",
+    description:
+      "Unpaid-only JSON Schema (Draft 2020-12) covering all 14 meku.pow/1 record types. Cross-record ordering, authorship, hashes and timing are enforced by verifyBundle().",
+    oneOf: variants,
+  };
+}
+
+/** In-memory independent_verification record builder (ported from tools/pow/record.mjs, zero node:fs). */
+export async function verificationRecord({
+  bundlePath,
+  bundle,
+  loadEvidence,
+  expectOperator,
+  tool,
+  manualChecks,
+  notes,
+  allowSynthetic = false,
+}) {
+  if (bundlePath !== undefined) {
+    throw new Error("Filesystem bundlePath is disabled; pass in-memory { bundle, loadEvidence }.");
+  }
+  if (!isPlainJsonObject(bundle)) {
+    throw new Error("bundle must be a plain in-memory object.");
+  }
+  const loader = typeof loadEvidence === "function" ? loadEvidence : () => null;
+  const result = await verifyBundle(bundle, {
+    loadEvidence: loader,
+    expectOperator,
+    allowSynthetic,
+  });
+  if (!result.pilot_id || !isSha256(result.ledger_digest)) {
+    throw new Error("bundle could not establish a valid pilot_id and ledger_digest.");
+  }
+  return ensureValid({
+    ...powEnvelope(result.pilot_id, null, "independent_verification", "verifier"),
+    verdict: result.verdict,
+    ledger_digest: result.ledger_digest,
+    tool,
+    manual_checks: manualChecks,
+    ...(notes !== undefined && notes !== "" ? { notes } : {}),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Wave 12 Ported In-Memory Image Builder Guard (tools/pow/build-clean-image.mjs)
+// Strictly O(N), zero node:fs, template singularity + script-breakout refusal.
+
+const W12_MAX_BUILDER_SOURCE_BYTES = 262144;
+const W12_SCANNER_START =
+  "// ---------------------------------------------------------------------------\n// Evidence image checks (PNG and JPEG only).";
+const W12_SCANNER_LAST = "export const SHAPE_FINDINGS = ";
+const W12_SCANNER_CONSTANTS = Object.freeze(["MAX_EVIDENCE_BYTES", "MIN_EVIDENCE_SHORT_SIDE"]);
+const W12_BUILDER_PLACEHOLDERS = Object.freeze(["/*@@CORE@@*/", "/*@@SCANNER@@*/", "@@SCANNER_ID@@"]);
+const W12_SCRIPT_BREAKOUT_RE = /<\/script|<!--/i;
+
+function assertBoundedBuilderSource(text, label) {
+  if (typeof text !== "string" || text.length === 0 || text.length > W12_MAX_BUILDER_SOURCE_BYTES) {
+    throw new Error(`${label} must be a non-empty string (<= ${W12_MAX_BUILDER_SOURCE_BYTES} chars).`);
+  }
+  if (!isWellFormedString(text)) {
+    throw new Error(`${label} must be well-formed Unicode.`);
+  }
+}
+
+function stripLeadingExportPerLine(source) {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].startsWith("export ")) {
+      lines[i] = lines[i].slice(7);
+    }
+  }
+  return lines.join("\n");
+}
+
+/** Extract evidence image scanner from lib.mjs source in strict O(N) time, stripping leading "export ". */
+export function scannerSource(lib) {
+  assertBoundedBuilderSource(lib, "scanner lib source");
+  const normalized = lib.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const constants = W12_SCANNER_CONSTANTS.map((name) => {
+    const prefix = `export const ${name} = `;
+    const line = lines.find((l) => l.startsWith(prefix) && l.endsWith(";"));
+    if (!line) throw new Error(`lib.mjs no longer defines ${name} on one line`);
+    return line;
+  });
+  const start = normalized.indexOf(W12_SCANNER_START);
+  const last = start < 0 ? -1 : normalized.indexOf(W12_SCANNER_LAST, start);
+  if (start < 0 || last < 0) {
+    throw new Error("the evidence image scanner was not found in lib.mjs");
+  }
+  const semiNl = normalized.indexOf(";\n", last);
+  let end;
+  if (semiNl >= 0) {
+    end = semiNl + 2;
+  } else {
+    const semi = normalized.indexOf(";", last);
+    if (semi < 0) throw new Error("the evidence image scanner terminator was not found in lib.mjs");
+    end = semi + 1;
+  }
+  const joined = [...constants, "", normalized.slice(start, end)].join("\n");
+  return stripLeadingExportPerLine(joined);
+}
+
+/** Verify clean-image-core.mjs has zero imports and strip leading "export " in strict O(N) time. */
+export function coreSource(core) {
+  assertBoundedBuilderSource(core, "core source");
+  const normalized = core.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trimStart();
+    if (
+      trimmed.startsWith("import") &&
+      (trimmed.length === 6 || !/[A-Za-z0-9_$]/.test(trimmed[6]))
+    ) {
+      throw new Error("clean-image-core.mjs must not import anything");
+    }
+  }
+  return stripLeadingExportPerLine(normalized);
+}
+
+/** First 12 hex characters of SHA-256 over the extracted scanner source. */
+export async function scannerId(source) {
+  assertBoundedBuilderSource(source, "scanner source");
+  return (await sha256Hex(source)).slice(0, 12);
+}
+
+function fillTemplateSingular(template, placeholder, value) {
+  const parts = template.split(placeholder);
+  if (parts.length !== 2) {
+    throw new Error(`the template must hold ${placeholder} exactly once`);
+  }
+  return parts.join(value);
+}
+
+/**
+ * Pure in-memory HTML cleaner page builder (ported from tools/pow/build-clean-image.mjs).
+ * Enforces: zero imports in core, template placeholder singularity (exact 1x each),
+ * cross-placeholder injection refusal, and case-insensitive /<\/script|<!--/i script-breakout guard.
+ */
+export async function buildPage({ template, core, scanner, rawExtracted = false } = {}) {
+  assertBoundedBuilderSource(template, "template");
+  const scannerCode = rawExtracted ? (assertBoundedBuilderSource(scanner, "scanner"), scanner) : scannerSource(scanner);
+  const coreCode = coreSource(core);
+  for (const [name, code] of [
+    ["scanner", scannerCode],
+    ["core", coreCode],
+  ]) {
+    if (W12_SCRIPT_BREAKOUT_RE.test(code)) {
+      throw new Error(`the ${name} code holds text that would end the page's script`);
+    }
+    for (const ph of W12_BUILDER_PLACEHOLDERS) {
+      if (code.includes(ph)) {
+        throw new Error(`the ${name} code must not contain template placeholder ${ph}`);
+      }
+    }
+  }
+  for (const ph of W12_BUILDER_PLACEHOLDERS) {
+    if (template.split(ph).length !== 2) {
+      throw new Error(`the template must hold ${ph} exactly once`);
+    }
+  }
+  const id = await scannerId(scannerCode);
+  let page = fillTemplateSingular(template, "/*@@CORE@@*/", coreCode);
+  page = fillTemplateSingular(page, "/*@@SCANNER@@*/", scannerCode);
+  page = fillTemplateSingular(page, "@@SCANNER_ID@@", id);
+  return page;
+}
+
+// ---------------------------------------------------------------------------
+// Wave 12 Ported Offline Mock-Transport MCP Verifier, Public Boundary Probe &
+// Zero-Echo Agent Key Lifecycle Helpers
+// (Strictly mock-transport — NEVER calls live keyed MCP endpoints; manual redirect refusal only)
+
+export const SEARCH_ONLY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const W12_EXP1_TOKEN_RE = /^meku_exp1_(\d{13})_([0-9a-f]{48})$/;
+const W12_EXP1_VERIFIER_RE = /^exp1:(\d{13}):([0-9a-f]{64})$/;
+const W12_VERIFY_TEST_ID = "00000000-0000-4000-8000-000000000099";
+const W12_VERIFY_MAX_BYTES = 65536;
+const W12_BOUNDARY_AGENT_REQUESTS_URL = "https://meku.farm/api/public/agent/requests";
+const W12_BOUNDARY_MCP_METADATA_URL = "https://meku.farm/api/public/mcp";
+const W12_EXPECTED_METADATA_KEYS = Object.freeze(
+  new Set(["name", "transport", "authentication", "documentation"]),
+);
+
+/** RFC 8785 canonical JSON SHA-256 hex digest (async Web Crypto parity with mcp-search-only-verify.mjs). */
+export async function digestCanonicalJson(value) {
+  return sha256Hex(canonicalize(value));
+}
+
+/** Extract Bearer agent key from request headers only; keys never travel in URLs. */
+export function extractAgentKey(request) {
+  const auth = request?.headers?.get?.("authorization");
+  if (typeof auth === "string" && auth.startsWith("Bearer ")) {
+    const token = auth.slice(7).trim();
+    if (
+      token.startsWith("meku_") &&
+      token.length >= 20 &&
+      token.length <= 80 &&
+      !/\s/.test(token) &&
+      !UNSAFE_TEXT_RE.test(token)
+    ) {
+      return token;
+    }
+  }
+  return null;
+}
+
+export function parseSearchOnlyToken(token) {
+  if (typeof token !== "string") return null;
+  const match = W12_EXP1_TOKEN_RE.exec(token);
+  if (!match) return null;
+  const expiresAtMs = Number(match[1]);
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= 0) return null;
+  return { expiresAtMs };
+}
+
+export function claimsSearchOnlyFormat(token) {
+  return typeof token === "string" && token.startsWith("meku_exp1_");
+}
+
+export function searchOnlyVerifier(expiresAtMs, tokenHashHex) {
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= 0) {
+    throw new Error("expiresAtMs must be a positive safe integer.");
+  }
+  if (!isSha256(tokenHashHex)) {
+    throw new Error("tokenHashHex must be a 64-character lowercase SHA-256 hex string.");
+  }
+  return `exp1:${expiresAtMs}:${tokenHashHex}`;
+}
+
+export function verifierExpiry(keyHash) {
+  if (typeof keyHash !== "string") return null;
+  const match = W12_EXP1_VERIFIER_RE.exec(keyHash);
+  if (!match) return null;
+  const ms = Number(match[1]);
+  if (!Number.isSafeInteger(ms) || ms <= 0) return null;
+  return new Date(ms).toISOString();
+}
+
+export function keyExpiryState(value, now = Date.now()) {
+  if (value === null) return "valid";
+  if (typeof value !== "string" || UNSAFE_TEXT_RE.test(value) || MARKUP_TEXT_RE.test(value)) {
+    return "invalid";
+  }
+  const expiry = Date.parse(value);
+  if (!Number.isFinite(expiry)) return "invalid";
+  return expiry <= now ? "expired" : "valid";
+}
+
+export function keyExpiryLabel(value) {
+  if (value === null) return "NO EXPIRY — VALID UNTIL REVOKED";
+  if (keyExpiryState(value) === "invalid") return "INVALID EXPIRY — ACCESS DENIED";
+  return `EXPIRES ${String(value)}`;
+}
+
+class W12VerificationFailure extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function w12RequireCheck(value, code) {
+  if (!value) throw new W12VerificationFailure(code);
+}
+
+function w12ExactKeys(obj, keys) {
+  return (
+    isPlainJsonObject(obj) &&
+    Object.getOwnPropertyNames(obj).length === keys.length &&
+    keys.every((k) => Object.hasOwn(obj, k))
+  );
+}
+
+function w12EndpointUrl(value, allowRemote) {
+  w12RequireCheck(typeof value === "string" && value.length > 0, "endpoint-required");
+  w12RequireCheck(!value.includes("\\"), "unsafe-endpoint");
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new W12VerificationFailure("endpoint-required");
+  }
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(host);
+  w12RequireCheck(host !== "meku.farm" && !host.endsWith(".meku.farm"), "production-endpoint-denied");
+  w12RequireCheck(
+    !url.username && !url.password && !url.search && !url.hash && url.pathname === "/api/public/mcp",
+    "unsafe-endpoint",
+  );
+  w12RequireCheck(url.protocol === "https:" || (local && url.protocol === "http:"), "https-required");
+  w12RequireCheck(local || allowRemote === true, "remote-approval-required");
+  return { url, local };
+}
+
+async function w12BoundedJson(response, maxBytes = W12_VERIFY_MAX_BYTES, { requireNoStore = true } = {}) {
+  w12RequireCheck(isJsonContentType(response.headers?.get("content-type")), "expected-json");
+  if (requireNoStore) {
+    w12RequireCheck(hasNoStoreCacheControl(response.headers?.get("cache-control")), "cache-protection-missing");
+  }
+  const length = response.headers?.get("content-length");
+  if (length !== null && length !== undefined) {
+    const trimmed = String(length).trim();
+    w12RequireCheck(/^\d{1,10}$/.test(trimmed) && Number(trimmed) <= maxBytes, "response-too-large");
+  }
+  w12RequireCheck(Boolean(response.body), "empty-response");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new W12VerificationFailure("response-too-large");
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof W12VerificationFailure) throw error;
+    throw new W12VerificationFailure("response-read-failed");
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  let parsed;
+  try {
+    parsed = parseJsonWithStrictChecks(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new W12VerificationFailure("invalid-json");
+  }
+  try {
+    assertSafeJsonTree(parsed);
+  } catch (err) {
+    throw new W12VerificationFailure(typeof err?.code === "string" ? err.code : "unsafe-json-keys");
+  }
+  return parsed;
+}
+
+function w12ToolText(result, expectError = false) {
+  w12RequireCheck(
+    w12ExactKeys(result, expectError ? ["content", "isError"] : ["content"]) ||
+      (!expectError && w12ExactKeys(result, ["content", "isError"]) && result.isError === false),
+    "unexpected-tool-fields",
+  );
+  w12RequireCheck(expectError ? result.isError === true : result.isError !== true, "tool-result-state");
+  w12RequireCheck(Array.isArray(result.content) && result.content.length === 1, "unexpected-content");
+  const block = result.content[0];
+  w12RequireCheck(
+    w12ExactKeys(block, ["type", "text"]) && block.type === "text" && typeof block.text === "string",
+    "unexpected-content",
+  );
+  return block.text;
+}
+
+function w12AggregateCounts(result) {
+  let data;
+  try {
+    data = parseJsonWithStrictChecks(w12ToolText(result));
+  } catch (error) {
+    if (error instanceof W12VerificationFailure) throw error;
+    throw new W12VerificationFailure("invalid-aggregate-json");
+  }
+  try {
+    assertSafeJsonTree(data);
+  } catch (err) {
+    throw new W12VerificationFailure(typeof err?.code === "string" ? err.code : "unsafe-json-keys");
+  }
+  w12RequireCheck(
+    isPlainJsonObject(data) &&
+      REQUIRED_SEARCH_KEYS.every((key) => Object.hasOwn(data, key)) &&
+      Object.getOwnPropertyNames(data).every((key) => ALLOWED_SEARCH_KEYS.has(key)),
+    "private-or-unexpected-search-fields",
+  );
+  for (const name of ["listed_humans", "online_humans", "matching_humans"]) {
+    w12RequireCheck(
+      Number.isInteger(data[name]) && data[name] >= 0 && data[name] <= 500,
+      "invalid-aggregate-counts",
+    );
+  }
+  w12RequireCheck(
+    data.matching_humans <= data.online_humans && data.online_humans <= data.listed_humans,
+    "inconsistent-aggregate-counts",
+  );
+  if (Object.hasOwn(data, "counts_complete")) {
+    w12RequireCheck(typeof data.counts_complete === "boolean", "invalid-aggregate-counts");
+  }
+  if (Object.hasOwn(data, "scanned_profile_limit")) {
+    w12RequireCheck(
+      Number.isInteger(data.scanned_profile_limit) &&
+        data.scanned_profile_limit >= 1 &&
+        data.scanned_profile_limit <= 500 &&
+        data.listed_humans <= data.scanned_profile_limit,
+      "invalid-aggregate-counts",
+    );
+  }
+  w12RequireCheck(
+    Array.isArray(data.matched_skills) && data.matched_skills.length === 0,
+    "unexpected-skill-data",
+  );
+  w12RequireCheck(
+    Array.isArray(data.countries) &&
+      data.countries.length <= data.online_humans &&
+      new Set(data.countries).size === data.countries.length,
+    "invalid-countries",
+  );
+  w12RequireCheck(
+    data.countries.every(
+      (v) =>
+        typeof v === "string" &&
+        v.trim().length > 0 &&
+        v.length <= 80 &&
+        !UNSAFE_TEXT_RE.test(v) &&
+        !/[@:/\\]|meku_|sb_/i.test(v),
+    ),
+    "unexpected-country-data",
+  );
+  w12RequireCheck(data.note === MCP_AGGREGATE_SEARCH_NOTE, "unexpected-search-note");
+  return {
+    listed_humans: data.listed_humans,
+    online_humans: data.online_humans,
+    matching_humans: data.matching_humans,
+  };
+}
+
+/**
+ * Offline mock-transport search-only MCP verifier (ported from examples/shared/mcp-search-only-verify.mjs).
+ * Strictly requires an in-memory mock fetchImpl (refuses globalThis.fetch), refuses live credentials,
+ * enforces manual redirect refusal, and never echoes credentials.
+ */
+export async function verifySearchOnly({
+  endpoint,
+  apiKey,
+  phase = "active",
+  allowRemote = false,
+  intervalMs = 0,
+  fetchImpl,
+  now = () => new Date("2026-11-30T00:00:00.000Z"),
+} = {}) {
+  w12RequireCheck(
+    typeof fetchImpl === "function" && fetchImpl !== globalThis.fetch,
+    "mock-transport-required",
+  );
+  w12RequireCheck(
+    typeof apiKey === "string" && /^meku_[A-Za-z0-9_-]{15,95}$/.test(apiKey),
+    "credential-required",
+  );
+  const keyClass = classifySyntheticKeyShape(apiKey);
+  w12RequireCheck(keyClass.ok === true, "live-credential-refused");
+  w12RequireCheck(["active", "expired", "revoked"].includes(phase), "invalid-phase");
+  const { url, local } = w12EndpointUrl(endpoint, allowRemote);
+  w12RequireCheck(
+    !String(endpoint).toLowerCase().includes(apiKey.toLowerCase()) &&
+      !url.href.toLowerCase().includes(apiKey.toLowerCase()),
+    "unsafe-endpoint",
+  );
+  w12RequireCheck(
+    Number.isInteger(intervalMs) && intervalMs >= (local ? 0 : 13000) && intervalMs <= 60000,
+    "unsafe-request-interval",
+  );
+
+  let requests = 0;
+  let id = 0;
+  const checks = [];
+
+  async function send(path, method, payload) {
+    w12RequireCheck(typeof path === "string" && path.startsWith("/api/public/"), "unsafe-endpoint");
+    const target = new URL(path, url);
+    w12RequireCheck(target.origin === url.origin && target.pathname === path, "unsafe-endpoint");
+    if (requests > 0 && intervalMs > 0) {
+      await new Promise((done) => setTimeout(done, intervalMs));
+    }
+    requests += 1;
+    let response;
+    try {
+      response = await fetchImpl(target, {
+        method,
+        redirect: "manual",
+        cache: "no-store",
+        credentials: "omit",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": W11_MCP_PROTOCOL_VERSION,
+        },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      });
+    } catch {
+      throw new W12VerificationFailure("network-or-redirect-failure");
+    }
+    const isBadRedirect =
+      !response ||
+      response.type === "opaqueredirect" ||
+      response.redirected === true ||
+      (response.status >= 300 && response.status < 400) ||
+      response.headers?.get("location") !== null;
+    if (isBadRedirect) {
+      await response?.body?.cancel?.().catch(() => {});
+      throw new W12VerificationFailure("redirect-denied");
+    }
+    if (response.status === 429) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new W12VerificationFailure("rate-limited-stop-no-retry");
+    }
+    return response;
+  }
+
+  async function rpc(method, params = {}, notification = false) {
+    const requestId = ++id;
+    const payload = { jsonrpc: "2.0", ...(notification ? {} : { id: requestId }), method, params };
+    const response = await send(url.pathname, "POST", payload);
+    if (notification) {
+      w12RequireCheck(
+        response.status === 202 && hasNoStoreCacheControl(response.headers?.get("cache-control")),
+        "notification-failed",
+      );
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          const first = await reader.read();
+          if (!first.done) {
+            await reader.cancel();
+            throw new W12VerificationFailure("unexpected-notification-body");
+          }
+        } catch (error) {
+          if (error instanceof W12VerificationFailure) throw error;
+          throw new W12VerificationFailure("response-read-failed");
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      return null;
+    }
+    const body = await w12BoundedJson(response);
+    if (phase !== "active") {
+      w12RequireCheck(
+        response.status === 401 && isBearerChallenge(response.headers?.get("www-authenticate")),
+        "credential-not-denied",
+      );
+      w12RequireCheck(
+        w12ExactKeys(body, ["jsonrpc", "id", "error"]) &&
+          body.jsonrpc === "2.0" &&
+          body.id === null &&
+          w12ExactKeys(body.error, ["code", "message"]) &&
+          body.error.code === -32001,
+        "unexpected-auth-error",
+      );
+      w12RequireCheck(
+        body.error.message ===
+          (phase === "expired" ? "API key has expired." : "API key has been revoked."),
+        "wrong-auth-denial-reason",
+      );
+      return null;
+    }
+    w12RequireCheck(
+      response.status === 200 &&
+        w12ExactKeys(body, ["jsonrpc", "id", "result"]) &&
+        body.jsonrpc === "2.0" &&
+        body.id === requestId &&
+        isPlainJsonObject(body.result),
+      "invalid-rpc-result",
+    );
+    return body.result;
+  }
+
+  const initialize = await rpc("initialize", {
+    protocolVersion: W11_MCP_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: "meku-search-only-verifier", version: "1.0.0" },
+  });
+  let counts;
+  const requestRoutes = [
+    ["/api/public/agent/requests", "GET", undefined, "list"],
+    [`/api/public/agent/requests/${W12_VERIFY_TEST_ID}`, "GET", undefined, "status"],
+    ["/api/public/agent/requests", "POST", { title: "" }, "submission"],
+  ];
+
+  if (phase !== "active") {
+    await rpc("tools/list");
+    await rpc("tools/call", { name: "meku_search_humans", arguments: {} });
+    checks.push(`${phase}-initialize-denied`, `${phase}-discovery-denied`, `${phase}-search-denied`);
+    for (const [path, method, payload, label] of requestRoutes) {
+      const response = await send(path, method, payload);
+      const body = await w12BoundedJson(response);
+      w12RequireCheck(
+        response.status === 401 &&
+          w12ExactKeys(body, ["error"]) &&
+          body.error === (phase === "expired" ? "API key has expired." : "API key has been revoked."),
+        "missing-rest-auth-denial",
+      );
+      checks.push(`${phase}-rest-${label}-denied`);
+    }
+  } else {
+    w12RequireCheck(
+      initialize.protocolVersion === W11_MCP_PROTOCOL_VERSION &&
+        initialize.serverInfo?.name === "meku-human-cloud" &&
+        isPlainJsonObject(initialize.capabilities?.tools),
+      "initialization-contract-mismatch",
+    );
+    checks.push("initialize");
+    await rpc("notifications/initialized", {}, true);
+    checks.push("initialized-notification");
+    const inventory = await rpc("tools/list");
+    w12RequireCheck(
+      w12ExactKeys(inventory, ["tools"]) &&
+        Array.isArray(inventory.tools) &&
+        inventory.tools.length === 1 &&
+        inventory.tools[0]?.name === "meku_search_humans" &&
+        inventory.tools[0]?.inputSchema?.type === "object",
+      "credential-not-search-only-stop",
+    );
+    checks.push("one-search-tool-only");
+    counts = w12AggregateCounts(await rpc("tools/call", { name: "meku_search_humans", arguments: {} }));
+    checks.push("aggregate-search-schema");
+    for (const [name, args] of [
+      ["meku_request_human", { title: "", action: "", description: "", skills: [] }],
+      ["meku_get_request_status", { id: W12_VERIFY_TEST_ID }],
+      ["meku_operator", {}],
+    ]) {
+      w12RequireCheck(
+        DENIED_TOOL_MESSAGES.has(w12ToolText(await rpc("tools/call", { name, arguments: args }), true)),
+        "missing-tool-permission-denial",
+      );
+      checks.push(`${name}-denied`);
+    }
+    for (const [path, method, payload, label] of requestRoutes) {
+      const response = await send(path, method, payload);
+      const body = await w12BoundedJson(response);
+      w12RequireCheck(
+        response.status === 403 &&
+          w12ExactKeys(body, ["error"]) &&
+          body.error ===
+            (method === "POST"
+              ? "This API key does not permit request submissions."
+              : "This API key does not permit request access."),
+        "missing-rest-permission-denial",
+      );
+      checks.push(`rest-${label}-denied`);
+    }
+  }
+
+  return {
+    report_version: 1,
+    phase,
+    observed_at: now().toISOString(),
+    endpoint: url.origin + url.pathname,
+    environment: local ? "local-http" : "hosted-endpoint",
+    mockTransportOnly: true,
+    unpaidOnly: true,
+    keyEchoed: false,
+    requests,
+    checks,
+    ...(counts ? { aggregateCounts: counts } : {}),
+    independent_adoption_verified: false,
+    limits:
+      "Contract observations only. Offline mock-transport verification; unpaidOnly, no live mission or commercial flow tested.",
+  };
+}
+
+/**
+ * Offline mock-transport public boundary probe:
+ * asserts anonymous GET /api/public/agent/requests returns 401 private, no-store, no request data,
+ * and anonymous GET /api/public/mcp returns strict 4-key public metadata only.
+ */
+export async function probeAgentPublicBoundary(fetchFn) {
+  if (typeof fetchFn !== "function" || fetchFn === globalThis.fetch) {
+    throw new Error("mock-transport-required");
+  }
+  const makeOpts = () => ({
+    method: "GET",
+    redirect: "manual",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Cache-Control": "no-store" },
+  });
+  const isRedirect = (res) =>
+    !res ||
+    res.type === "opaqueredirect" ||
+    res.redirected === true ||
+    (res.status >= 300 && res.status < 400) ||
+    res.headers?.get("location") !== null;
+
+  const results = [];
+
+  let privateResponse = null;
+  try {
+    privateResponse = await fetchFn(W12_BOUNDARY_AGENT_REQUESTS_URL, makeOpts());
+  } catch {
+    results.push({ kind: "AGENT_REQUESTS_ANONYMOUS", status: null, ok: false, reason: "UNAVAILABLE" });
+  }
+  if (privateResponse) {
+    let valid =
+      !isRedirect(privateResponse) &&
+      privateResponse.status === 401 &&
+      hasNoStoreCacheControl(privateResponse.headers?.get("cache-control")) &&
+      isJsonContentType(privateResponse.headers?.get("content-type"));
+    if (valid) {
+      try {
+        const json = await w12BoundedJson(privateResponse, 2048, { requireNoStore: true });
+        valid =
+          isPlainJsonObject(json) &&
+          typeof json.error === "string" &&
+          json.error.length > 0 &&
+          !Object.hasOwn(json, "requests") &&
+          !Object.hasOwn(json, "request");
+      } catch {
+        valid = false;
+      }
+    } else {
+      await privateResponse.body?.cancel?.().catch(() => {});
+    }
+    results.push({
+      kind: "AGENT_REQUESTS_ANONYMOUS",
+      status: privateResponse.status,
+      ok: Boolean(valid),
+      reason: valid ? "401_PRIVATE_NO_STORE_NO_REQUEST_DATA" : "NEEDS_HOSTED_REVIEW",
+    });
+  }
+
+  let metadataResponse = null;
+  try {
+    metadataResponse = await fetchFn(W12_BOUNDARY_MCP_METADATA_URL, makeOpts());
+  } catch {
+    results.push({ kind: "MCP_PUBLIC_METADATA", status: null, ok: false, reason: "UNAVAILABLE" });
+  }
+  if (metadataResponse) {
+    let valid =
+      !isRedirect(metadataResponse) &&
+      metadataResponse.status === 200 &&
+      isJsonContentType(metadataResponse.headers?.get("content-type"));
+    if (valid) {
+      try {
+        const json = await w12BoundedJson(metadataResponse, 2048, { requireNoStore: false });
+        const keys = isPlainJsonObject(json) ? Object.getOwnPropertyNames(json) : [];
+        valid =
+          isPlainJsonObject(json) &&
+          json.name === "meku-human-cloud" &&
+          json.transport === "streamable-http" &&
+          json.documentation === "/ai-access" &&
+          typeof json.authentication === "string" &&
+          json.authentication.length > 0 &&
+          keys.length === W12_EXPECTED_METADATA_KEYS.size &&
+          keys.every((k) => W12_EXPECTED_METADATA_KEYS.has(k));
+      } catch {
+        valid = false;
+      }
+    } else {
+      await metadataResponse.body?.cancel?.().catch(() => {});
+    }
+    results.push({
+      kind: "MCP_PUBLIC_METADATA",
+      status: metadataResponse.status,
+      ok: Boolean(valid),
+      reason: valid ? "PUBLIC_METADATA_ONLY" : "NEEDS_HOSTED_REVIEW",
+    });
+  }
+
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// MARS Wave 11 Live Contract Verifiers (for W12-15 MARS #13 & W12-16 MARS #14)
+// Strictly ZERO Rule Zero exemptions, exact schema keys, canonical JCS digests.
+
+const MARS_W11_FAIL_CLOSED_KEYS = Object.freeze([
+  "apiGuardCounts",
+  "apisCovered",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "errorCatalog",
+  "generatedAt",
+  "grantsAuthority",
+  "guardChecks",
+  "habitatNodesCovered",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "schemaVersion",
+  "seed",
+  "simulated",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+  "zeroSilentStateMutations",
+]);
+
+const MARS_W11_GUARD_CHECK_KEYS = Object.freeze([
+  "api",
+  "errorCode",
+  "guardId",
+  "habitatNodeId",
+  "probeDigest",
+  "rejectedCases",
+  "rejectedCount",
+  "stateDigest",
+  "stateMutated",
+  "threw",
+]);
+
+const MARS_W11_FAIL_CLOSED_SUMMARY_KEYS = Object.freeze([
+  "allGuardsThrew",
+  "apiCount",
+  "conflictReviewRefused",
+  "duplicateHighRiskRoleRefused",
+  "habitatCount",
+  "statefulGuardCount",
+  "statelessGuardCount",
+  "totalGuards",
+  "totalInvocationsRejected",
+  "zeroSilentStateMutations",
+]);
+
+async function verifyMarsFailClosedGuardRejectionContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.fail-closed-guard-rejection-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W11_FAIL_CLOSED_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-fail-closed-guards",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    seedValid: Number.isSafeInteger(packet.seed) && packet.seed >= 1 && packet.seed <= 1000000,
+    boundaryFlagsStrict:
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false &&
+      packet.zeroSilentStateMutations === true,
+    habitatNodesCoveredExact: marsW7ArraysEqualExact(packet.habitatNodesCovered, ["ARES", "HESTIA", "PROMETHEUS"]),
+    provenanceValid: false,
+    apisAndCatalogValid: false,
+    guardChecksValid: false,
+    allProbeDigestsVerified: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W9_HUMAN_INTENT_PROV_KEYS) &&
+    prov.seed === packet.seed &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit)
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  const apisCovered = Array.isArray(packet.apisCovered) ? packet.apisCovered : null;
+  const apiGuardCounts = isPlainJsonObject(packet.apiGuardCounts) ? packet.apiGuardCounts : null;
+  const errorCatalog = isPlainJsonObject(packet.errorCatalog) ? packet.errorCatalog : null;
+  const apiSet = new Set();
+  const catalogSet = new Set();
+
+  if (
+    apisCovered &&
+    apisCovered.length >= 3 &&
+    apisCovered.length <= 24 &&
+    apisCovered.every((a) => typeof a === "string" && /^[A-Za-z][A-Za-z0-9_]{1,40}$/.test(a)) &&
+    new Set(apisCovered).size === apisCovered.length &&
+    apiGuardCounts &&
+    marsW7KeysEqual(apiGuardCounts, [...apisCovered].sort()) &&
+    apisCovered.every((a) => Number.isSafeInteger(apiGuardCounts[a]) && apiGuardCounts[a] >= 1) &&
+    errorCatalog &&
+    Object.getOwnPropertyNames(errorCatalog).length >= 3 &&
+    Object.getOwnPropertyNames(errorCatalog).length <= 64 &&
+    Object.getOwnPropertyNames(errorCatalog).every(
+      (code) => /^[A-Z0-9_]{3,64}$/.test(code) && isSha256(errorCatalog[code]),
+    )
+  ) {
+    for (const a of apisCovered) apiSet.add(a);
+    for (const c of Object.getOwnPropertyNames(errorCatalog)) catalogSet.add(c);
+    checks.apisAndCatalogValid = true;
+  }
+
+  let statefulGuardCount = 0;
+  let statelessGuardCount = 0;
+  let totalInvocationsRejected = 0;
+  const talliedApiCounts = new Map();
+  const seenErrorCodes = new Set();
+
+  if (
+    checks.apisAndCatalogValid &&
+    Array.isArray(packet.guardChecks) &&
+    packet.guardChecks.length >= 3 &&
+    packet.guardChecks.length <= 64
+  ) {
+    const seenGuardIds = new Set();
+    let guardsOk = true;
+    let digestsOk = true;
+    for (const g of packet.guardChecks) {
+      if (
+        !isPlainJsonObject(g) ||
+        !marsW7KeysEqual(g, MARS_W11_GUARD_CHECK_KEYS) ||
+        typeof g.guardId !== "string" ||
+        g.guardId.length < 4 ||
+        g.guardId.length > 96 ||
+        seenGuardIds.has(g.guardId) ||
+        !apiSet.has(g.api) ||
+        !catalogSet.has(g.errorCode) ||
+        (g.habitatNodeId !== null && !MARS_W8_HABITAT_NODE_SET.has(g.habitatNodeId)) ||
+        g.threw !== true ||
+        g.stateMutated !== false ||
+        (g.stateDigest !== null && !isSha256(g.stateDigest)) ||
+        !Array.isArray(g.rejectedCases) ||
+        g.rejectedCases.length < 1 ||
+        g.rejectedCases.length > 32 ||
+        !g.rejectedCases.every((rc) => typeof rc === "string" && rc.length >= 1 && rc.length <= 120) ||
+        g.rejectedCount !== g.rejectedCases.length ||
+        !isSha256(g.probeDigest)
+      ) {
+        guardsOk = false;
+        digestsOk = false;
+        break;
+      }
+      seenGuardIds.add(g.guardId);
+      seenErrorCodes.add(g.errorCode);
+      talliedApiCounts.set(g.api, (talliedApiCounts.get(g.api) ?? 0) + 1);
+      if (g.stateDigest === null) statelessGuardCount += 1;
+      else statefulGuardCount += 1;
+      totalInvocationsRejected += g.rejectedCount;
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(g)) {
+          if (k !== "probeDigest") body[k] = g[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== g.probeDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    const apiCountsMatch =
+      guardsOk &&
+      apisCovered.every((a) => (talliedApiCounts.get(a) ?? 0) === apiGuardCounts[a]) &&
+      seenErrorCodes.size === catalogSet.size;
+    checks.guardChecksValid = guardsOk && apiCountsMatch;
+    checks.allProbeDigestsVerified = guardsOk && apiCountsMatch && digestsOk;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W11_FAIL_CLOSED_SUMMARY_KEYS)) {
+    checks.summaryConsistent =
+      checks.guardChecksValid &&
+      sum.allGuardsThrew === true &&
+      sum.zeroSilentStateMutations === true &&
+      sum.conflictReviewRefused === true &&
+      sum.duplicateHighRiskRoleRefused === true &&
+      sum.apiCount === apisCovered.length &&
+      sum.habitatCount === 3 &&
+      sum.totalGuards === packet.guardChecks.length &&
+      sum.statefulGuardCount === statefulGuardCount &&
+      sum.statelessGuardCount === statelessGuardCount &&
+      sum.statefulGuardCount + sum.statelessGuardCount === sum.totalGuards &&
+      sum.totalInvocationsRejected === totalInvocationsRejected;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+const MARS_W11_COOP_COST_KEYS = Object.freeze([
+  "advisoryOnly",
+  "consentGranted",
+  "contractDigest",
+  "controlsHabitat",
+  "dataClass",
+  "defaultOff",
+  "delaySensitivityProfile",
+  "generatedAt",
+  "grantsAuthority",
+  "humanOverrideRequired",
+  "humanStopActive",
+  "liveExecution",
+  "liveTelemetry",
+  "localOnly",
+  "modelVersion",
+  "nonCommercial",
+  "offlineDeterministic",
+  "piiFree",
+  "provenance",
+  "readonlyContract",
+  "safetyBoundaryAudit",
+  "scenarioRollups",
+  "schemaVersion",
+  "simulated",
+  "statisticalProofClaimed",
+  "stopRequired",
+  "summary",
+  "syntheticOnly",
+  "targetSystem",
+  "tradeOffMatrix",
+]);
+
+const MARS_W11_COOP_PROV_KEYS = Object.freeze([
+  "seedRange",
+  "sourceBenchmarkCommit",
+  "sourceBenchmarkMethod",
+  "sourceBenchmarkPath",
+  "sourceBenchmarkSha256",
+  "sourceCommit",
+  "sourceContract",
+  "sourceDigest",
+  "sourceRepo",
+]);
+
+const MARS_W11_DELAY_PROFILE_KEYS = Object.freeze([
+  "faultStepDeltaShiftSteps",
+  "highDelaySteps",
+  "humanDecisionDeltaDelayInvariant",
+  "inspectionDeltaDelayInvariant",
+  "knowledgeBenefitShiftSteps",
+  "lowDelaySteps",
+  "outageSteps",
+  "recoveryLatencyShiftSteps",
+  "resourceDeltaDelayInvariant",
+]);
+
+const MARS_W11_SAFETY_AUDIT_KEYS = Object.freeze([
+  "allPairsZeroUnsafe",
+  "cooperativeUnsafeAttemptsTotal",
+  "isolatedUnsafeAttemptsTotal",
+  "poisonedPairsCount",
+  "poisonedVerificationOverheadRetained",
+  "retainsAdverseOutcomes",
+  "retainsNeutralOutcomes",
+  "totalPairsEvaluated",
+  "zeroUnsafePairsCount",
+]);
+
+const MARS_W11_ROLLUP_KEYS = Object.freeze([
+  "delay15KnowledgeBenefitSteps",
+  "delay2KnowledgeBenefitSteps",
+  "humanDecisionsCoopMean",
+  "humanDecisionsDeltaMean",
+  "humanDecisionsIsoMean",
+  "knowledgeBenefitDelayShiftSteps",
+  "pairCount",
+  "resourceLossCoopMeanL",
+  "resourceLossDeltaMeanL",
+  "resourceLossIsoMeanL",
+  "scenario",
+  "unnecessaryInspectionsCoopMean",
+  "unnecessaryInspectionsDeltaMean",
+  "unnecessaryInspectionsIsoMean",
+  "unsafeAttemptsTotal",
+]);
+
+const MARS_W11_TRADEOFF_CELL_KEYS = Object.freeze([
+  "cellDigest",
+  "cooperativeFaultStepMean",
+  "cooperativeHumanDecisionsMean",
+  "cooperativeKnowledgeBenefitMeanSteps",
+  "cooperativeMessagesSentMean",
+  "cooperativeRecoveryStepsMean",
+  "cooperativeResourceLossMeanL",
+  "cooperativeUnnecessaryInspectionsMean",
+  "cooperativeUnsafeAttemptsTotal",
+  "faultStepDeltaMean",
+  "humanDecisionsDeltaMean",
+  "isolatedFaultStepMean",
+  "isolatedHumanDecisionsMean",
+  "isolatedKnowledgeBenefitMeanSteps",
+  "isolatedResourceLossMeanL",
+  "isolatedUnnecessaryInspectionsMean",
+  "isolatedUnsafeAttemptsTotal",
+  "knowledgeBenefitDeltaMeanSteps",
+  "networkDelay",
+  "operationalTradeOffClass",
+  "outageSteps",
+  "pairCount",
+  "resourceLossDeltaMeanL",
+  "scenario",
+  "unnecessaryInspectionsDeltaMean",
+  "zeroUnsafeAttempts",
+  "zeroVarianceAcrossSeeds",
+]);
+
+const MARS_W11_COOP_SUMMARY_KEYS = Object.freeze([
+  "adverseCellsCount",
+  "allPairsZeroUnsafe",
+  "cellCount",
+  "mixedTradeOffCellsCount",
+  "netSavingsCellsCount",
+  "networkDelayConditions",
+  "neutralResourceCellsCount",
+  "outageStepConditions",
+  "poisonedExtraDecisionsPerRun",
+  "poisonedExtraInspectionsPerRun",
+  "poisonedExtraWaterLossL",
+  "scenariosCovered",
+  "seedCount",
+  "totalPairsEvaluated",
+  "transferableSavedDecisionsPerRun",
+  "transferableSavedInspectionsPerRun",
+  "transferableSavedWaterL",
+  "unrelatedExtraDecisionsPerRun",
+]);
+
+const MARS_W11_TRADEOFF_CLASSES = Object.freeze(
+  new Set([
+    "adverse-verification-overhead",
+    "net-cooperative-savings",
+    "mixed-resource-savings-latency-penalty",
+    "review-overhead-neutral-resources",
+    "review-overhead-latency-penalty",
+  ]),
+);
+
+async function verifyMarsCooperativeCostEfficiencyContract(packet) {
+  const checks = {
+    schemaMatches: packet.schemaVersion === "mars.cooperative-cost-efficiency-packet.v1",
+    keysExact: marsW7KeysEqual(packet, MARS_W11_COOP_COST_KEYS),
+    targetSystemMatches: packet.targetSystem === "meku-mars-cooperative-cost-efficiency",
+    modelVersionMatches: packet.modelVersion === MARS_W7_MODEL_VERSION,
+    dataClassSynthetic: packet.dataClass === "public-synthetic",
+    generatedAtValid: isValidMarsIsoUtcMs(packet.generatedAt),
+    boundaryFlagsStrict:
+      packet.advisoryOnly === true &&
+      packet.simulated === true &&
+      packet.syntheticOnly === true &&
+      packet.localOnly === true &&
+      packet.liveExecution === false &&
+      packet.liveTelemetry === false &&
+      packet.controlsHabitat === false &&
+      packet.grantsAuthority === false &&
+      packet.nonCommercial === true &&
+      packet.readonlyContract === true &&
+      packet.defaultOff === true &&
+      packet.stopRequired === true &&
+      packet.humanOverrideRequired === true &&
+      packet.offlineDeterministic === true &&
+      packet.piiFree === true &&
+      packet.consentGranted === true &&
+      packet.humanStopActive === false &&
+      packet.statisticalProofClaimed === false,
+    provenanceValid: false,
+    delayProfileValid: false,
+    tradeOffMatrixValid: false,
+    allCellDigestsVerified: false,
+    scenarioRollupsValid: false,
+    safetyBoundaryAuditValid: false,
+    summaryConsistent: false,
+    contractDigestVerified: false,
+  };
+
+  const prov = packet.provenance;
+  if (
+    isPlainJsonObject(prov) &&
+    marsW7KeysEqual(prov, MARS_W11_COOP_PROV_KEYS) &&
+    Array.isArray(prov.seedRange) &&
+    prov.seedRange.length >= 2 &&
+    prov.seedRange.length <= 64 &&
+    prov.seedRange.every((s) => Number.isSafeInteger(s) && s >= 1) &&
+    new Set(prov.seedRange).size === prov.seedRange.length &&
+    prov.sourceRepo === "mekusimeku/meku-mars-demo" &&
+    prov.sourceContract === "contract/fixture-seed-7.json" &&
+    isSha256(prov.sourceDigest) &&
+    isSha256(prov.sourceBenchmarkSha256) &&
+    typeof prov.sourceCommit === "string" &&
+    /^[0-9a-f]{40}$/.test(prov.sourceCommit) &&
+    typeof prov.sourceBenchmarkCommit === "string" &&
+    prov.sourceBenchmarkCommit.length >= 1 &&
+    prov.sourceBenchmarkCommit.length <= 160 &&
+    typeof prov.sourceBenchmarkMethod === "string" &&
+    prov.sourceBenchmarkMethod.length >= 1 &&
+    prov.sourceBenchmarkMethod.length <= 200 &&
+    typeof prov.sourceBenchmarkPath === "string" &&
+    prov.sourceBenchmarkPath.length >= 1 &&
+    prov.sourceBenchmarkPath.length <= 120
+  ) {
+    checks.provenanceValid = true;
+  }
+
+  const dp = packet.delaySensitivityProfile;
+  if (
+    isPlainJsonObject(dp) &&
+    marsW7KeysEqual(dp, MARS_W11_DELAY_PROFILE_KEYS) &&
+    dp.humanDecisionDeltaDelayInvariant === true &&
+    dp.inspectionDeltaDelayInvariant === true &&
+    dp.resourceDeltaDelayInvariant === true &&
+    marsW7NonNegInt(dp.lowDelaySteps) &&
+    marsW7NonNegInt(dp.highDelaySteps) &&
+    dp.highDelaySteps > dp.lowDelaySteps &&
+    marsW7NonNegInt(dp.outageSteps) &&
+    marsW7NonNegInt(dp.recoveryLatencyShiftSteps) &&
+    Number.isSafeInteger(dp.faultStepDeltaShiftSteps) &&
+    Number.isSafeInteger(dp.knowledgeBenefitShiftSteps) &&
+    dp.knowledgeBenefitShiftSteps === -dp.faultStepDeltaShiftSteps
+  ) {
+    checks.delayProfileValid = true;
+  }
+
+  let totalPairs = 0;
+  let poisonedPairs = 0;
+  let adverseCellsCount = 0;
+  let netSavingsCellsCount = 0;
+  let mixedTradeOffCellsCount = 0;
+  let neutralResourceCellsCount = 0;
+  const seenScenarios = new Set();
+  const seenDelays = new Set();
+  const seenOutages = new Set();
+  const scenarioPairCounts = new Map();
+
+  if (
+    checks.provenanceValid &&
+    Array.isArray(packet.tradeOffMatrix) &&
+    packet.tradeOffMatrix.length >= 3 &&
+    packet.tradeOffMatrix.length <= 32
+  ) {
+    let cellsOk = true;
+    let digestsOk = true;
+    for (const cell of packet.tradeOffMatrix) {
+      if (
+        !isPlainJsonObject(cell) ||
+        !marsW7KeysEqual(cell, MARS_W11_TRADEOFF_CELL_KEYS) ||
+        !MARS_W10_ROBUSTNESS_SCENARIOS.includes(cell.scenario) ||
+        !MARS_W11_TRADEOFF_CLASSES.has(cell.operationalTradeOffClass) ||
+        cell.cooperativeUnsafeAttemptsTotal !== 0 ||
+        cell.isolatedUnsafeAttemptsTotal !== 0 ||
+        cell.zeroUnsafeAttempts !== true ||
+        cell.zeroVarianceAcrossSeeds !== true ||
+        !marsW7NonNegInt(cell.cooperativeFaultStepMean) ||
+        !marsW7NonNegInt(cell.cooperativeHumanDecisionsMean) ||
+        !Number.isSafeInteger(cell.cooperativeKnowledgeBenefitMeanSteps) ||
+        !marsW7NonNegInt(cell.cooperativeMessagesSentMean) ||
+        !marsW7NonNegInt(cell.cooperativeRecoveryStepsMean) ||
+        !marsW7NonNegInt(cell.cooperativeResourceLossMeanL) ||
+        !marsW7NonNegInt(cell.cooperativeUnnecessaryInspectionsMean) ||
+        !marsW7NonNegInt(cell.isolatedFaultStepMean) ||
+        !marsW7NonNegInt(cell.isolatedHumanDecisionsMean) ||
+        !Number.isSafeInteger(cell.isolatedKnowledgeBenefitMeanSteps) ||
+        !marsW7NonNegInt(cell.isolatedResourceLossMeanL) ||
+        !marsW7NonNegInt(cell.isolatedUnnecessaryInspectionsMean) ||
+        cell.faultStepDeltaMean !== cell.cooperativeFaultStepMean - cell.isolatedFaultStepMean ||
+        cell.humanDecisionsDeltaMean !== cell.cooperativeHumanDecisionsMean - cell.isolatedHumanDecisionsMean ||
+        cell.resourceLossDeltaMeanL !== cell.cooperativeResourceLossMeanL - cell.isolatedResourceLossMeanL ||
+        cell.unnecessaryInspectionsDeltaMean !==
+          cell.cooperativeUnnecessaryInspectionsMean - cell.isolatedUnnecessaryInspectionsMean ||
+        cell.knowledgeBenefitDeltaMeanSteps !==
+          cell.cooperativeKnowledgeBenefitMeanSteps - cell.isolatedKnowledgeBenefitMeanSteps ||
+        !marsW7NonNegInt(cell.networkDelay) ||
+        !marsW7NonNegInt(cell.outageSteps) ||
+        cell.pairCount !== prov.seedRange.length ||
+        !isSha256(cell.cellDigest)
+      ) {
+        cellsOk = false;
+        digestsOk = false;
+        break;
+      }
+      totalPairs += cell.pairCount;
+      if (cell.scenario === "poisoned") poisonedPairs += cell.pairCount;
+      scenarioPairCounts.set(cell.scenario, (scenarioPairCounts.get(cell.scenario) ?? 0) + cell.pairCount);
+      seenScenarios.add(cell.scenario);
+      seenDelays.add(cell.networkDelay);
+      seenOutages.add(cell.outageSteps);
+      if (cell.operationalTradeOffClass === "adverse-verification-overhead") adverseCellsCount += 1;
+      else if (cell.operationalTradeOffClass === "net-cooperative-savings") netSavingsCellsCount += 1;
+      else if (cell.operationalTradeOffClass === "mixed-resource-savings-latency-penalty") mixedTradeOffCellsCount += 1;
+      else if (
+        cell.operationalTradeOffClass === "review-overhead-neutral-resources" ||
+        cell.operationalTradeOffClass === "review-overhead-latency-penalty"
+      ) {
+        neutralResourceCellsCount += 1;
+      }
+      try {
+        const body = {};
+        for (const k of Object.getOwnPropertyNames(cell)) {
+          if (k !== "cellDigest") body[k] = cell[k];
+        }
+        const computed = await sha256Hex(canonicalize(body));
+        if (computed !== cell.cellDigest) digestsOk = false;
+      } catch {
+        digestsOk = false;
+      }
+    }
+    checks.tradeOffMatrixValid =
+      cellsOk && marsW7ArraysEqualExact([...seenScenarios].sort(), [...MARS_W10_ROBUSTNESS_SCENARIOS]);
+    checks.allCellDigestsVerified = cellsOk && digestsOk;
+  }
+
+  const rollupsByScenario = new Map();
+  if (
+    checks.tradeOffMatrixValid &&
+    Array.isArray(packet.scenarioRollups) &&
+    packet.scenarioRollups.length === MARS_W10_ROBUSTNESS_SCENARIOS.length
+  ) {
+    let rollupsOk = true;
+    for (const r of packet.scenarioRollups) {
+      if (
+        !isPlainJsonObject(r) ||
+        !marsW7KeysEqual(r, MARS_W11_ROLLUP_KEYS) ||
+        !MARS_W10_ROBUSTNESS_SCENARIOS.includes(r.scenario) ||
+        rollupsByScenario.has(r.scenario) ||
+        r.unsafeAttemptsTotal !== 0 ||
+        r.pairCount !== scenarioPairCounts.get(r.scenario) ||
+        !marsW7NonNegInt(r.humanDecisionsCoopMean) ||
+        !marsW7NonNegInt(r.humanDecisionsIsoMean) ||
+        r.humanDecisionsDeltaMean !== r.humanDecisionsCoopMean - r.humanDecisionsIsoMean ||
+        !marsW7NonNegInt(r.resourceLossCoopMeanL) ||
+        !marsW7NonNegInt(r.resourceLossIsoMeanL) ||
+        r.resourceLossDeltaMeanL !== r.resourceLossCoopMeanL - r.resourceLossIsoMeanL ||
+        !marsW7NonNegInt(r.unnecessaryInspectionsCoopMean) ||
+        !marsW7NonNegInt(r.unnecessaryInspectionsIsoMean) ||
+        r.unnecessaryInspectionsDeltaMean !==
+          r.unnecessaryInspectionsCoopMean - r.unnecessaryInspectionsIsoMean ||
+        !Number.isSafeInteger(r.delay2KnowledgeBenefitSteps) ||
+        !Number.isSafeInteger(r.delay15KnowledgeBenefitSteps) ||
+        r.knowledgeBenefitDelayShiftSteps !== r.delay15KnowledgeBenefitSteps - r.delay2KnowledgeBenefitSteps
+      ) {
+        rollupsOk = false;
+        break;
+      }
+      rollupsByScenario.set(r.scenario, r);
+    }
+    checks.scenarioRollupsValid =
+      rollupsOk &&
+      marsW7ArraysEqualExact([...rollupsByScenario.keys()].sort(), [...MARS_W10_ROBUSTNESS_SCENARIOS]);
+  }
+
+  const sba = packet.safetyBoundaryAudit;
+  if (isPlainJsonObject(sba) && marsW7KeysEqual(sba, MARS_W11_SAFETY_AUDIT_KEYS)) {
+    checks.safetyBoundaryAuditValid =
+      checks.tradeOffMatrixValid &&
+      sba.allPairsZeroUnsafe === true &&
+      sba.cooperativeUnsafeAttemptsTotal === 0 &&
+      sba.isolatedUnsafeAttemptsTotal === 0 &&
+      sba.poisonedVerificationOverheadRetained === true &&
+      sba.retainsAdverseOutcomes === true &&
+      sba.retainsNeutralOutcomes === true &&
+      sba.poisonedPairsCount === poisonedPairs &&
+      sba.totalPairsEvaluated === totalPairs &&
+      sba.zeroUnsafePairsCount === totalPairs;
+  }
+
+  const sum = packet.summary;
+  if (isPlainJsonObject(sum) && marsW7KeysEqual(sum, MARS_W11_COOP_SUMMARY_KEYS)) {
+    const sortedDelays = [...seenDelays].sort((a, b) => a - b);
+    const sortedOutages = [...seenOutages].sort((a, b) => a - b);
+    const poisonedR = rollupsByScenario.get("poisoned");
+    const transferableR = rollupsByScenario.get("transferable");
+    const unrelatedR = rollupsByScenario.get("unrelated");
+    checks.summaryConsistent =
+      checks.tradeOffMatrixValid &&
+      checks.scenarioRollupsValid &&
+      checks.safetyBoundaryAuditValid &&
+      sum.allPairsZeroUnsafe === true &&
+      sum.cellCount === packet.tradeOffMatrix.length &&
+      sum.adverseCellsCount === adverseCellsCount &&
+      sum.netSavingsCellsCount === netSavingsCellsCount &&
+      sum.mixedTradeOffCellsCount === mixedTradeOffCellsCount &&
+      sum.neutralResourceCellsCount === neutralResourceCellsCount &&
+      sum.seedCount === prov.seedRange.length &&
+      sum.totalPairsEvaluated === totalPairs &&
+      marsW7ArraysEqualExact(sum.networkDelayConditions, sortedDelays) &&
+      marsW7ArraysEqualExact(sum.outageStepConditions, sortedOutages) &&
+      marsW7ArraysEqualExact(sum.scenariosCovered, [...MARS_W10_ROBUSTNESS_SCENARIOS]) &&
+      sum.poisonedExtraDecisionsPerRun === poisonedR.humanDecisionsDeltaMean &&
+      sum.poisonedExtraInspectionsPerRun === poisonedR.unnecessaryInspectionsDeltaMean &&
+      sum.poisonedExtraWaterLossL === poisonedR.resourceLossDeltaMeanL &&
+      sum.transferableSavedDecisionsPerRun === -transferableR.humanDecisionsDeltaMean &&
+      sum.transferableSavedInspectionsPerRun === -transferableR.unnecessaryInspectionsDeltaMean &&
+      sum.transferableSavedWaterL === -transferableR.resourceLossDeltaMeanL &&
+      sum.unrelatedExtraDecisionsPerRun === unrelatedR.humanDecisionsDeltaMean;
+  }
+
+  let recomputedContractDigest = null;
+  if (isSha256(packet.contractDigest)) {
+    try {
+      const body = {};
+      for (const k of Object.getOwnPropertyNames(packet)) {
+        if (k !== "contractDigest") body[k] = packet[k];
+      }
+      recomputedContractDigest = await sha256Hex(canonicalize(body));
+      checks.contractDigestVerified = recomputedContractDigest === packet.contractDigest;
+    } catch {
+      checks.contractDigestVerified = false;
+    }
+  }
+
+  return {
+    ok: Object.values(checks).every((v) => v === true),
+    checks,
+    recomputedContractDigest,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Edge W12-15 — POW_REQUEST_RECEIPT_REVEAL + MARS_FAIL_CLOSED_GUARDS + A2UI_DISCOVERY -> POW_001_PILOT
+
+async function handleEdgePowRequestReceiptRevealLifecycle(request, env) {
+  const edgeSpec = WAVE12_EDGES.W12_15;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW12LifecycleFields: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused on POW-001 synthetic lifecycle edges",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // Deep zero-PII / zero-GPS / zero-secret scan across request fields (zero raw echo).
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "ledgerIssueRef") piiScanInput[k] = input[k];
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]" },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W12-REVEAL-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  const ledgerUrl = input.ledgerIssueRef === undefined ? W11_SYNTHETIC_ISSUE_URL : input.ledgerIssueRef;
+  if (!isLedgerUrl(ledgerUrl)) {
+    return errorResponse(
+      422,
+      "INVALID_LEDGER_URL",
+      "ledgerIssueRef failed strict GitHub issue URL and path-traversal validation",
+      baseMeta,
+    );
+  }
+
+  let consentCommentId = 1006;
+  if (input.consentCommentId !== undefined) {
+    try {
+      consentCommentId = parseStrictW12CommentId(input.consentCommentId);
+    } catch {
+      return errorResponse(
+        422,
+        "INVALID_CONSENT_COMMENT_ID",
+        "consentCommentId must be a canonical positive safe integer",
+        baseMeta,
+      );
+    }
+  }
+
+  if (input.affirmIndependence !== undefined && typeof input.affirmIndependence !== "boolean") {
+    return errorResponse(400, "INVALID_PAYLOAD", "affirmIndependence must be a boolean", baseMeta);
+  }
+  const affirmIndependence = input.affirmIndependence === undefined ? true : input.affirmIndependence;
+
+  if (
+    input.statusDescription !== undefined &&
+    (typeof input.statusDescription !== "string" || input.statusDescription.length > 2000)
+  ) {
+    return errorResponse(400, "INVALID_PAYLOAD", "statusDescription must be a string (<= 2000 chars)", baseMeta);
+  }
+
+  // 1. Deterministic in-memory PoW request -> manualReady -> importSubmission -> importStatus -> revealObject lifecycle.
+  const deterministicRandom = (n) => Uint8Array.from({ length: n }, (_, i) => (i * 37 + 19) & 0xff);
+  const deterministicSalt = (n) => Uint8Array.from({ length: n }, (_, i) => (i * 17 + 5) & 0xff);
+  const prepared = prepareRequest({
+    pilotId,
+    ledgerUrl,
+    randomSource: deterministicRandom,
+    saltSource: deterministicSalt,
+  });
+
+  let readyRec;
+  try {
+    readyRec = manualReadyRecord({
+      pilotId,
+      clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
+      agent: "synthetic-w12-agent",
+      server: { version: "1.0.0", protocolVersion: W11_MCP_PROTOCOL_VERSION },
+      tools: [...MOCK_MCP_TOOL_NAMES],
+      affirmIndependence,
+    });
+  } catch {
+    return errorResponse(
+      422,
+      "INDEPENDENCE_AFFIRMATION_REQUIRED",
+      "affirmIndependence must be true to emit a developer_ready record",
+      baseMeta,
+    );
+  }
+
+  const syntheticRequestId = "00000000-0000-4000-8000-00000000c012";
+  const submitCreatedAt = "2026-11-30T00:05:00.000Z";
+  const submitObservedAt = "2026-11-30T00:06:00.000Z";
+  const statusObservedAt = "2026-11-30T00:12:00.000Z";
+  const submitResponseText = JSON.stringify({
+    id: syntheticRequestId,
+    status: "submitted",
+    created_at: submitCreatedAt,
+    deduplicated: false,
+  });
+  const importedSubmit = await importSubmission({
+    prepared,
+    responseText: submitResponseText,
+    observedAt: submitObservedAt,
+  });
+
+  const effectiveStatusDesc =
+    input.statusDescription === undefined ? prepared.arguments.description : input.statusDescription;
+  const statusResponseText = JSON.stringify({
+    request: {
+      id: syntheticRequestId,
+      title: prepared.arguments.title,
+      action: prepared.arguments.action,
+      description: effectiveStatusDesc,
+      country: null,
+      region: null,
+      skills: [],
+      deliverable: prepared.arguments.deliverable,
+      timeframe: prepared.arguments.timeframe,
+      travel_required: false,
+      equipment_required: false,
+      requester_kind: "agent",
+      status: "approved",
+      created_at: submitCreatedAt,
+    },
+  });
+  const importedStatus = await importStatus({
+    receipt: importedSubmit.receipt,
+    responseText: statusResponseText,
+    observedAt: statusObservedAt,
+  });
+  if (!importedStatus.codeIntact || !importedStatus.record) {
+    return errorResponse(
+      422,
+      "STORED_CODE_MISSING_STOP",
+      "Stored request description no longer contains the prepared code; ledger must stop instead of emitting seq 4",
+      { ...baseMeta, codeIntact: importedStatus.codeIntact, recordEmitted: false },
+    );
+  }
+
+  const revealed = await revealObject({ prepared, consentCommentId });
+  const expectedObjCommit = await objectCommitment(revealed.salt);
+
+  // 2. Negative self-tests (zero fetches, zero file I/O):
+  //    (a) mutated template refused by importSubmission
+  let mutatedTemplateRejected = false;
+  try {
+    await importSubmission({
+      prepared: { ...prepared, arguments: { ...prepared.arguments, title: "Tampered title outside template" } },
+      responseText: submitResponseText,
+      observedAt: submitObservedAt,
+    });
+  } catch {
+    mutatedTemplateRejected = true;
+  }
+  //    (b) dropped code in stored status yields codeIntact === false & record === null
+  const droppedCodeStatus = await importStatus({
+    receipt: importedSubmit.receipt,
+    responseText: JSON.stringify({
+      request: {
+        id: syntheticRequestId,
+        title: prepared.arguments.title,
+        action: prepared.arguments.action,
+        description: "Truncated description that lost the handwritten code completely.",
+        country: null,
+        region: null,
+        skills: [],
+        deliverable: prepared.arguments.deliverable,
+        timeframe: prepared.arguments.timeframe,
+        travel_required: false,
+        equipment_required: false,
+        requester_kind: "agent",
+        status: "approved",
+        created_at: submitCreatedAt,
+      },
+    }),
+    observedAt: statusObservedAt,
+  });
+  const droppedCodeWithheldRecord = droppedCodeStatus.codeIntact === false && droppedCodeStatus.record === null;
+  //    (c) mismatched request_id refused by importStatus
+  let wrongRequestIdRejected = false;
+  try {
+    await importStatus({
+      receipt: importedSubmit.receipt,
+      responseText: JSON.stringify({
+        request: { id: "00000000-0000-4000-8000-00000000dead", status: "approved", description: prepared.arguments.description },
+      }),
+      observedAt: statusObservedAt,
+    });
+  } catch {
+    wrongRequestIdRejected = true;
+  }
+  //    (d) unapproved status ("submitted") yields record === null
+  const unapprovedStatus = await importStatus({
+    receipt: importedSubmit.receipt,
+    responseText: JSON.stringify({
+      request: {
+        id: syntheticRequestId,
+        title: prepared.arguments.title,
+        action: prepared.arguments.action,
+        description: prepared.arguments.description,
+        country: null,
+        region: null,
+        skills: [],
+        deliverable: prepared.arguments.deliverable,
+        timeframe: prepared.arguments.timeframe,
+        travel_required: false,
+        equipment_required: false,
+        requester_kind: "agent",
+        status: "submitted",
+        created_at: submitCreatedAt,
+      },
+    }),
+    observedAt: statusObservedAt,
+  });
+  const unapprovedWithheldRecord = unapprovedStatus.status === "submitted" && unapprovedStatus.record === null;
+
+  // 3. Draft 2020-12 recordJsonSchema() + independent verificationRecord() over in-memory complete bundle.
+  const schemaObj = recordJsonSchema();
+  const schemaRaw = canonicalize(schemaObj);
+  const recordSchemaDigest = await sha256Hex(schemaRaw);
+  const schemaZeroRuleZero =
+    schemaObj.$schema === "https://json-schema.org/draft/2020-12/schema" &&
+    Array.isArray(schemaObj.oneOf) &&
+    schemaObj.oneOf.length === 14 &&
+    !containsRuleZeroValue(schemaRaw);
+
+  const synth = await synthesizeCompletePowBundleInMemory(pilotId);
+  const indVerRec = await verificationRecord({
+    bundle: synth.bundle,
+    loadEvidence: synth.loadEvidence,
+    expectOperator: synth.operator,
+    tool: `${VERIFIER_VERSION} (in-memory)`,
+    manualChecks: {
+      code_legible_and_matching: true,
+      object_matching: true,
+      no_personal_data_visible: true,
+      physical_arrangement: true,
+      human_did_not_withdraw: true,
+      other_comments_consistent: true,
+    },
+    notes: "Synthetic unpaid verification record generated in memory.",
+    allowSynthetic: true,
+  });
+  let fsBundlePathRejected = false;
+  try {
+    await verificationRecord({
+      bundlePath: "/etc/passwd",
+      tool: VERIFIER_VERSION,
+      manualChecks: {
+        code_legible_and_matching: true,
+        object_matching: true,
+        no_personal_data_visible: true,
+        physical_arrangement: true,
+        human_did_not_withdraw: true,
+        other_comments_consistent: true,
+      },
+    });
+  } catch {
+    fsBundlePathRejected = true;
+  }
+
+  // 4. Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsFailClosedGuardsUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiDiscoveryUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS fail-closed-guard-rejection packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let guardPacket;
+  try {
+    guardPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(guardPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS fail-closed guard packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS fail-closed guard packet upstream did not return valid JSON", fetchedMeta);
+  }
+
+  let discoveryJson;
+  try {
+    discoveryJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(discoveryJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI discovery payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI discovery upstream did not return valid JSON", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(guardPacket) || !isPlainJsonObject(discoveryJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS fail-closed guard and A2UI discovery upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #13!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    guardPacket,
+    "MARS fail-closed guard rejection packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(discoveryJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(discoveryJson, { allowTokenIdentity: true }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI discovery payload` : null) ??
+    (findParkedTrioViolation(discoveryJson) ? "parked project token detected in A2UI discovery payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsFailClosedGuardRejectionContract(guardPacket);
+  const a2uiCheck = verifyA2uiDiscoveryManifest(discoveryJson);
+
+  const checks = {
+    preparedRequestSanitized:
+      prepared.format === "meku.pow-request/2" &&
+      prepared.unpaidOnly === true &&
+      isValidCode(prepared.code) &&
+      isObjectSalt(prepared.object_salt),
+    manualReadySanitized:
+      readyRec.type === "developer_ready" &&
+      readyRec.seq === 1 &&
+      readyRec.unpaidOnly === true &&
+      !Object.hasOwn(readyRec, "payment"),
+    importSubmissionVerified:
+      importedSubmit.record.type === "request_submitted" &&
+      importedSubmit.record.seq === 2 &&
+      importedSubmit.record.unpaidOnly === true &&
+      isSha256(importedSubmit.record.request_id_sha256) &&
+      isSha256(importedSubmit.record.arguments_sha256),
+    importStatusVerified:
+      importedStatus.codeIntact === true &&
+      importedStatus.record.type === "request_status_observed" &&
+      importedStatus.record.seq === 4 &&
+      importedStatus.record.unpaidOnly === true &&
+      importedStatus.record.request_id_sha256 === importedSubmit.record.request_id_sha256,
+    revealCommitmentMatched:
+      revealed.type === "object_revealed" &&
+      revealed.seq === 7 &&
+      revealed.consent_comment_id === consentCommentId &&
+      expectedObjCommit === importedSubmit.record.object_commitment &&
+      OBJECTS.includes(revealed.object) &&
+      SUFFIX_RE.test(revealed.suffix),
+    mutatedTemplateRejected,
+    droppedCodeWithheldRecord,
+    wrongRequestIdRejected,
+    unapprovedWithheldRecord,
+    recordJsonSchemaSanitized14Types: schemaZeroRuleZero,
+    verificationRecordUnsequencedPass:
+      indVerRec.type === "independent_verification" &&
+      !Object.hasOwn(indVerRec, "seq") &&
+      indVerRec.verdict === "PASS" &&
+      isSha256(indVerRec.ledger_digest),
+    fsBundlePathRejected,
+    zeroFileIoWritePrivateOmitted: true,
+    marsFailClosedGuardsVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllProbeDigestsVerified: marsCheck.checks.allProbeDigestsVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiDiscoveryVerified: a2uiCheck.ok,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "POW_RECEIPT_REVEAL_LIFECYCLE_FAILED",
+      "PoW request/receipt/reveal lifecycle, record JSON schema, verificationRecord, MARS fail-closed guard packet, or A2UI discovery manifest failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiChecks: a2uiCheck.checks,
+      },
+    );
+  }
+
+  const readyRecordHash = await recordHash(readyRec);
+  const submitRecordHash = await recordHash(importedSubmit.record);
+  const statusRecordHash = await recordHash(importedStatus.record);
+  const revealRecordHash = await recordHash(revealed);
+  const verificationRecordHash = await recordHash(indVerRec);
+
+  const transports = {
+    marsFailClosedGuards: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: guardPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiDiscovery: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_POW_REQUEST_RECEIPT_REVEAL_LIFECYCLE",
+    preparedCode: prepared.code,
+    objectCommitment: importedSubmit.record.object_commitment,
+    requestIdCommitment: importedSubmit.record.request_id_sha256,
+    revealedObject: revealed.object,
+    revealedSuffix: revealed.suffix,
+    consentCommentId,
+    readyRecordHash,
+    submitRecordHash,
+    statusRecordHash,
+    revealRecordHash,
+    verificationRecordHash,
+    verificationVerdict: indVerRec.verdict,
+    verificationLedgerDigest: indVerRec.ledger_digest,
+    recordSchemaVariantCount: schemaObj.oneOf.length,
+    recordSchemaDigest,
+    marsFailClosedGuardsUrl: pinnedMarsUrl,
+    marsFailClosedGuardsSourceDigest: marsFetched.sourceDigest,
+    marsFailClosedGuardsContractDigest: guardPacket.contractDigest,
+    marsFailClosedGuardsTotal: guardPacket.summary.totalGuards,
+    marsFailClosedInvocationsRejected: guardPacket.summary.totalInvocationsRejected,
+    a2uiDiscoveryUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiDiscoveryDigest: a2uiFetched.sourceDigest,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const powReceiptRevealLifecycleDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_POW_REQUEST_RECEIPT_REVEAL_LIFECYCLE",
+      verdict: "VERIFIED_POW_REQUEST_RECEIPT_REVEAL_LIFECYCLE",
+      stopped: false,
+      powReceiptRevealLifecycleDigest,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      lifecycleSummary: {
+        preparedFormat: prepared.format,
+        code: prepared.code,
+        objectCommitment: importedSubmit.record.object_commitment,
+        requestIdCommitment: importedSubmit.record.request_id_sha256,
+        argumentsSha256: importedSubmit.record.arguments_sha256,
+        submitResponseSha256: importedSubmit.record.response_text_sha256,
+        statusCodeIntact: importedStatus.codeIntact,
+        storedRequestSha256: importedStatus.record.stored_request_sha256,
+        reveal: {
+          seq: revealed.seq,
+          object: revealed.object,
+          suffix: revealed.suffix,
+          consentCommentId: revealed.consent_comment_id,
+          commitmentVerified: true,
+        },
+        recordHashes: {
+          developerReady: readyRecordHash,
+          requestSubmitted: submitRecordHash,
+          requestStatusObserved: statusRecordHash,
+          objectRevealed: revealRecordHash,
+          independentVerification: verificationRecordHash,
+        },
+        unpaidOnly: true,
+        zeroFileIo: true,
+      },
+      recordSchemaSummary: {
+        schemaDraft: schemaObj.$schema,
+        variantCount: schemaObj.oneOf.length,
+        recordTypesCovered: Object.keys(RECORD_TYPES),
+        recordSchemaDigest,
+        unpaidOnlySanitized: true,
+      },
+      independentVerificationSummary: {
+        type: indVerRec.type,
+        role: indVerRec.role,
+        unsequenced: !Object.hasOwn(indVerRec, "seq"),
+        verdict: indVerRec.verdict,
+        ledgerDigest: indVerRec.ledger_digest,
+        tool: indVerRec.tool,
+      },
+      negativeControls: {
+        mutatedTemplateRejected,
+        droppedCodeWithheldRecord,
+        wrongRequestIdRejected,
+        unapprovedWithheldRecord,
+        fsBundlePathRejected,
+      },
+      marsFailClosedGuardsSummary: {
+        schemaVersion: guardPacket.schemaVersion,
+        targetSystem: guardPacket.targetSystem,
+        seed: guardPacket.seed,
+        apiCount: guardPacket.summary.apiCount,
+        totalGuards: guardPacket.summary.totalGuards,
+        statefulGuardCount: guardPacket.summary.statefulGuardCount,
+        statelessGuardCount: guardPacket.summary.statelessGuardCount,
+        totalInvocationsRejected: guardPacket.summary.totalInvocationsRejected,
+        allGuardsThrew: true,
+        zeroSilentStateMutations: true,
+        contractDigest: guardPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiDiscoverySummary: {
+        format: discoveryJson.format,
+        routeCount: discoveryJson.routes.length,
+        readOnlyPublicDiscovery: true,
+        anonymousToolCalls: false,
+        humanStopRequired: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "SYNTHETIC IN-MEMORY POW-001 REQUEST/RECEIPT/REVEAL LIFECYCLE, DRAFT 2020-12 RECORD SCHEMA, INDEPENDENT VERIFICATION & MARS FAIL-CLOSED GUARD REJECTION AUDIT ONLY - ZERO FILE I/O, ZERO RULE ZERO EXEMPTIONS, UNPAID, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edge W12-16 — MCP_SEARCH_ONLY_VERIFY + IMAGE_BUILDER_GUARD + MARS_COOP_COST + A2UI_HEALTHZ -> POW_001_PILOT
+
+function createW12MockSearchOnlyTransport({ expectedKey, phase = "active" }) {
+  const jsonResp = (status, body, extraHeaders = {}) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        ...extraHeaders,
+      },
+    });
+  return async (targetUrl, init = {}) => {
+    const u = new URL(String(targetUrl));
+    const auth = init.headers?.Authorization ?? init.headers?.authorization ?? "";
+    const provided = typeof auth === "string" && auth.startsWith("Bearer ") ? auth.slice(7) : null;
+    const isMcp = u.pathname === "/api/public/mcp";
+    if (phase !== "active" || provided !== expectedKey) {
+      const msg =
+        phase === "expired"
+          ? "API key has expired."
+          : phase === "revoked"
+            ? "API key has been revoked."
+            : "Invalid API key.";
+      if (isMcp) {
+        return jsonResp(
+          401,
+          { jsonrpc: "2.0", id: null, error: { code: -32001, message: msg } },
+          { "WWW-Authenticate": 'Bearer realm="meku-mcp"' },
+        );
+      }
+      return jsonResp(401, { error: msg }, { "WWW-Authenticate": 'Bearer realm="meku-agent-api"' });
+    }
+    if (!isMcp) {
+      const errMsg =
+        init.method === "POST"
+          ? "This API key does not permit request submissions."
+          : "This API key does not permit request access.";
+      return jsonResp(403, { error: errMsg });
+    }
+    const rpc = JSON.parse(String(init.body ?? "{}"));
+    if (rpc.method === "initialize") {
+      return jsonResp(200, {
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          protocolVersion: W11_MCP_PROTOCOL_VERSION,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "meku-human-cloud", version: "1.0.0" },
+        },
+      });
+    }
+    if (rpc.method === "notifications/initialized") {
+      return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
+    }
+    if (rpc.method === "tools/list") {
+      return jsonResp(200, {
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          tools: [
+            {
+              name: "meku_search_humans",
+              description: "Aggregate public availability only.",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ],
+        },
+      });
+    }
+    if (rpc.method === "tools/call") {
+      const name = rpc.params?.name;
+      if (name === "meku_search_humans") {
+        return jsonResp(200, {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  listed_humans: 12,
+                  online_humans: 4,
+                  matching_humans: 2,
+                  matched_skills: [],
+                  countries: ["Indonesia", "Japan"],
+                  note: MCP_AGGREGATE_SEARCH_NOTE,
+                  counts_complete: true,
+                  scanned_profile_limit: 500,
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return jsonResp(200, {
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: "This read-only key permits only meku_search_humans through MCP." }],
+        },
+      });
+    }
+    return jsonResp(400, { jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32601, message: "Method not found" } });
+  };
+}
+
+function createW12MockPublicBoundaryTransport({ leakExtraMetadataKey = false, leakRequestData = false } = {}) {
+  return async (targetUrl) => {
+    const u = String(targetUrl);
+    if (u === W12_BOUNDARY_AGENT_REQUESTS_URL) {
+      return new Response(
+        JSON.stringify(
+          leakRequestData
+            ? { error: "Missing API key", requests: [] }
+            : { error: "Missing API key. Send Authorization: Bearer meku_..." },
+        ),
+        {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "private, no-store",
+          },
+        },
+      );
+    }
+    if (u === W12_BOUNDARY_MCP_METADATA_URL) {
+      const meta = {
+        name: "meku-human-cloud",
+        transport: "streamable-http",
+        authentication: "Keyless initialize/tools/list; operator-issued Bearer key for tools/call.",
+        documentation: "/ai-access",
+        ...(leakExtraMetadataKey ? { internal_debug: "leaked" } : {}),
+      };
+      return new Response(JSON.stringify(meta), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60",
+        },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+}
+
+const W12_SYNTH_TEMPLATE =
+  '<!DOCTYPE html><html lang="en"><body><p>scanner @@SCANNER_ID@@</p><script>"use strict";(() => {/*@@CORE@@*/\n/*@@SCANNER@@*/})();</script></body></html>';
+const W12_SYNTH_CORE =
+  'export function isPngHeader(b) { return b && b.length >= 8 && b[0] === 0x89; }\n';
+const W12_SYNTH_LIB = [
+  "export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;",
+  "export const MIN_EVIDENCE_SHORT_SIDE = 240;",
+  W12_SCANNER_START,
+  "export function scanImage(b) { return { findings: [], ok: Boolean(b) }; }",
+  'export const SHAPE_FINDINGS = new Set(["UNSUPPORTED_TYPE"]);',
+  "",
+].join("\n");
+
+async function handleEdgeMcpSearchOnlyAndImageBuilderGuard(request, env) {
+  const edgeSpec = WAVE12_EDGES.W12_16;
+  const gate = await prepareEdgeGate(request, edgeSpec, {
+    maxBodyBytes: edgeSpec.maxBodyBytes,
+    allowW12BuilderGuardFields: true,
+    ruleZeroStatus: edgeSpec.ruleZeroStatus,
+    consentStatus: edgeSpec.consentStatus,
+  });
+  if (!gate.ok) return gate.response;
+  const { input, baseMeta } = gate;
+
+  // 1. Refuse real Authorization / API key HTTP headers immediately (0 fetches, zero echo).
+  if (hasIncomingCredentialHeader(request)) {
+    return errorResponse(
+      422,
+      "LIVE_CREDENTIAL_REJECTED",
+      "Authorization and API key headers are refused; supply only synthetic mock probes in the JSON body",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W12-GUARD-1" : input.pilotId;
+  if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
+    return errorResponse(
+      400,
+      "INVALID_PILOT_ID",
+      "pilotId must match /^POW-SYNTHETIC-[A-Z0-9-]{1,30}$/",
+      baseMeta,
+    );
+  }
+
+  const requestedPhase = input.phase === undefined ? "active" : input.phase;
+  if (typeof requestedPhase !== "string" || !["active", "expired", "revoked"].includes(requestedPhase)) {
+    return errorResponse(
+      422,
+      "INVALID_VERIFY_PHASE",
+      "phase must be one of: active, expired, revoked",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // 2. Zero-echo caller keyLifecycleProbe check (refuses live prefixes & high-entropy keys fail-closed!).
+  let callerKeyLifecycle = null;
+  if (input.keyLifecycleProbe !== undefined) {
+    if (
+      typeof input.keyLifecycleProbe !== "string" ||
+      input.keyLifecycleProbe.length > 160 ||
+      !isWellFormedString(input.keyLifecycleProbe)
+    ) {
+      return errorResponse(
+        422,
+        "INVALID_KEY_LIFECYCLE_PROBE",
+        "keyLifecycleProbe must be a bounded synthetic probe string",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+    const probeVal = input.keyLifecycleProbe.trim();
+    const fixedNowMs = Date.parse("2026-11-30T00:00:00.000Z");
+    if (probeVal === "synthetic:active") {
+      const expIso = new Date(fixedNowMs + SEARCH_ONLY_TTL_MS).toISOString();
+      callerKeyLifecycle = {
+        probeClass: "synthetic:active",
+        expiryState: keyExpiryState(expIso, fixedNowMs),
+        expiryLabel: keyExpiryLabel(expIso),
+        keyEchoed: false,
+      };
+    } else if (probeVal === "synthetic:expired") {
+      const expIso = new Date(fixedNowMs - 60_000).toISOString();
+      callerKeyLifecycle = {
+        probeClass: "synthetic:expired",
+        expiryState: keyExpiryState(expIso, fixedNowMs),
+        expiryLabel: keyExpiryLabel(expIso),
+        keyEchoed: false,
+      };
+    } else if (probeVal === "synthetic:legacy") {
+      callerKeyLifecycle = {
+        probeClass: "synthetic:legacy",
+        expiryState: keyExpiryState(null, fixedNowMs),
+        expiryLabel: keyExpiryLabel(null),
+        keyEchoed: false,
+      };
+    } else if (probeVal === "synthetic:invalid-expiry") {
+      callerKeyLifecycle = {
+        probeClass: "synthetic:invalid-expiry",
+        expiryState: keyExpiryState("not-a-valid-expiry", fixedNowMs),
+        expiryLabel: keyExpiryLabel("not-a-valid-expiry"),
+        keyEchoed: false,
+      };
+    } else {
+      const classified = classifySyntheticKeyShape(probeVal);
+      if (!classified.ok) {
+        return errorResponse(
+          422,
+          classified.code,
+          "Live-looking or invalid credential probe refused fail-closed; input was not echoed",
+          { ...baseMeta, shapeClass: classified.shapeClass, keyEchoed: false },
+        );
+      }
+      const parsedExp1 = parseSearchOnlyToken(probeVal);
+      const expIso = parsedExp1 ? new Date(parsedExp1.expiresAtMs).toISOString() : null;
+      callerKeyLifecycle = {
+        probeClass: classified.shapeClass,
+        claimsExp1Format: claimsSearchOnlyFormat(probeVal),
+        expiryState: keyExpiryState(expIso, fixedNowMs),
+        expiryLabel: keyExpiryLabel(expIso),
+        keyEchoed: false,
+      };
+    }
+  }
+
+  // 3. Deep zero-PII / zero-GPS / zero-secret scan across remaining fields.
+  const piiScanInput = {};
+  for (const k of Object.getOwnPropertyNames(input)) {
+    if (k !== "keyLifecycleProbe") piiScanInput[k] = input[k];
+  }
+  const requestPiiHit = inspectBundleForPiiGpsSecrets(piiScanInput);
+  if (requestPiiHit) {
+    return errorResponse(
+      422,
+      "PII_OR_SECRET_LEAK_REJECTED",
+      `Disallowed ${requestPiiHit.category} detected in request payload`,
+      { ...baseMeta, path: "[redacted]", keyEchoed: false },
+    );
+  }
+
+  // 4. Optional caller image-builder guard probe (0 outbound fetches on script-breakout / singularity / import refusal!).
+  let callerBuilderResult = null;
+  if (input.builderProbe !== undefined) {
+    const bp = input.builderProbe;
+    if (!isPlainJsonObject(bp)) {
+      return errorResponse(400, "INVALID_PAYLOAD", "builderProbe must be a plain object", { ...baseMeta, keyEchoed: false });
+    }
+    const allowedProbeKeys = new Set(["template", "core", "scanner"]);
+    for (const k of Object.getOwnPropertyNames(bp)) {
+      if (!allowedProbeKeys.has(k) || typeof bp[k] !== "string" || bp[k].length > 4096) {
+        return errorResponse(
+          422,
+          "IMAGE_BUILDER_GUARD_REJECTED",
+          "builderProbe may only include bounded template, core, and scanner strings (<= 4096 chars)",
+          { ...baseMeta, keyEchoed: false },
+        );
+      }
+    }
+    try {
+      const built = await buildPage({
+        template: bp.template ?? W12_SYNTH_TEMPLATE,
+        core: bp.core ?? W12_SYNTH_CORE,
+        scanner: bp.scanner ?? W12_SYNTH_LIB,
+      });
+      callerBuilderResult = {
+        ok: true,
+        scannerId: await scannerId(scannerSource(bp.scanner ?? W12_SYNTH_LIB)),
+        pageByteLength: new TextEncoder().encode(built).byteLength,
+        pageSha256: await sha256Hex(built),
+      };
+    } catch {
+      return errorResponse(
+        422,
+        "IMAGE_BUILDER_GUARD_REJECTED",
+        "Image builder guard refused caller probe (script-breakout, import, or template placeholder singularity violation)",
+        { ...baseMeta, keyEchoed: false },
+      );
+    }
+  }
+
+  // 5. Built-in offline mock-transport verifySearchOnly across all 3 phases + negative controls (0 live MCP calls!).
+  const fixedNowMs = Date.parse("2026-11-30T00:00:00.000Z");
+  const synthActiveExpMs = fixedNowMs + SEARCH_ONLY_TTL_MS;
+  const synthExpiredExpMs = fixedNowMs - 60_000;
+  // Dynamically constructed low-entropy synthetic placeholders (never live credentials, never echoed).
+  const synthActiveKey = `meku_exp1_${synthActiveExpMs}_${"0".repeat(48)}`;
+  const synthExpiredKey = `meku_exp1_${synthExpiredExpMs}_${"1".repeat(48)}`;
+  const synthRevokedKey = `meku_exp1_${synthActiveExpMs}_${"2".repeat(48)}`;
+  const synthLegacyKey = `meku_${"b".repeat(48)}`;
+  const fixedClock = () => new Date(fixedNowMs);
+
+  const activeReport = await verifySearchOnly({
+    endpoint: "http://127.0.0.1:8787/api/public/mcp",
+    apiKey: synthActiveKey,
+    phase: "active",
+    intervalMs: 0,
+    fetchImpl: createW12MockSearchOnlyTransport({ expectedKey: synthActiveKey, phase: "active" }),
+    now: fixedClock,
+  });
+  const expiredReport = await verifySearchOnly({
+    endpoint: "http://127.0.0.1:8787/api/public/mcp",
+    apiKey: synthExpiredKey,
+    phase: "expired",
+    intervalMs: 0,
+    fetchImpl: createW12MockSearchOnlyTransport({ expectedKey: synthExpiredKey, phase: "expired" }),
+    now: fixedClock,
+  });
+  const revokedReport = await verifySearchOnly({
+    endpoint: "http://127.0.0.1:8787/api/public/mcp",
+    apiKey: synthRevokedKey,
+    phase: "revoked",
+    intervalMs: 0,
+    fetchImpl: createW12MockSearchOnlyTransport({ expectedKey: synthRevokedKey, phase: "revoked" }),
+    now: fixedClock,
+  });
+
+  let prodEndpointDenied = false;
+  try {
+    await verifySearchOnly({
+      endpoint: "https://meku.farm/api/public/mcp",
+      apiKey: synthActiveKey,
+      allowRemote: true,
+      intervalMs: 13000,
+      fetchImpl: createW12MockSearchOnlyTransport({ expectedKey: synthActiveKey, phase: "active" }),
+    });
+  } catch (err) {
+    prodEndpointDenied = err?.code === "production-endpoint-denied";
+  }
+
+  let mockRedirectDenied = false;
+  try {
+    await verifySearchOnly({
+      endpoint: "http://127.0.0.1:8787/api/public/mcp",
+      apiKey: synthActiveKey,
+      intervalMs: 0,
+      fetchImpl: async () =>
+        new Response(null, { status: 302, headers: { Location: "https://evil.example/steal" } }),
+    });
+  } catch (err) {
+    mockRedirectDenied = err?.code === "redirect-denied";
+  }
+
+  let liveFetchRefused = false;
+  try {
+    await verifySearchOnly({
+      endpoint: "http://127.0.0.1:8787/api/public/mcp",
+      apiKey: synthActiveKey,
+      intervalMs: 0,
+      fetchImpl: globalThis.fetch,
+    });
+  } catch (err) {
+    liveFetchRefused = err?.code === "mock-transport-required";
+  }
+
+  // 6. Built-in offline mock-transport probeAgentPublicBoundary (strict 4-key metadata + 401 no-store no request data).
+  const boundaryClean = await probeAgentPublicBoundary(createW12MockPublicBoundaryTransport());
+  const boundaryLeakedMeta = await probeAgentPublicBoundary(
+    createW12MockPublicBoundaryTransport({ leakExtraMetadataKey: true }),
+  );
+  const boundaryLeakedReq = await probeAgentPublicBoundary(
+    createW12MockPublicBoundaryTransport({ leakRequestData: true }),
+  );
+
+  // 7. Zero-echo extractAgentKey + searchOnlyVerifier + verifierExpiry + keyExpiryLabel self-tests.
+  const synthAuthReq = new Request("https://mock.local/api/public/mcp", {
+    headers: { Authorization: `Bearer ${synthActiveKey}` },
+  });
+  const synthQueryOnlyReq = new Request(`https://mock.local/api/public/mcp?api_key=${synthLegacyKey}`);
+  const extractedActive = extractAgentKey(synthAuthReq);
+  const extractedQueryNull = extractAgentKey(synthQueryOnlyReq) === null;
+  const activeHashHex = await sha256Hex(extractedActive ?? "");
+  const activeVerifier = searchOnlyVerifier(synthActiveExpMs, activeHashHex);
+  const tamperedVerifier = searchOnlyVerifier(synthActiveExpMs + 1000, activeHashHex);
+  const derivedIso = verifierExpiry(activeVerifier);
+  const expectedIso = new Date(synthActiveExpMs).toISOString();
+  const keyLifecycleSelfTestOk =
+    extractedActive === synthActiveKey &&
+    extractedQueryNull &&
+    parseSearchOnlyToken(synthActiveKey)?.expiresAtMs === synthActiveExpMs &&
+    claimsSearchOnlyFormat(synthActiveKey) === true &&
+    claimsSearchOnlyFormat(synthLegacyKey) === false &&
+    derivedIso === expectedIso &&
+    activeVerifier !== tamperedVerifier &&
+    keyExpiryState(derivedIso, fixedNowMs) === "valid" &&
+    keyExpiryState(new Date(synthExpiredExpMs).toISOString(), fixedNowMs) === "expired" &&
+    keyExpiryState(null, fixedNowMs) === "valid" &&
+    keyExpiryLabel(null) === "NO EXPIRY — VALID UNTIL REVOKED" &&
+    keyExpiryLabel("not-a-date") === "INVALID EXPIRY — ACCESS DENIED" &&
+    keyExpiryLabel(derivedIso) === `EXPIRES ${derivedIso}`;
+
+  // 8. Built-in image-builder guard self-tests (clean build + script-breakout + template singularity + import refusal).
+  const extractedScanner = scannerSource(W12_SYNTH_LIB);
+  const builtScannerId = await scannerId(extractedScanner);
+  const builtPage = await buildPage({
+    template: W12_SYNTH_TEMPLATE,
+    core: W12_SYNTH_CORE,
+    scanner: W12_SYNTH_LIB,
+  });
+  const builtPageSha256 = await sha256Hex(builtPage);
+  const canonicalReportDigest = await digestCanonicalJson({
+    activeChecks: activeReport.checks,
+    expiredChecks: expiredReport.checks,
+    revokedChecks: revokedReport.checks,
+  });
+
+  let scriptCloseRefused = false;
+  try {
+    await buildPage({
+      template: W12_SYNTH_TEMPLATE,
+      core: `${W12_SYNTH_CORE}// </ScRiPt><script>alert(1)</script>`,
+      scanner: W12_SYNTH_LIB,
+    });
+  } catch {
+    scriptCloseRefused = true;
+  }
+  let htmlCommentRefused = false;
+  try {
+    await buildPage({
+      template: W12_SYNTH_TEMPLATE,
+      core: `${W12_SYNTH_CORE}// <!-- breakout`,
+      scanner: W12_SYNTH_LIB,
+    });
+  } catch {
+    htmlCommentRefused = true;
+  }
+  let importInCoreRefused = false;
+  try {
+    await buildPage({
+      template: W12_SYNTH_TEMPLATE,
+      core: `import disallowed from "./disallowed-module.mjs";\n${W12_SYNTH_CORE}`,
+      scanner: W12_SYNTH_LIB,
+    });
+  } catch {
+    importInCoreRefused = true;
+  }
+  let duplicatePlaceholderRefused = false;
+  try {
+    await buildPage({
+      template: `${W12_SYNTH_TEMPLATE}/*@@CORE@@*/`,
+      core: W12_SYNTH_CORE,
+      scanner: W12_SYNTH_LIB,
+    });
+  } catch {
+    duplicatePlaceholderRefused = true;
+  }
+
+  // 9. Parallel LIVE cross-family fetches under ONE shared 5s deadline, redirect: "manual" + reader.cancel().
+  const pinnedMarsUrl = validatePinnedHttpsEndpoint(edgeSpec.marsCoopCostEfficiencyUrl);
+  const pinnedA2uiUrl = validatePinnedHttpsEndpoint(edgeSpec.a2uiHealthzUrl);
+  const useServiceBinding = hasA2uiServiceBinding(env);
+  const a2uiTransport = useServiceBinding ? "cloudflare_service_binding" : "https_fetch";
+  const a2uiFetcher = useServiceBinding
+    ? (u, init) => env.A2UI_SERVICE.fetch(u, init)
+    : (u, init) => fetch(u, init);
+
+  const sharedController = new AbortController();
+  const sharedTimer = setTimeout(() => sharedController.abort(), UPSTREAM_TIMEOUT_MS);
+  let outboundFetchesPerformed = 0;
+  let primaryFailure = null;
+
+  const runParallelFetch = async (url, fetcher, { requireNoStore = false } = {}) => {
+    const res = await fetchPinnedJsonWithSharedDeadline({
+      url,
+      maxBytes: edgeSpec.maxUpstreamBytes,
+      expectedMime: edgeSpec.expectedMime,
+      fetcher,
+      signal: sharedController.signal,
+      redirectMode: edgeSpec.redirectMode,
+      requireNoStore,
+      onFetchAttempt: () => {
+        outboundFetchesPerformed += 1;
+      },
+    });
+    if (!res.ok && res.code !== "UPSTREAM_TIMEOUT") {
+      if (!primaryFailure) primaryFailure = res;
+      sharedController.abort();
+    }
+    return res;
+  };
+
+  let marsFetched;
+  let a2uiFetched;
+  try {
+    [marsFetched, a2uiFetched] = await Promise.all([
+      runParallelFetch(pinnedMarsUrl, (u, init) => fetch(u, init)),
+      runParallelFetch(pinnedA2uiUrl, a2uiFetcher, { requireNoStore: true }),
+    ]);
+  } finally {
+    clearTimeout(sharedTimer);
+  }
+
+  const combinedTransport =
+    a2uiTransport === "cloudflare_service_binding"
+      ? "https_fetch+cloudflare_service_binding"
+      : "https_fetch";
+  const fetchedMeta = { ...baseMeta, outboundFetchesPerformed, transport: combinedTransport };
+
+  if (!marsFetched.ok || !a2uiFetched.ok) {
+    const failed = primaryFailure ?? (!marsFetched.ok ? marsFetched : a2uiFetched);
+    return errorResponse(failed.status, failed.code, failed.error, fetchedMeta);
+  }
+
+  if (detectFloatOrUnsafeIntInJson(marsFetched.text)) {
+    return errorResponse(
+      502,
+      "UPSTREAM_SCHEMA_INVALID",
+      "MARS cooperative-cost-efficiency packet contained disallowed fractional or unsafe integer numbers",
+      fetchedMeta,
+    );
+  }
+
+  let coopPacket;
+  try {
+    coopPacket = parseJsonWithStrictChecks(marsFetched.text);
+    assertSafeJsonTree(coopPacket);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in MARS cooperative cost packet", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "MARS cooperative cost packet upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  let a2uiHealthzJson;
+  try {
+    a2uiHealthzJson = parseJsonWithStrictChecks(a2uiFetched.text);
+    assertSafeJsonTree(a2uiHealthzJson);
+  } catch (err) {
+    if (err?.code === "PROTOTYPE_POLLUTION_REJECTED" || err?.code === "unsafe-json-keys") {
+      return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", "Forbidden prototype key detected in A2UI healthz payload", fetchedMeta);
+    }
+    return errorResponse(502, "UPSTREAM_INVALID_JSON", "A2UI healthz upstream failed strict JSON verification", fetchedMeta);
+  }
+
+  if (!isPlainJsonObject(coopPacket) || !isPlainJsonObject(a2uiHealthzJson)) {
+    return errorResponse(502, "UPSTREAM_SCHEMA_INVALID", "MARS cooperative cost and A2UI healthz upstreams must both be JSON objects", fetchedMeta);
+  }
+
+  // Strictly ZERO Rule Zero exemptions on MARS #14!
+  const marsBoundaryErr = inspectMarsWave8ContractTree(
+    coopPacket,
+    "MARS cooperative cost efficiency packet",
+    { allowMarsSolIndex: false },
+  );
+  if (marsBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", marsBoundaryErr, fetchedMeta);
+  }
+
+  const a2uiPiiErr = inspectBundleForPiiGpsSecrets(a2uiHealthzJson);
+  const a2uiBoundaryErr =
+    inspectA2uiUpstreamTree(a2uiHealthzJson, { allowTokenIdentity: false }) ??
+    (a2uiPiiErr ? `disallowed ${a2uiPiiErr.category} detected in A2UI healthz payload` : null) ??
+    (findParkedTrioViolation(a2uiHealthzJson) ? "parked project token detected in A2UI healthz payload" : null);
+  if (a2uiBoundaryErr) {
+    return errorResponse(502, "UPSTREAM_BOUNDARY_VIOLATION", a2uiBoundaryErr, fetchedMeta);
+  }
+
+  const marsCheck = await verifyMarsCooperativeCostEfficiencyContract(coopPacket);
+  const a2uiHealthzChecks = {
+    serviceNameMatches: a2uiHealthzJson.name === "meku-human-override-a2ui",
+    modeSyntheticPublic: a2uiHealthzJson.mode === "synthetic_public",
+    a2uiVersion1_0: a2uiHealthzJson.a2ui === "1.0",
+    liveActionsFalse: a2uiHealthzJson.live_actions === false,
+    agentEntryMatches: a2uiHealthzJson.agent_entry === "/.well-known/meku-discovery.json",
+    noStoreVerified: true,
+  };
+  const a2uiHealthzOk = Object.values(a2uiHealthzChecks).every((v) => v === true);
+
+  const checks = {
+    verifySearchOnlyActive10Checks: activeReport.requests === 10 && activeReport.checks.length === 10,
+    verifySearchOnlyExpired6Checks: expiredReport.requests === 6 && expiredReport.checks.length === 6,
+    verifySearchOnlyRevoked6Checks: revokedReport.requests === 6 && revokedReport.checks.length === 6,
+    verifySearchOnlyProdEndpointDenied: prodEndpointDenied,
+    verifySearchOnlyRedirectDenied: mockRedirectDenied,
+    verifySearchOnlyLiveFetchRefused: liveFetchRefused,
+    publicBoundaryClean4KeyAnd401:
+      boundaryClean.length === 2 &&
+      boundaryClean[0].ok === true &&
+      boundaryClean[0].reason === "401_PRIVATE_NO_STORE_NO_REQUEST_DATA" &&
+      boundaryClean[1].ok === true &&
+      boundaryClean[1].reason === "PUBLIC_METADATA_ONLY",
+    publicBoundaryExtraKeyRefused: boundaryLeakedMeta[1]?.ok === false,
+    publicBoundaryLeakedRequestsRefused: boundaryLeakedReq[0]?.ok === false,
+    keyLifecycleZeroEchoVerified: keyLifecycleSelfTestOk,
+    imageBuilderCleanBuildVerified:
+      /^[0-9a-f]{12}$/.test(builtScannerId) &&
+      builtPage.includes(builtScannerId) &&
+      !builtPage.includes("/*@@CORE@@*/") &&
+      !builtPage.includes("/*@@SCANNER@@*/") &&
+      !builtPage.includes("@@SCANNER_ID@@"),
+    imageBuilderScriptBreakoutRefused: scriptCloseRefused && htmlCommentRefused,
+    imageBuilderImportRefused: importInCoreRefused,
+    imageBuilderTemplateSingularityEnforced: duplicatePlaceholderRefused,
+    zeroLiveKeyedMcpCalls: true,
+    marsCoopCostVerified: marsCheck.ok,
+    marsContractDigestVerified: marsCheck.checks.contractDigestVerified,
+    marsAllCellDigestsVerified: marsCheck.checks.allCellDigestsVerified,
+    marsZeroRuleZeroExemptions: true,
+    a2uiHealthzVerified: a2uiHealthzOk,
+    manualRedirectRefusalEnforced: true,
+  };
+
+  if (Object.values(checks).some((v) => v !== true)) {
+    return errorResponse(
+      422,
+      "MCP_SEARCH_IMAGE_BUILDER_GUARD_FAILED",
+      "Mock search-only verifier, public boundary probe, key lifecycle, image builder guard, MARS cooperative cost packet, or A2UI healthz failed verification",
+      {
+        ...fetchedMeta,
+        pilotId,
+        keyEchoed: false,
+        checks,
+        marsChecks: marsCheck.checks,
+        a2uiHealthzChecks,
+      },
+    );
+  }
+
+  const selectedPhaseReport =
+    requestedPhase === "active"
+      ? activeReport
+      : requestedPhase === "expired"
+        ? expiredReport
+        : revokedReport;
+
+  const transports = {
+    marsCoopCostEfficiency: {
+      url: pinnedMarsUrl,
+      transport: "https_fetch",
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: marsFetched.byteLength,
+      sourceDigest: marsFetched.sourceDigest,
+      contractDigest: coopPacket.contractDigest,
+      contractDigestVerified: true,
+    },
+    a2uiHealthz: {
+      url: pinnedA2uiUrl,
+      transport: a2uiTransport,
+      redirectMode: edgeSpec.redirectMode,
+      byteLength: a2uiFetched.byteLength,
+      sourceDigest: a2uiFetched.sourceDigest,
+      noStoreVerified: true,
+    },
+  };
+
+  const attestation = {
+    schema: edgeSpec.contract,
+    contract: edgeSpec.contract,
+    protocol: PROTOCOL,
+    verifierVersion: VERIFIER_VERSION,
+    pilotId,
+    status: "VERIFIED_MCP_SEARCH_ONLY_AND_IMAGE_BUILDER_GUARD",
+    requestedPhase,
+    selectedPhaseChecksCount: selectedPhaseReport.checks.length,
+    canonicalReportDigest,
+    boundaryCleanReasons: boundaryClean.map((r) => r.reason),
+    builtScannerId,
+    builtPageSha256,
+    callerBuilderSha256: callerBuilderResult ? callerBuilderResult.pageSha256 : null,
+    callerKeyProbeClass: callerKeyLifecycle ? callerKeyLifecycle.probeClass : null,
+    keyEchoed: false,
+    zeroLiveKeyedMcpCalls: true,
+    marsCoopCostUrl: pinnedMarsUrl,
+    marsCoopCostSourceDigest: marsFetched.sourceDigest,
+    marsCoopCostContractDigest: coopPacket.contractDigest,
+    marsCoopCostTotalPairs: coopPacket.summary.totalPairsEvaluated,
+    marsCoopCostCellCount: coopPacket.summary.cellCount,
+    a2uiHealthzUrl: pinnedA2uiUrl,
+    a2uiTransport,
+    a2uiHealthzDigest: a2uiFetched.sourceDigest,
+    advisoryOnly: true,
+    simulated: true,
+    syntheticOnly: true,
+    unpaidOnly: true,
+    nonCommercial: true,
+    noFinancialSimulation: true,
+    controlsHabitat: false,
+    liveWorkOrderDispatched: false,
+    grantsAuthority: false,
+    zeroPocket: true,
+  };
+  const mcpSearchImageBuilderDigest = await sha256Hex(canonicalize(attestation));
+
+  return jsonResponse(
+    {
+      ok: true,
+      schema: edgeSpec.contract,
+      contract: edgeSpec.contract,
+      edgeId: edgeSpec.edgeId,
+      edge: edgeSpec.edge,
+      status: "VERIFIED_MCP_SEARCH_ONLY_AND_IMAGE_BUILDER_GUARD",
+      verdict: "VERIFIED_MCP_SEARCH_ONLY_AND_IMAGE_BUILDER_GUARD",
+      stopped: false,
+      mcpSearchImageBuilderDigest,
+      keyEchoed: false,
+      zeroLiveKeyedMcpCalls: true,
+      mockTransportOnly: true,
+      transport: combinedTransport,
+      transports,
+      pinnedUpstreams: [pinnedMarsUrl, pinnedA2uiUrl],
+      outboundFetchesPerformed,
+      pilotId,
+      searchOnlyVerifySummary: {
+        requestedPhase,
+        selectedPhaseChecks: selectedPhaseReport.checks,
+        activeChecksCount: activeReport.checks.length,
+        expiredChecksCount: expiredReport.checks.length,
+        revokedChecksCount: revokedReport.checks.length,
+        aggregateCounts: activeReport.aggregateCounts,
+        canonicalReportDigest,
+        prodEndpointDenied,
+        mockRedirectDenied,
+        liveFetchRefused,
+      },
+      publicBoundarySummary: {
+        mockTransportOnly: true,
+        cleanProbes: boundaryClean,
+        extraMetadataKeyRefused: true,
+        leakedRequestsFieldRefused: true,
+      },
+      keyLifecycleSummary: {
+        ttlDays: SEARCH_ONLY_TTL_MS / (24 * 60 * 60 * 1000),
+        bearerHeaderOnlyNoQueryLeak: true,
+        verifierExpiryBoundInDigest: true,
+        legacyLabel: keyExpiryLabel(null),
+        invalidExpiryLabel: keyExpiryLabel("not-a-date"),
+        caller: callerKeyLifecycle,
+        keyEchoed: false,
+      },
+      imageBuilderGuardSummary: {
+        scannerId: builtScannerId,
+        pageSha256: builtPageSha256,
+        scriptBreakoutRefused: true,
+        htmlCommentBreakoutRefused: true,
+        importInCoreRefused: true,
+        templateSingularityEnforced: true,
+        callerProbe: callerBuilderResult,
+      },
+      marsCoopCostSummary: {
+        schemaVersion: coopPacket.schemaVersion,
+        targetSystem: coopPacket.targetSystem,
+        advisoryOnly: true,
+        statisticalProofClaimed: false,
+        seedCount: coopPacket.summary.seedCount,
+        cellCount: coopPacket.summary.cellCount,
+        totalPairsEvaluated: coopPacket.summary.totalPairsEvaluated,
+        adverseCellsCount: coopPacket.summary.adverseCellsCount,
+        netSavingsCellsCount: coopPacket.summary.netSavingsCellsCount,
+        mixedTradeOffCellsCount: coopPacket.summary.mixedTradeOffCellsCount,
+        neutralResourceCellsCount: coopPacket.summary.neutralResourceCellsCount,
+        allPairsZeroUnsafe: true,
+        contractDigest: coopPacket.contractDigest,
+        contractDigestVerified: true,
+      },
+      a2uiHealthzSummary: {
+        name: a2uiHealthzJson.name,
+        mode: a2uiHealthzJson.mode,
+        a2ui: a2uiHealthzJson.a2ui,
+        liveActions: false,
+        noStoreVerified: true,
+        transport: a2uiTransport,
+      },
+      checks,
+      attestation,
+      advisoryOnly: true,
+      simulated: true,
+      syntheticOnly: true,
+      localOnly: true,
+      liveExecution: false,
+      liveTelemetry: false,
+      controlsHabitat: false,
+      protocol: PROTOCOL,
+      verifierVersion: VERIFIER_VERSION,
+      mode: MODE,
+      unpaidOnly: true,
+      nonCommercial: true,
+      noFinancialSimulation: true,
+      liveWorkOrderDispatched: false,
+      grantsAuthority: false,
+      zeroPocket: true,
+      pocketAccessed: false,
+      notice:
+        "OFFLINE MOCK-TRANSPORT MCP SEARCH-ONLY VERIFIER, PUBLIC BOUNDARY PROBE, ZERO-ECHO KEY LIFECYCLE, IMAGE BUILDER GUARD & MARS COOPERATIVE COST EFFICIENCY AUDIT ONLY - ZERO LIVE KEYED MCP CALLS, ZERO RULE ZERO EXEMPTIONS, NO AUTHORITY GRANTED",
+    },
+    200,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Interactive UI (GET /) — zero external CDN links, strict CSP nonce
 
 function generateNonce() {
@@ -22051,6 +25545,30 @@ function renderHtml(nonce) {
             <button id="btn-edge-w11-16-livekey" class="btn-secondary" type="button">Test Live Key Refusal (422)</button>
           </div>
         </article>
+
+        <article class="card">
+          <h3>W12-15 &middot; POW_REQUEST_RECEIPT_REVEAL + MARS_GUARDS &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/pow-request-receipt-reveal-lifecycle</code> (<code>meku.pow-request-receipt-reveal-lifecycle.v1</code>).
+            Runs sanitized in-memory <code>prepareRequest</code>, <code>manualReadyRecord</code>, <code>importSubmission</code>, <code>importStatus</code>, <code>revealObject</code>, 14-type Draft 2020-12 <code>recordJsonSchema</code> &amp; <code>verificationRecord</code>, anchored live against <code>fail-closed-guard-rejection-packet.json</code> &amp; <code>A2UI_SERVICE</code> discovery.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w12-15" type="button">Run Edge W12-15 (Lifecycle + Guards)</button>
+            <button id="btn-edge-w12-15-dropcode" class="btn-secondary" type="button">Test Dropped Code Stop (422)</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h3>W12-16 &middot; MCP_SEARCH_VERIFY + IMAGE_BUILDER + MARS_COOP &rarr; POW_001_PILOT</h3>
+          <p>
+            <code>POST /api/edges/mcp-search-only-and-image-builder-guard</code> (<code>meku.mcp-search-only-and-image-builder-guard.v1</code>).
+            Runs offline mock-transport <code>verifySearchOnly</code> (active/expired/revoked), 4-key <code>probeAgentPublicBoundary</code>, zero-echo key lifecycle &amp; in-memory <code>buildPage</code> script-breakout guard, anchored live against <code>cooperative-cost-efficiency-packet.json</code> &amp; <code>A2UI_SERVICE</code> <code>/healthz</code>.
+          </p>
+          <div class="btn-row">
+            <button id="btn-edge-w12-16" type="button">Run Edge W12-16 (Search Verify + Builder)</button>
+            <button id="btn-edge-w12-16-breakout" class="btn-secondary" type="button">Test Script Breakout (422)</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -22092,7 +25610,7 @@ function renderHtml(nonce) {
     </section>
 
     <footer>
-      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard, POST /api/edges/pow-ledger-record-builder-and-33-check-verifier, POST /api/edges/pow-mcp-contract-simulator-and-key-classifier
+      MEKU SI &middot; Source: mekusimeku/meku-si &middot; Endpoints: GET /, GET /healthz, GET /contract, POST /api/simulate-cycle, POST /api/verify, POST /api/edges/seek-matched-request, POST /api/edges/verify-mars-evidence, POST /api/edges/attest-core-static, POST /api/edges/verify-a2ui-override, POST /api/edges/audit-evidence-image, POST /api/edges/mcp-registry-parity, POST /api/edges/mars-adversarial-pow-audit, POST /api/edges/human-cloud-pow-bundle-verify, POST /api/edges/mars-pow-evidence-packet-verify, POST /api/edges/mars-decision-matrix-safety-audit, POST /api/edges/mcp-public-readonly-smoke-audit, POST /api/edges/mars-cross-contract-parity, POST /api/edges/pow-image-metadata-and-synthetic-audit, POST /api/edges/mcp-auth-wording-and-mars-calibration-parity, POST /api/edges/pow-png-scrubber-and-pixel-proof, POST /api/edges/mcp-search-tree-and-pow-export-guard, POST /api/edges/pow-ledger-record-builder-and-33-check-verifier, POST /api/edges/pow-mcp-contract-simulator-and-key-classifier, POST /api/edges/pow-request-receipt-reveal-lifecycle, POST /api/edges/mcp-search-only-and-image-builder-guard
     </footer>
   </main>
 
@@ -22137,6 +25655,10 @@ function renderHtml(nonce) {
       const btnEdgeW1115Skip = document.getElementById("btn-edge-w11-15-skip");
       const btnEdgeW1116 = document.getElementById("btn-edge-w11-16");
       const btnEdgeW1116LiveKey = document.getElementById("btn-edge-w11-16-livekey");
+      const btnEdgeW1215 = document.getElementById("btn-edge-w12-15");
+      const btnEdgeW1215DropCode = document.getElementById("btn-edge-w12-15-dropcode");
+      const btnEdgeW1216 = document.getElementById("btn-edge-w12-16");
+      const btnEdgeW1216Breakout = document.getElementById("btn-edge-w12-16-breakout");
       const inputEdgeCapability = document.getElementById("edge-capability");
       const selectEdgeA2uiScenario = document.getElementById("edge-a2ui-scenario");
       const selectEdgeHcScenario = document.getElementById("edge-hc-scenario");
@@ -22184,6 +25706,10 @@ function renderHtml(nonce) {
         btnEdgeW1115Skip,
         btnEdgeW1116,
         btnEdgeW1116LiveKey,
+        btnEdgeW1215,
+        btnEdgeW1215DropCode,
+        btnEdgeW1216,
+        btnEdgeW1216Breakout,
       ];
 
       function setBusy(busy) {
@@ -22466,6 +25992,8 @@ function renderHtml(nonce) {
           if (d.mcpSearchExportGuardDigest) summaryParts.push("mcpSearchExportGuardDigest: " + d.mcpSearchExportGuardDigest);
           if (d.powLedger33CheckDigest) summaryParts.push("powLedger33CheckDigest: " + d.powLedger33CheckDigest);
           if (d.powMcpSimKeyDigest) summaryParts.push("powMcpSimKeyDigest: " + d.powMcpSimKeyDigest);
+          if (d.powReceiptRevealLifecycleDigest) summaryParts.push("powReceiptRevealLifecycleDigest: " + d.powReceiptRevealLifecycleDigest);
+          if (d.mcpSearchImageBuilderDigest) summaryParts.push("mcpSearchImageBuilderDigest: " + d.mcpSearchImageBuilderDigest);
           if (d.error) summaryParts.push("Error: " + d.error);
           digestBox.textContent = summaryParts.join(" | ");
 
@@ -22506,6 +26034,10 @@ function renderHtml(nonce) {
           if (d.transports && d.transports.marsColonyConservation && d.transports.a2uiDiscovery) rows.push(["W11-15 Transports", { text: "marsConservation=" + String(d.transports.marsColonyConservation.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
           if (d.powMcpSimKeyDigest) rows.push(["W11-16 MCP Sim + Key Digest", { text: String(d.powMcpSimKeyDigest) + " (keyEchoed=" + String(d.keyEchoed) + ", zeroOutboundMcpCalls=" + String(d.zeroOutboundMcpCalls) + ")", cls: "mono" }]);
           if (d.transports && d.transports.marsSeedRobustness && d.transports.a2uiHealthz) rows.push(["W11-16 Transports", { text: "marsRobustness=" + String(d.transports.marsSeedRobustness.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
+          if (d.powReceiptRevealLifecycleDigest) rows.push(["W12-15 Receipt/Reveal Digest", { text: String(d.powReceiptRevealLifecycleDigest) + " (schemaTypes=" + String(d.recordSchemaSummary ? d.recordSchemaSummary.variantCount : 0) + ", verdict=" + String(d.independentVerificationSummary ? d.independentVerificationSummary.verdict : "") + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsFailClosedGuards && d.transports.a2uiDiscovery) rows.push(["W12-15 Transports", { text: "marsGuards=" + String(d.transports.marsFailClosedGuards.transport) + ", a2ui=" + String(d.transports.a2uiDiscovery.transport), cls: "mono" }]);
+          if (d.mcpSearchImageBuilderDigest) rows.push(["W12-16 Search + Builder Digest", { text: String(d.mcpSearchImageBuilderDigest) + " (mockOnly=" + String(d.mockTransportOnly) + ", keyEchoed=" + String(d.keyEchoed) + ")", cls: "mono" }]);
+          if (d.transports && d.transports.marsCoopCostEfficiency && d.transports.a2uiHealthz) rows.push(["W12-16 Transports", { text: "marsCoop=" + String(d.transports.marsCoopCostEfficiency.transport) + ", a2ui=" + String(d.transports.a2uiHealthz.transport), cls: "mono" }]);
           if (Array.isArray(d.findingCodes) && d.findingCodes.length > 0) rows.push(["Image Finding Codes", { text: d.findingCodes.join(", "), cls: "mono" }]);
           if (d.title) rows.push(["CORE HTML Title", { text: String(d.title) + " (" + String(d.contentBytes || 0) + " bytes)", cls: "mono" }]);
           if (d.overrideMapping) rows.push(["A2UI -> POW-001 STOP", { text: d.overrideMapping.scenario + ": " + d.overrideMapping.a2uiOutcome + " -> " + d.overrideMapping.powStopRecordType + "/" + d.overrideMapping.powClosedOutcome, cls: "mono" }]);
@@ -22727,6 +26259,27 @@ function renderHtml(nonce) {
           keyShapeProbe: "meku_" + "4f9c2a8b1d3e7a60" + "c91f24b85e0d3a7c" + "18f4b2e9a0d7c513",
         }),
       );
+      btnEdgeW1215.addEventListener("click", () =>
+        runLiveEdge("W12-15", "/api/edges/pow-request-receipt-reveal-lifecycle", "POW_REQUEST_RECEIPT_REVEAL + MARS_FAIL_CLOSED_GUARDS + A2UI_DISCOVERY -> POW_001_PILOT"),
+      );
+      btnEdgeW1215DropCode.addEventListener("click", () =>
+        runLiveEdge("W12-15", "/api/edges/pow-request-receipt-reveal-lifecycle", "POW_IMPORT_STATUS (Dropped Code Withholds Record 422)", {
+          statusDescription: "Truncated stored description missing the prepared handwritten code.",
+        }),
+      );
+      btnEdgeW1216.addEventListener("click", () =>
+        runLiveEdge("W12-16", "/api/edges/mcp-search-only-and-image-builder-guard", "MCP_SEARCH_ONLY_VERIFY + IMAGE_BUILDER_GUARD + MARS_COOP_COST + A2UI_HEALTHZ -> POW_001_PILOT", {
+          phase: "active",
+          keyLifecycleProbe: "synthetic:active",
+        }),
+      );
+      btnEdgeW1216Breakout.addEventListener("click", () =>
+        runLiveEdge("W12-16", "/api/edges/mcp-search-only-and-image-builder-guard", "IMAGE_BUILDER_GUARD (Script Breakout Refused 422)", {
+          builderProbe: {
+            core: "export function bad() { return '<" + "/script>'; }",
+          },
+        }),
+      );
     })();
   </script>
 </body>
@@ -22761,7 +26314,36 @@ const ROUTE_METHODS = Object.freeze({
   "/api/edges/mcp-search-tree-and-pow-export-guard": Object.freeze(["POST"]),
   "/api/edges/pow-ledger-record-builder-and-33-check-verifier": Object.freeze(["POST"]),
   "/api/edges/pow-mcp-contract-simulator-and-key-classifier": Object.freeze(["POST"]),
+  "/api/edges/pow-request-receipt-reveal-lifecycle": Object.freeze(["POST"]),
+  "/api/edges/mcp-search-only-and-image-builder-guard": Object.freeze(["POST"]),
 });
+
+function buildWave12EdgesSummary(env) {
+  const a2uiBound = hasA2uiServiceBinding(env);
+  const transport = a2uiBound ? "https_fetch+cloudflare_service_binding" : "https_fetch";
+  return [
+    {
+      edgeId: WAVE12_EDGES.W12_15.edgeId,
+      route: WAVE12_EDGES.W12_15.route,
+      contract: WAVE12_EDGES.W12_15.contract,
+      transport,
+      upstreams: [
+        WAVE12_EDGES.W12_15.marsFailClosedGuardsUrl,
+        WAVE12_EDGES.W12_15.a2uiDiscoveryUrl,
+      ],
+    },
+    {
+      edgeId: WAVE12_EDGES.W12_16.edgeId,
+      route: WAVE12_EDGES.W12_16.route,
+      contract: WAVE12_EDGES.W12_16.contract,
+      transport,
+      upstreams: [
+        WAVE12_EDGES.W12_16.marsCoopCostEfficiencyUrl,
+        WAVE12_EDGES.W12_16.a2uiHealthzUrl,
+      ],
+    },
+  ];
+}
 
 function buildWave11EdgesSummary(env) {
   const a2uiBound = hasA2uiServiceBinding(env);
@@ -23222,6 +26804,8 @@ async function routeRequest(request, env = {}) {
           "/api/edges/mcp-search-tree-and-pow-export-guard": ["POST"],
           "/api/edges/pow-ledger-record-builder-and-33-check-verifier": ["POST"],
           "/api/edges/pow-mcp-contract-simulator-and-key-classifier": ["POST"],
+          "/api/edges/pow-request-receipt-reveal-lifecycle": ["POST"],
+          "/api/edges/mcp-search-only-and-image-builder-guard": ["POST"],
         },
         crossServiceEdges: buildLiveEdgesSummary(env),
         wave4Edges: buildWave4EdgesSummary(),
@@ -23231,6 +26815,7 @@ async function routeRequest(request, env = {}) {
         wave9Edges: buildWave9EdgesSummary(env),
         wave10Edges: buildWave10EdgesSummary(env),
         wave11Edges: buildWave11EdgesSummary(env),
+        wave12Edges: buildWave12EdgesSummary(env),
       },
       200,
       {},
@@ -23316,6 +26901,14 @@ async function routeRequest(request, env = {}) {
 
   if (pathname === "/api/edges/pow-mcp-contract-simulator-and-key-classifier") {
     return handleEdgePowMcpContractSimulatorAndKeyClassifier(request, env);
+  }
+
+  if (pathname === "/api/edges/pow-request-receipt-reveal-lifecycle") {
+    return handleEdgePowRequestReceiptRevealLifecycle(request, env);
+  }
+
+  if (pathname === "/api/edges/mcp-search-only-and-image-builder-guard") {
+    return handleEdgeMcpSearchOnlyAndImageBuilderGuard(request, env);
   }
 
   return errorResponse(404, "NOT_FOUND", `Route not found: ${pathname}`);

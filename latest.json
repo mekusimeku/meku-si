@@ -2,18 +2,18 @@
   "schema": "meku-mint-integrity-report/1",
   "mint": "J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump",
   "verdict": "PASS",
-  "generatedAt": "2026-12-01T07:54:34.903Z",
+  "generatedAt": "2026-12-01T09:05:32.215Z",
   "reportDateWIB": "2026-12-01",
-  "validUntil": "2026-12-01T19:54:34.903Z",
-  "checkerStartedAt": "2026-12-01T07:54:30Z",
-  "checkerCheckedAt": "2026-12-01T07:54:34.864Z",
+  "validUntil": "2026-12-01T21:05:32.215Z",
+  "checkerStartedAt": "2026-12-01T09:05:27Z",
+  "checkerCheckedAt": "2026-12-01T09:05:32.186Z",
   "run": {
-    "id": "46602239517",
+    "id": "46613029578",
     "attempt": "1",
-    "url": "https://github.com/mekusimeku/meku-si/actions/runs/46602239517",
+    "url": "https://github.com/mekusimeku/meku-si/actions/runs/46613029578",
     "event": "schedule",
     "ref": "refs/heads/main",
-    "commit": "6c8f2b90bf6651df31afc397b8bb23e6375c5720"
+    "commit": "6d171812cc69b2727745c4765093664f68292667"
   },
   "checker": {
     "exitCode": 0,

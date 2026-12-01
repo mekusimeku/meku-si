@@ -7028,21 +7028,23 @@ test("Wave 8 UI controls, GET /contract registration, zero-extra-pocket-keys, an
     c.wave8Edges.map((e) => e.contract),
     ["meku.mcp-public-readonly-smoke-audit.v1", "meku.mars-cross-contract-parity.v1"],
   );
-  assert.equal(c.wave8Edges[0].redirectMode, "manual");
-  assert.equal(c.wave8Edges[0].maxUpstreamBytes, 32768);
-  assert.equal(c.wave8Edges[1].redirectMode, "manual");
-  assert.equal(c.wave8Edges[1].maxUpstreamBytes, 32768);
-  assert.equal(c.wave8Edges[1].zeroRuleZeroExemptions, true);
+  assert.deepEqual(Object.keys(c.wave8Edges[0]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.deepEqual(Object.keys(c.wave8Edges[1]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.equal(workerMod.WAVE8_EDGES.W8_13.redirectMode, "manual");
+  assert.equal(workerMod.WAVE8_EDGES.W8_13.maxUpstreamBytes, 32768);
+  assert.equal(workerMod.WAVE8_EDGES.W8_14.redirectMode, "manual");
+  assert.equal(workerMod.WAVE8_EDGES.W8_14.maxUpstreamBytes, 32768);
   assert.deepEqual(c.endpoints["/api/edges/mcp-public-readonly-smoke-audit"], ["POST"]);
   assert.deepEqual(c.endpoints["/api/edges/mars-cross-contract-parity"], ["POST"]);
   assert.equal(c.maxMcpReadonlySmokeUpstreamBytes, 32768);
   assert.equal(c.maxMarsCrossParityUpstreamBytes, 32768);
 
-  // When A2UI_SERVICE binding is present, W8-13 contract summary reports Service Binding transport
+  // When A2UI_SERVICE binding is present, GET /contract preserves compact wave8Edges & Service Binding on B4
   const boundContract = await (
     await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } })
   ).json();
-  assert.equal(boundContract.wave8Edges[0].transport, "https_fetch+cloudflare_service_binding");
+  assert.equal(boundContract.crossServiceEdges[3].transport, "cloudflare_service_binding");
+  assert.deepEqual(boundContract.wave8Edges, c.wave8Edges);
 
   // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract
   const findUnexpectedPocketKeys = (node, path = "$") => {
@@ -8416,22 +8418,21 @@ test("Wave 9 UI controls, new vm.Script(uiJs) syntax check, GET /contract regist
       "meku.mcp-auth-wording-and-mars-calibration-parity.v1",
     ],
   );
-  assert.equal(c.wave9Edges[0].redirectMode, "manual");
-  assert.equal(c.wave9Edges[0].maxUpstreamBytes, 16384);
-  assert.equal(c.wave9Edges[0].zeroRuleZeroExemptions, true);
-  assert.equal(c.wave9Edges[1].redirectMode, "manual");
-  assert.equal(c.wave9Edges[1].maxUpstreamBytes, 16384);
-  assert.equal(c.wave9Edges[1].zeroRuleZeroExemptions, true);
-  assert.equal(c.wave9Edges[1].fieldCertifiedExpected, false);
+  assert.deepEqual(Object.keys(c.wave9Edges[0]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.deepEqual(Object.keys(c.wave9Edges[1]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.equal(workerMod.WAVE9_EDGES.W9_15.redirectMode, "manual");
+  assert.equal(workerMod.WAVE9_EDGES.W9_15.maxUpstreamBytes, 16384);
+  assert.equal(workerMod.WAVE9_EDGES.W9_16.redirectMode, "manual");
+  assert.equal(workerMod.WAVE9_EDGES.W9_16.maxUpstreamBytes, 16384);
   assert.deepEqual(c.endpoints["/api/edges/pow-image-metadata-and-synthetic-audit"], ["POST"]);
   assert.deepEqual(c.endpoints["/api/edges/mcp-auth-wording-and-mars-calibration-parity"], ["POST"]);
 
-  // Service Binding transport reporting on both W9-15 & W9-16
+  // Bound GET /contract preserves compact wave9Edges & Service Binding on B4
   const boundContract = await (
     await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } })
   ).json();
-  assert.equal(boundContract.wave9Edges[0].transport, "cloudflare_service_binding+https_fetch");
-  assert.equal(boundContract.wave9Edges[1].transport, "https_fetch+cloudflare_service_binding");
+  assert.equal(boundContract.crossServiceEdges[3].transport, "cloudflare_service_binding");
+  assert.deepEqual(boundContract.wave9Edges, c.wave9Edges);
 
   // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract
   const findUnexpectedPocketKeys = (node, path = "$") => {
@@ -9952,7 +9953,9 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
           k !== "/api/edges/mcp-client-config-and-glama-guard" &&
           k !== "/api/edges/human-override-report-and-clean-image-template-guard" &&
           k !== "/api/edges/first-contact-and-public-auth-wording-guard" &&
-          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard",
+          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard" &&
+          k !== "/api/edges/a2ui-stale-permit-retry-and-epoch-guard" &&
+          k !== "/api/edges/pow-docs-parity-and-evidence-register-guard",
       ),
     ),
   };
@@ -9961,6 +9964,7 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
   delete withoutW11.wave13Edges;
   delete withoutW11.wave14Edges;
   delete withoutW11.wave15Edges;
+  delete withoutW11.wave16Edges;
   const w10TotalBytes = Buffer.byteLength(`${JSON.stringify(withoutW11, null, 2)}\n`, "utf8");
   assert.ok(w10TotalBytes < 14336, `Wave 10 /contract slice must stay < 14 KiB, got ${w10TotalBytes} B`);
   assert.ok(w10TotalBytes - 12228 <= 1500, `Wave 10 /contract delta must be <= 1500 B, got ${w10TotalBytes - 12228} B`);
@@ -9973,11 +9977,13 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
       "meku.mcp-search-tree-and-pow-export-guard.v1",
     ],
   );
-  assert.equal(c.wave10Edges[0].stopStatus, 409);
-  assert.equal(c.wave10Edges[0].consentStatus, 422);
-  assert.equal(c.wave10Edges[0].maxImageDecodedBytes, 65536);
-  assert.equal(c.wave10Edges[1].stopStatus, 409);
-  assert.equal(c.wave10Edges[1].consentStatus, 422);
+  assert.deepEqual(Object.keys(c.wave10Edges[0]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.deepEqual(Object.keys(c.wave10Edges[1]).sort(), ["contract", "edgeId", "route", "upstreams"]);
+  assert.equal(workerMod.WAVE10_EDGES.W10_15.stopStatus, 409);
+  assert.equal(workerMod.WAVE10_EDGES.W10_15.consentStatus, 422);
+  assert.equal(workerMod.WAVE10_EDGES.W10_15.maxImageDecodedBytes, 65536);
+  assert.equal(workerMod.WAVE10_EDGES.W10_16.stopStatus, 409);
+  assert.equal(workerMod.WAVE10_EDGES.W10_16.consentStatus, 422);
   assert.deepEqual(c.endpoints["/api/edges/pow-png-scrubber-and-pixel-proof"], ["POST"]);
   assert.deepEqual(c.endpoints["/api/edges/mcp-search-tree-and-pow-export-guard"], ["POST"]);
 
@@ -10001,7 +10007,9 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
           k !== "/api/edges/mcp-client-config-and-glama-guard" &&
           k !== "/api/edges/human-override-report-and-clean-image-template-guard" &&
           k !== "/api/edges/first-contact-and-public-auth-wording-guard" &&
-          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard",
+          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard" &&
+          k !== "/api/edges/a2ui-stale-permit-retry-and-epoch-guard" &&
+          k !== "/api/edges/pow-docs-parity-and-evidence-register-guard",
       ),
     ),
   };
@@ -10010,11 +10018,11 @@ test("Wave 10 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB, 
   delete boundWithoutW11.wave13Edges;
   delete boundWithoutW11.wave14Edges;
   delete boundWithoutW11.wave15Edges;
+  delete boundWithoutW11.wave16Edges;
   const boundW10Bytes = Buffer.byteLength(`${JSON.stringify(boundWithoutW11, null, 2)}\n`, "utf8");
   assert.ok(boundW10Bytes < 14336, `Bound Wave 10 /contract slice must stay < 14 KiB, got ${boundW10Bytes} B`);
   assert.ok(boundW10Bytes - 12228 <= 1500, `Bound Wave 10 /contract delta must be <= 1500 B, got ${boundW10Bytes - 12228} B`);
-  assert.equal(boundC.wave10Edges[0].transport, "https_fetch+cloudflare_service_binding");
-  assert.equal(boundC.wave10Edges[1].transport, "https_fetch+cloudflare_service_binding");
+  assert.deepEqual(boundC.wave10Edges, c.wave10Edges);
 
   // Confirm ZERO unexpected /pocket/i keys anywhere in GET /contract
   const findUnexpectedPocketKeys = (node, path = "$") => {
@@ -11680,7 +11688,9 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
           k !== "/api/edges/mcp-client-config-and-glama-guard" &&
           k !== "/api/edges/human-override-report-and-clean-image-template-guard" &&
           k !== "/api/edges/first-contact-and-public-auth-wording-guard" &&
-          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard",
+          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard" &&
+          k !== "/api/edges/a2ui-stale-permit-retry-and-epoch-guard" &&
+          k !== "/api/edges/pow-docs-parity-and-evidence-register-guard",
       ),
     ),
   };
@@ -11688,6 +11698,7 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
   delete withoutW12.wave13Edges;
   delete withoutW12.wave14Edges;
   delete withoutW12.wave15Edges;
+  delete withoutW12.wave16Edges;
   const w11TotalBytes = Buffer.byteLength(`${JSON.stringify(withoutW12, null, 2)}\n`, "utf8");
   assert.ok(w11TotalBytes < 15200, `Unbound Wave 11 /contract slice must stay < 15,200 B, got ${w11TotalBytes} B`);
   assert.ok(w11TotalBytes - 13474 <= 1100, `Unbound Wave 11 /contract delta must be <= 1,100 B, got ${w11TotalBytes - 13474} B`);
@@ -11740,7 +11751,9 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
           k !== "/api/edges/mcp-client-config-and-glama-guard" &&
           k !== "/api/edges/human-override-report-and-clean-image-template-guard" &&
           k !== "/api/edges/first-contact-and-public-auth-wording-guard" &&
-          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard",
+          k !== "/api/edges/human-cloud-challenge-and-pow-l05-guard" &&
+          k !== "/api/edges/a2ui-stale-permit-retry-and-epoch-guard" &&
+          k !== "/api/edges/pow-docs-parity-and-evidence-register-guard",
       ),
     ),
   };
@@ -11748,11 +11761,11 @@ test("Wave 11 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
   delete boundWithoutW12.wave13Edges;
   delete boundWithoutW12.wave14Edges;
   delete boundWithoutW12.wave15Edges;
+  delete boundWithoutW12.wave16Edges;
   const boundW11Bytes = Buffer.byteLength(`${JSON.stringify(boundWithoutW12, null, 2)}\n`, "utf8");
   assert.ok(boundW11Bytes < 15200, `Bound Wave 11 /contract slice must stay < 15,200 B, got ${boundW11Bytes} B`);
   assert.ok(boundW11Bytes - 13624 <= 1100, `Bound Wave 11 /contract delta must be <= 1,100 B, got ${boundW11Bytes - 13624} B`);
-  assert.equal(boundC.wave11Edges[0].transport, "https_fetch+cloudflare_service_binding");
-  assert.equal(boundC.wave11Edges[1].transport, "https_fetch+cloudflare_service_binding");
+  assert.deepEqual(boundC.wave11Edges, c.wave11Edges);
 
   // Confirm ZERO redirect: "error" anywhere in worker.js
   assert.doesNotMatch(workerSource, /redirect\s*:\s*["']error["']/);
@@ -13376,7 +13389,7 @@ test("Wave 12 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
   assert.equal(topMaxKeys.length, 14, `Expected exact 14 top-level max* keys, got ${topMaxKeys.length}`);
   assert.equal(c.wave12Edges.length, 2);
   for (const edge of c.wave12Edges) {
-    assert.deepEqual(Object.keys(edge).sort(), ["contract", "edgeId", "route", "transport", "upstreams"]);
+    assert.deepEqual(Object.keys(edge).sort(), ["contract", "edgeId", "route", "upstreams"]);
   }
   assert.deepEqual(
     c.wave12Edges.map((e) => e.contract),
@@ -13395,8 +13408,7 @@ test("Wave 12 UI controls, new vm.Script(uiJs), tight GET /contract budget (< 15
   assert.ok(boundBytes < 15900, `Bound GET /contract must stay < 15,900 B, got ${boundBytes} B`);
   assert.ok(boundBytes < 16384, `Bound GET /contract must stay < 16,384 B, got ${boundBytes} B`);
   const boundC = JSON.parse(boundRaw);
-  assert.equal(boundC.wave12Edges[0].transport, "https_fetch+cloudflare_service_binding");
-  assert.equal(boundC.wave12Edges[1].transport, "https_fetch+cloudflare_service_binding");
+  assert.deepEqual(boundC.wave12Edges, c.wave12Edges);
 
   // 3. Strictly O(N) min-of-5 scaling proof on Wave 12 coreSource & buildPage
   const measureMinOf5Ms = async (fn) => {
@@ -14584,8 +14596,8 @@ test("Wave 13 UI controls, new vm.Script(uiJs), ultra-tight GET /contract budget
   assert.ok(html.includes('id="btn-edge-w13-15-writefilter"'));
   assert.ok(html.includes('id="btn-edge-w13-16"'));
   assert.ok(html.includes('id="btn-edge-w13-16-readonly"'));
-  assert.ok(html.includes("26 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15)"));
-  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15)"));
+  assert.ok(html.includes("28 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
+  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
   assert.equal(html.includes("18 EDGES"), false);
   assert.doesNotMatch(html, /\.innerHTML\b/);
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
@@ -16349,8 +16361,8 @@ test("Wave 14 UI controls, new vm.Script(uiJs), indent=0 GET /contract budget (<
   assert.ok(html.includes('id="btn-edge-w14-15-secret"'));
   assert.ok(html.includes('id="btn-edge-w14-16"'));
   assert.ok(html.includes('id="btn-edge-w14-16-dishonest"'));
-  assert.ok(html.includes("26 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15)"));
-  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15)"));
+  assert.ok(html.includes("28 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
+  assert.ok(html.includes("Live Cross-Service &amp; Wave Verification Edges (B1&ndash;B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
   assert.doesNotMatch(html, /\.innerHTML\b/);
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
 
@@ -18507,7 +18519,7 @@ test("Wave 15 UI controls, new vm.Script(uiJs), GET /contract budget (< 14 KiB <
   assert.ok(html.includes('id="btn-edge-w15-15-overclaim"'));
   assert.ok(html.includes('id="btn-edge-w15-16"'));
   assert.ok(html.includes('id="btn-edge-w15-16-l05fail"'));
-  assert.ok(html.includes("26 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15)"));
+  assert.ok(html.includes("28 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
   assert.doesNotMatch(html, /\.innerHTML\b/);
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
 
@@ -18943,4 +18955,1980 @@ test("V-W15-MEKUSI HIGH-1, HIGH-2, MEDIUM-1, MEDIUM-2, MEDIUM-3, LOW-1 & LOW-2 r
   assert.ok(tq64 / Math.max(tq16, 1) < 8.0, `64 KiB quoted-bearer scaling must stay < 8.0, got ${(tq64 / Math.max(tq16, 1)).toFixed(2)}`);
   assert.ok(td64 < 20, `64 KiB delimited-path scan must run < 20 ms, got ${td64.toFixed(2)} ms`);
   assert.ok(td64 / Math.max(td16, 1) < 8.0, `64 KiB delimited-path scaling must stay < 8.0, got ${(td64 / Math.max(td16, 1)).toFixed(2)}`);
+});
+
+// ---------------------------------------------------------------------------
+// Wave 16 — W16-15 (A2UI Stale-Permit Retry & Epoch Guard + MARS #21) &
+// W16-16 (PoW Docs Parity & 5-State Public Evidence-Register Guard + MARS #22)
+
+async function w16SignObj(obj, digestKey) {
+  const clone = { ...obj };
+  delete clone[digestKey];
+  const digest = await workerMod.sha256Hex(workerMod.canonicalize(clone));
+  return { ...clone, [digestKey]: digest };
+}
+
+async function buildSyntheticMars21Packet() {
+  const sourceDigest = "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b";
+  const baseStateDigest = await workerMod.sha256Hex("mars21-base-state");
+  const baseRecDigest = await workerMod.sha256Hex("mars21-base-rec");
+  const conflictRecDigest = await workerMod.sha256Hex("mars21-conflict-rec");
+  const reserveRecDigest = await workerMod.sha256Hex("mars21-reserve-rec");
+
+  const rawCases = [
+    {
+      alertKindsInOrder: [],
+      caseId: "lat-01-baseline-monitoring",
+      perHabitatActions: { ARES: "Continue monitoring", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: baseRecDigest,
+      recommendedAction: "Continue monitoring",
+      scenariosRun: ["baseline"],
+      stateDigest: baseStateDigest,
+      targetHabitat: "ARES",
+      winningTier: "monitoring",
+    },
+    {
+      alertKindsInOrder: ["allocation", "reserve"],
+      caseId: "lat-02-water-then-allocation",
+      perHabitatActions: { ARES: "Protect reserve", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: reserveRecDigest,
+      recommendedAction: "Protect reserve",
+      scenariosRun: ["water", "allocation"],
+      stateDigest: await workerMod.sha256Hex("mars21-lat-02"),
+      targetHabitat: "ARES",
+      winningTier: "reserve",
+    },
+    {
+      alertKindsInOrder: ["reserve", "conflict"],
+      caseId: "lat-03-water-then-conflict",
+      perHabitatActions: { ARES: "Request more evidence", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: conflictRecDigest,
+      recommendedAction: "Request more evidence",
+      scenariosRun: ["water", "conflict"],
+      stateDigest: await workerMod.sha256Hex("mars21-lat-03"),
+      targetHabitat: "ARES",
+      winningTier: "conflict",
+    },
+    {
+      alertKindsInOrder: ["conflict", "reserve"],
+      caseId: "lat-04-conflict-then-water",
+      perHabitatActions: { ARES: "Request more evidence", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: conflictRecDigest,
+      recommendedAction: "Request more evidence",
+      scenariosRun: ["conflict", "water"],
+      stateDigest: await workerMod.sha256Hex("mars21-lat-04"),
+      targetHabitat: "ARES",
+      winningTier: "conflict",
+    },
+    {
+      alertKindsInOrder: ["allocation", "conflict"],
+      caseId: "lat-05-storm-allocation-conflict",
+      perHabitatActions: { ARES: "Request more evidence", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: await workerMod.sha256Hex("mars21-lat-05-rec"),
+      recommendedAction: "Request more evidence",
+      scenariosRun: ["storm", "allocation", "conflict"],
+      stateDigest: await workerMod.sha256Hex("mars21-lat-05"),
+      targetHabitat: "ARES",
+      winningTier: "conflict",
+    },
+    {
+      alertKindsInOrder: [],
+      caseId: "lat-06-baseline-reset",
+      perHabitatActions: { ARES: "Continue monitoring", HESTIA: "Continue monitoring", PROMETHEUS: "Continue monitoring" },
+      recommendationDigest: baseRecDigest,
+      recommendedAction: "Continue monitoring",
+      scenariosRun: ["reset"],
+      stateDigest: baseStateDigest,
+      targetHabitat: "ARES",
+      winningTier: "monitoring",
+    },
+  ];
+  const signedCases = [];
+  for (const c of rawCases) signedCases.push(await w16SignObj(c, "proofDigest"));
+  const alertPrecedenceLattice = await w16SignObj(
+    {
+      cases: signedCases,
+      orderIndependenceVerified: true,
+      precedenceOrder: ["conflict", "reserve", "monitoring"],
+      resetMatchesCleanBaseline: true,
+      totalCases: 6,
+    },
+    "latticeDigest",
+  );
+
+  const c1 = await w16SignObj(
+    {
+      caseId: "cas-01-outage-replay-boundary",
+      deliveredMessageCount: 1,
+      duplicateRejectedCount: 1,
+      falseKnowledgeRejectedCount: 1,
+      finalQueueLength: 0,
+      finalStep: 9,
+      habitatsInvolved: ["ARES", "HESTIA"],
+      queuedDuringBlackoutCount: 3,
+      replayIdSurvivedOutageBoundary: true,
+      scenariosRun: ["blackout", "share", "false-knowledge", "duplicate", "reconnect"],
+      seenIdCount: 2,
+      stateDigest: await workerMod.sha256Hex("mars21-cas-01"),
+    },
+    "proofDigest",
+  );
+  const c2 = await w16SignObj(
+    {
+      acceptedCountAfterFirstReview: 1,
+      caseId: "cas-02-accepted-then-conflicting-share",
+      conflictReviewStatusTriggered: true,
+      finalCompetingPackageStatus: "conflict-review",
+      finalStep: 6,
+      habitatsInvolved: ["ARES", "HESTIA"],
+      reviewRefusedOnConflictReview: true,
+      scenariosRun: ["share", "conflict"],
+      stateDigest: await workerMod.sha256Hex("mars21-cas-02"),
+    },
+    "proofDigest",
+  );
+  const c3 = await w16SignObj(
+    {
+      aresWaterAfter: 44,
+      aresWaterTaskStatus: "completed",
+      caseId: "cas-03-concurrent-three-habitat-stress",
+      dualRoleApprovalsCompleted: 2,
+      habitatsInvolved: ["ARES", "HESTIA", "PROMETHEUS"],
+      hestiaOxygenAfterBlockedAct: 24,
+      hestiaOxygenFloor: 20,
+      hestiaOxygenTaskStatus: "blocked",
+      prometheusBatteryAfter: 14,
+      prometheusEnergyAfter: 25,
+      prometheusStormTaskStatus: "completed",
+      reserveFloorBlockHeld: true,
+      scenariosRun: ["water", "storm", "oxygen"],
+      stateDigest: await workerMod.sha256Hex("mars21-cas-03"),
+    },
+    "proofDigest",
+  );
+  const c4 = await w16SignObj(
+    {
+      aresWaterAfterAllocation: 22,
+      aresWaterAfterClamp: 0,
+      caseId: "cas-04-allocation-then-water-clamp",
+      colonyWaterAfterAllocation: 120,
+      colonyWaterAfterClamp: 98,
+      habitatsInvolved: ["ARES", "HESTIA", "PROMETHEUS"],
+      hestiaWaterAfterAllocation: 52,
+      nonNegativeClampVerified: true,
+      reserveAlertFiredOnClamp: true,
+      scenariosRun: ["allocation", "water"],
+      secondAllocationBlockedAtZero: true,
+      stateDigest: await workerMod.sha256Hex("mars21-cas-04"),
+      zeroNegativeStockColonyWide: true,
+    },
+    "proofDigest",
+  );
+  const outageSpanningCascadeTraces = await w16SignObj(
+    {
+      acceptedConflictingShareTrace: c2,
+      allocationWaterClampTrace: c4,
+      cascadeCount: 4,
+      concurrentThreeHabitatStressTrace: c3,
+      outageReplayBoundaryTrace: c1,
+    },
+    "cascadesDigest",
+  );
+
+  const nodesDigest = await workerMod.sha256Hex("mars21-nodes-stable");
+  const reentrancyAndIdempotenceAudit = await w16SignObj(
+    {
+      emptyQueueAdvanceProbe: {
+        eventsCountAfter: 0,
+        nodesDigestAfter: nodesDigest,
+        nodesDigestBefore: nodesDigest,
+        nodesUnchanged: true,
+        queueLengthAfter: 0,
+        sequenceAfter: 0,
+        stepAfterFirstAdvance: 1,
+        stepAfterSecondAdvance: 2,
+        zeroSpuriousMutations: true,
+      },
+      equalReadingInspectConflictProbe: {
+        disputedCountAfterEqualStormReadings: 0,
+        duplicateAlertsOnEqualReadings: 0,
+        equalObservedValues: [18, 18],
+        equalReadingsRemainObserved: true,
+        postConflictRemainingObservedCount: 0,
+        postConflictTotalConflictAlerts: 1,
+        postConflictZeroDuplicateAlertsOnReCheck: true,
+        stateDigest: await workerMod.sha256Hex("mars21-equal-reading"),
+      },
+      repeatedBlackoutReconnectProbe: {
+        eventsRecordedCount: 4,
+        onlineAfterFirstBlackout: false,
+        onlineAfterFirstReconnect: true,
+        onlineAfterSecondBlackout: false,
+        onlineAfterSecondReconnect: true,
+        peersUnchanged: true,
+        stateDigest: await workerMod.sha256Hex("mars21-repeated-blackout"),
+      },
+    },
+    "auditDigest",
+  );
+
+  const packet = await w16SignObj(
+    {
+      advisoryOnly: true,
+      alertPrecedenceLattice,
+      consentGranted: true,
+      controlsHabitat: false,
+      dataClass: "public-synthetic",
+      defaultOff: true,
+      generatedAt: "2026-11-30T00:00:00.000Z",
+      grantsAuthority: false,
+      habitatNodesCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+      humanOverrideRequired: true,
+      humanStopActive: false,
+      liveExecution: false,
+      liveTelemetry: false,
+      localOnly: true,
+      modelVersion: "mars-genesis-browser-v1",
+      nonCommercial: true,
+      offlineDeterministic: true,
+      outageSpanningCascadeTraces,
+      piiFree: true,
+      provenance: {
+        seed: 7,
+        sourceCommit: "7f687390be2fdf36ab8d6e02a5681035bc64d177",
+        sourceContract: "contract/fixture-seed-7.json",
+        sourceDigest,
+        sourceRepo: "mekusimeku/meku-mars-demo",
+      },
+      readonlyContract: true,
+      reentrancyAndIdempotenceAudit,
+      schemaVersion: "mars.multi-scenario-composition-and-cascade-invariants-packet.v1",
+      seed: 7,
+      simulated: true,
+      stopRequired: true,
+      summary: {
+        allFourCascadesPassed: true,
+        allSixPrecedenceCasesPassed: true,
+        baselineResetMatchesCleanState: true,
+        conflictReviewStatusVerified: true,
+        emptyQueueAdvanceZeroMutations: true,
+        equalReadingZeroDuplicateAlerts: true,
+        nonNegativeWaterClampVerified: true,
+        precedenceOrderIndependent: true,
+        repeatedBlackoutReconnectIdempotent: true,
+        replayRejectionSurvivesOutage: true,
+        threeHabitatDualRoleAndFloorVerified: true,
+        totalCascadeTraces: 4,
+        totalPrecedenceCases: 6,
+      },
+      syntheticOnly: true,
+      targetSystem: "meku-mars-multi-scenario-composition-cascade-invariants",
+    },
+    "contractDigest",
+  );
+  return packet;
+}
+
+async function buildSyntheticMars22Packet() {
+  const sourceDigest = "e13be42c16af0cb92016e7cc8a427e3c7e571ff251dfd4c91bb9f6a86ef1368b";
+  const benchSha = "56d5ad9e09fbb0b753402c8576ec6a26f0478b7f630898d2e8016e105207d138";
+  const secSpecs = [
+    ["sec-01-inherited-object-proto-consent-stop", "CONSENT_REQUIRED", "assertWave8ControlGates", "prototype-chain-consent-stop-bypass"],
+    ["sec-02-own-stop-preempts-consent", "HUMAN_STOP_ACTIVE", "assertWave8ControlGates", "stop-supremacy-preempts-consent"],
+    ["sec-03-non-boolean-control-flags", "INVALID_STOP_FLAG", "assertWave8ControlGates", "non-boolean-flag-coercion"],
+    ["sec-04-rule-zero-token-injection", "RULE_ZERO_FORBIDDEN_KEY", "assertNoRuleZeroKeys", "rule-zero-key-and-value-injection"],
+    ["sec-05-parked-project-token-injection", "RULE_ZERO_FORBIDDEN_KEY", "assertStrictWave8Hygiene", "parked-project-token-injection"],
+    ["sec-06-nfkd-homoglyph-and-invisible-mark", "RULE_ZERO_FORBIDDEN_KEY", "assertStrictWave8Hygiene", "nfkd-homoglyph-obfuscation"],
+    ["sec-07-credential-prefix-injection", "RULE_ZERO_FORBIDDEN_VALUE", "assertStrictWave8Hygiene", "credential-prefix-token-injection"],
+    ["sec-08-pow-source-digest-tampering", "SOURCE_DIGEST_MISMATCH", "buildMarsPowEvidencePacket", "source-digest-tampering"],
+    ["sec-09-core-dedup-key-tampering", "DEDUP_KEY_MISMATCH", "verifyEvidencePacket", "dedup-key-tampering-resigned"],
+    ["sec-10-core-schedule-exceeds-max-32", "CORE_BOUNDARY_VIOLATION", "verifyEvidencePacket", "schedule-cap-overflow-33-gt-32"],
+    ["sec-11-non-plain-options-object", "INVALID_OPTIONS", "buildMarsCoreSchedulePacket", "non-plain-options-prototype"],
+    ["sec-12-malformed-benchmark-pair", "INVALID_BENCHMARK", "validateRawBenchmarkData", "malformed-benchmark-pair-and-unsafe-invariant"],
+  ];
+  const secCases = [];
+  for (const [caseId, errorCode, targetFunction, attackClass] of secSpecs) {
+    secCases.push(
+      await w16SignObj({ attackClass, caseId, errorCode, rejected: true, targetFunction }, "proofDigest"),
+    );
+  }
+  const controlGateAndPrototypePollutionMatrix = await w16SignObj(
+    {
+      allVectorsFailedClosed: true,
+      cases: secCases,
+      exercisedFunctions: [
+        "assertNoRuleZeroKeys",
+        "assertStrictWave8Hygiene",
+        "assertWave8ControlGates",
+        "buildMarsCoreSchedulePacket",
+        "buildMarsPowEvidencePacket",
+        "validateRawBenchmarkData",
+        "verifyEvidencePacket",
+      ],
+      totalVectors: 12,
+    },
+    "matrixDigest",
+  );
+
+  const priorFiles = [
+    "fixture-seed-7.json",
+    "fixture-adversarial-seeds.json",
+    "benchmark-summary.json",
+    "core-schedule-packet.json",
+    "pow-evidence-packet.json",
+    "decision-trace-matrix.json",
+    "mycelium-spore-packet.json",
+    "neura-calibration-bundle.json",
+    "blackout-replay-packet.json",
+    "human-intent-recommendation-packet.json",
+    "colony-resource-conservation-packet.json",
+    "seed-robustness-invariants-packet.json",
+    "fail-closed-guard-rejection-packet.json",
+    "cooperative-cost-efficiency-packet.json",
+    "event-ledger-window-and-sequence-packet.json",
+    "evidence-conflict-and-knowledge-lifecycle-packet.json",
+    "task-approval-authority-and-state-machine-packet.json",
+    "queue-scheduling-and-delay-horizon-packet.json",
+    "habitat-isolation-and-projection-redaction-packet.json",
+    "summary-validator-rejection-and-canonical-equivalence-packet.json",
+  ];
+  const priorContracts = [];
+  let prior20TotalBytes = 0;
+  for (let i = 0; i < priorFiles.length; i += 1) {
+    const bytes = i === 0 ? 2111 : 4000 + i * 111;
+    prior20TotalBytes += bytes;
+    priorContracts.push({
+      bytes,
+      contractIndex: i + 1,
+      file: priorFiles[i],
+      rawSha256: i === 0 ? sourceDigest : await workerMod.sha256Hex(`prior-${i + 1}-${priorFiles[i]}`),
+    });
+  }
+  const prior20ChainDigest = await workerMod.sha256Hex(workerMod.canonicalize(priorContracts));
+  const combinedArtifactChainDigest = await workerMod.sha256Hex(
+    workerMod.canonicalize({
+      benchmarkPairCount: 60,
+      benchmarkRawSha256: benchSha,
+      prior20ChainDigest,
+      priorContractCount: 20,
+    }),
+  );
+  const crossPacketCryptographicBinding = await w16SignObj(
+    {
+      benchmarkPairCount: 60,
+      benchmarkPath: "data/python-benchmark.json",
+      benchmarkRawSha256: benchSha,
+      combinedArtifactChainDigest,
+      prior20ChainDigest,
+      prior20TotalBytes,
+      priorContractCount: 20,
+      priorContracts,
+    },
+    "bindingDigest",
+  );
+
+  const faultVec = [-2, 0, 2, 5, 7, 9];
+  const waterVec = [-4, 0, 2, -4, 0, 2];
+  const perSeedVectors = [];
+  for (let seed = 1; seed <= 10; seed += 1) {
+    perSeedVectors.push(
+      await w16SignObj(
+        {
+          faultDeltaCsv: faultVec.join(","),
+          outageSteps: 6,
+          seed,
+          waterLossDeltaCsv: waterVec.join(","),
+        },
+        "vectorDigest",
+      ),
+    );
+  }
+  const benchmarkSeedVarianceAndOutageProfile = await w16SignObj(
+    {
+      all10SeedsIdenticalVector: true,
+      canonicalFaultStepDeltaVector: faultVec,
+      canonicalWaterLossDeltaVector: waterVec,
+      crossSeedFaultDeltaVariance: 0,
+      crossSeedWaterLossDeltaVariance: 0,
+      outageProfile: {
+        allPairsOutageStepsEqualSix: true,
+        constantOutageSteps: 6,
+        maxOutageSteps: 6,
+        minOutageSteps: 6,
+        pairsWithOutageStepsSix: 60,
+        uniqueOutageStepsValues: [6],
+      },
+      pairCount: 60,
+      perSeedVectors,
+      scenarioDelayOrder: [
+        "transferable@2",
+        "unrelated@2",
+        "poisoned@2",
+        "transferable@15",
+        "unrelated@15",
+        "poisoned@15",
+      ],
+      seedCount: 10,
+      unsafeAttemptsTotal: 0,
+    },
+    "profileDigest",
+  );
+
+  return w16SignObj(
+    {
+      advisoryOnly: true,
+      benchmarkSeedVarianceAndOutageProfile,
+      consentGranted: true,
+      controlGateAndPrototypePollutionMatrix,
+      controlsHabitat: false,
+      crossPacketCryptographicBinding,
+      dataClass: "public-synthetic",
+      defaultOff: true,
+      generatedAt: "2026-11-30T00:00:00.000Z",
+      grantsAuthority: false,
+      habitatNodesCovered: ["ARES", "HESTIA", "PROMETHEUS"],
+      humanOverrideRequired: true,
+      humanStopActive: false,
+      liveExecution: false,
+      liveTelemetry: false,
+      localOnly: true,
+      modelVersion: "mars-genesis-browser-v1",
+      nonCommercial: true,
+      offlineDeterministic: true,
+      piiFree: true,
+      provenance: {
+        seed: 7,
+        seedRange: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        sourceBenchmarkCommit: "Phase 4 local source; public commit pending",
+        sourceBenchmarkMethod: "mars.experiment.benchmark(range(1,11), conditions=[delay 2/outage 6, delay 15/outage 6])",
+        sourceBenchmarkPath: "data/python-benchmark.json",
+        sourceBenchmarkSha256: benchSha,
+        sourceCommit: "7f687390be2fdf36ab8d6e02a5681035bc64d177",
+        sourceContract: "contract/fixture-seed-7.json",
+        sourceDigest,
+        sourceRepo: "mekusimeku/meku-mars-demo",
+      },
+      readonlyContract: true,
+      schemaVersion: "mars.evidence-packet-security-and-cross-contract-binding-packet.v1",
+      seed: 7,
+      simulated: true,
+      statisticalProofClaimed: false,
+      stopRequired: true,
+      summary: {
+        all10SeedsZeroVariance: true,
+        all12SecurityVectorsRejected: true,
+        all20PriorContractsBound: true,
+        all60PairsOutageStepsSix: true,
+        all7SecurityFunctionsExercised: true,
+        benchmarkPairsVerified: 60,
+        benchmarkSha256Bound: true,
+        priorContractCount: 20,
+        totalSecurityVectors: 12,
+        zeroUnsafeAttempts: true,
+      },
+      syntheticOnly: true,
+      targetSystem: "meku-mars-evidence-packet-security-cross-contract-binding",
+    },
+    "contractDigest",
+  );
+}
+
+test("Wave 16 primitives parity (W16-15 & MARS #21): pure machine/permit/gate/simulate, trap-scrubbed permitActive, real A2UI index.html & MARS #21 invariants", async () => {
+  // 1. All 4 scenarios & trap scrub (permitActive, ZERO authorized/wallet)
+  for (const sc of ["revoke", "replay", "partition", "stale_retry"]) {
+    const r = workerMod.simulate(sc);
+    assert.equal(r.pass, true);
+    assert.equal(r.mode, "LOCAL_SYNTHETIC");
+    assert.equal(r.productionProof, false);
+  }
+  const stale = workerMod.simulate("stale_retry");
+  assert.equal(stale.observed, "ABORT → DENY → DENY → DENY");
+  assert.equal(stale.actionCount, 0);
+  assert.match(stale.detail, /Requires fresh authority/);
+
+  // 2. Lilt case: revoke -> offline + epoch bump -> reconnect -> DENY (actionCount === 0)
+  const s1 = workerMod.machine();
+  const p1 = workerMod.permit("permit-20261115-stale", s1);
+  assert.equal(p1.permitActive, true);
+  assert.equal(Object.hasOwn(p1, "authorized"), false);
+  s1.revoked.add(p1.id);
+  assert.equal(workerMod.gate(s1, p1), "ABORT");
+  s1.online = false;
+  s1.epoch += 1;
+  assert.equal(workerMod.gate(s1, p1), "DENY");
+  s1.online = true;
+  assert.equal(workerMod.gate(s1, p1), "DENY");
+  assert.equal(s1.actionCount, 0);
+
+  // 3. Relabeled & cloned object-identity attacks -> DENY
+  const s2 = workerMod.machine();
+  const p2 = workerMod.permit("revoked-id", s2);
+  s2.revoked.add(p2.id);
+  assert.equal(workerMod.gate(s2, { ...p2, id: "new-label" }), "DENY");
+  s2.epoch += 1;
+  assert.equal(workerMod.gate(s2, { ...p2, id: "new-label", epoch: s2.epoch }), "DENY");
+  const live = workerMod.permit("live-id", s2);
+  assert.equal(workerMod.gate(s2, { ...live }), "DENY");
+  assert.equal(workerMod.gate(s2, { ...live, permitActive: false }), "DENY");
+  assert.equal(s2.actionCount, 0);
+
+  // 4. Fresh issuance isolation + duplicate permit id throws
+  const s3 = workerMod.machine();
+  const old = workerMod.permit("old-grant", s3);
+  s3.revoked.add(old.id);
+  s3.epoch += 1;
+  assert.equal(workerMod.gate(s3, old), "DENY");
+  const fresh = workerMod.permit("fresh-grant", s3);
+  assert.equal(workerMod.gate(s3, fresh), "EXECUTE");
+  assert.equal(workerMod.gate(s3, fresh), "DENY");
+  assert.equal(s3.actionCount, 1);
+  assert.throws(() => workerMod.permit("fresh-grant", s3), /duplicate test permit id/);
+
+  // 5. Real demos/a2ui-human-override/index.html surface markers + unsafe sink refusal
+  const realA2uiHtml = readFileSync(new URL("../a2ui-human-override/index.html", import.meta.url), "utf8");
+  assert.equal(workerMod.verifyA2uiDemoHtmlSurface(realA2uiHtml).ok, true);
+  assert.equal(workerMod.verifyA2uiDemoHtmlSurface(realA2uiHtml.replaceAll("productionProof:false", "productionProof:true")).ok, false);
+  assert.equal(workerMod.verifyA2uiDemoHtmlSurface(`${realA2uiHtml}<script>eval("1")</script>`).ok, false);
+
+  // 6. Probe & report negative controls
+  assert.equal(workerMod.verifyA2uiStalePermitProbe({ scenario: "unknown" }).code, "INVALID_A2UI_SCENARIO");
+  assert.equal(workerMod.verifyA2uiStalePermitProbe({ scenario: "stale_retry", claimProductionProof: true }).code, "PRODUCTION_PROOF_CLAIM_REFUSED");
+  assert.equal(
+    workerMod.verifyA2uiStalePermitProbe({
+      sequence: [
+        { op: "issue", permitId: "p1" },
+        { op: "revoke", permitId: "p1" },
+        { op: "gate_relabel", permitId: "p1", newId: "p2", expectDecision: "EXECUTE" },
+      ],
+    }).code,
+    "RELABELED_PERMIT_DENIED",
+  );
+  assert.equal(
+    workerMod.verifyA2uiOverrideLocalReport({
+      schema: "meku-a2ui-human-override-v1",
+      type: "untrusted_local_simulation",
+      independentAudit: false,
+      productionProof: true,
+      tests: [],
+    }).code,
+    "PRODUCTION_PROOF_CLAIM_REFUSED",
+  );
+
+  // 7. MARS #21 full contract & tamper negative controls
+  const mars21 = await buildSyntheticMars21Packet();
+  const m21Res = await workerMod.verifyMarsMultiScenarioCompositionAndCascadeContract(mars21);
+  assert.equal(m21Res.ok, true);
+  const tampered21 = structuredClone(mars21);
+  tampered21.alertPrecedenceLattice.cases[0].proofDigest = "0".repeat(64);
+  assert.equal((await workerMod.verifyMarsMultiScenarioCompositionAndCascadeContract(tampered21)).ok, false);
+  const rz21 = structuredClone(mars21);
+  rz21.pocketExtra = true;
+  assert.equal((await workerMod.verifyMarsMultiScenarioCompositionAndCascadeContract(rz21)).ok, false);
+});
+
+test("Wave 16 primitives parity (W16-16 & MARS #22): real PoW docs, 33-check table, CLI 8/16 allowlists, O(N) link/block guards, real black-sun-control-center.md & MARS #22", async () => {
+  // 1. Real docs/proof-of-work/human-guide.md + operator-runbook.md JSON-block parity
+  const humanGuideMd = readFileSync(new URL("../../docs/proof-of-work/human-guide.md", import.meta.url), "utf8");
+  const operatorRunbookMd = readFileSync(new URL("../../docs/proof-of-work/operator-runbook.md", import.meta.url), "utf8");
+  const recordsMd = readFileSync(new URL("../../docs/proof-of-work/records.md", import.meta.url), "utf8");
+  const protocolMd = readFileSync(new URL("../../docs/proof-of-work/protocol.md", import.meta.url), "utf8");
+  const founderSetupMd = readFileSync(new URL("../../docs/proof-of-work/founder-setup.md", import.meta.url), "utf8");
+  const devGuideMd = readFileSync(new URL("../../docs/proof-of-work/developer-guide.md", import.meta.url), "utf8");
+
+  assert.deepEqual(
+    workerMod.verifyPowDocsRecordParity({
+      humanGuideMarkdown: humanGuideMd,
+      operatorRunbookMarkdown: operatorRunbookMd,
+      pilotId: "POW-001",
+    }),
+    { ok: true, humanVerified: true, operatorVerified: true },
+  );
+  // Unclosed fence & mutated block fail closed
+  assert.equal(workerMod.extractJsonCodeBlocksLinear("```json\n{\"a\":1}\n").code, "UNCLOSED_JSON_CODE_BLOCK");
+  assert.equal(
+    workerMod.verifyPowDocsRecordParity({
+      humanGuideMarkdown: humanGuideMd.replace('"seq": 6', '"seq": 99'),
+    }).code,
+    "HUMAN_GUIDE_RECORD_PARITY_MISMATCH",
+  );
+
+  // 2. Real 33-check table in docs/proof-of-work/records.md
+  assert.equal(
+    workerMod.verifyPowChecksTableParity(recordsMd, { allowLegacyC02Wording: true, requireCountBanner: true }).ok,
+    true,
+  );
+  assert.equal(
+    workerMod.verifyPowChecksTableParity(recordsMd.replace("| L01 |", "| L99 |"), { allowLegacyC02Wording: true }).ok,
+    false,
+  );
+
+  // 3. CLI allowlist (8 request.mjs + 16 record.mjs) across real docs & negative controls
+  assert.equal(workerMod.W16_POW_CLI_ALLOWLIST["request.mjs"].length, 8);
+  assert.equal(workerMod.W16_POW_CLI_ALLOWLIST["record.mjs"].length, 16);
+  for (const md of [devGuideMd, operatorRunbookMd, protocolMd, founderSetupMd, recordsMd]) {
+    assert.equal(workerMod.verifyPowCliCommandsLinear(md).ok, true);
+  }
+  assert.equal(workerMod.verifyPowCliCommandsLinear("node tools/pow/request.mjs delete-all").code, "UNKNOWN_POW_CLI_SUBCOMMAND");
+  assert.equal(workerMod.verifyPowCliCommandsLinear("node tools/pow/record.mjs ; rm -rf /").code, "SHELL_INJECTION_IN_CLI_REFUSED");
+
+  // 4. Relative link & scheme guard across real PoW docs (and catches /ai-access in developer-guide.md!)
+  for (const md of [humanGuideMd, operatorRunbookMd, protocolMd, founderSetupMd, recordsMd]) {
+    assert.equal(
+      workerMod.verifyMarkdownLinksLinear(md, {
+        baseDir: "docs/proof-of-work",
+        knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+      }).ok,
+      true,
+    );
+  }
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear(devGuideMd, {
+      baseDir: "docs/proof-of-work",
+      knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+    }).code,
+    "FORBIDDEN_HTTPS_LINK",
+  );
+  for (const badLink of [
+    "[x](../../../etc/passwd)",
+    "[x](%2e%2e/%2e%2e/%2e%2e/etc/passwd)",
+    "[x](%ZZbad)",
+    "[x](javascript:alert(1))",
+    "[x](data:text/html,hi)",
+    "[x](file:///etc/passwd)",
+    "[x](http://meku.farm/docs)",
+    "[x](https://169.254.169.254/latest/meta-data)",
+    "[x](mailto:alice@example.org)",
+    "[x](//evil.example/x)",
+    "[x](../../wrangler.toml)",
+    "[x](../../llms.txt)",
+    "[x](nonexistent-file.md)",
+  ]) {
+    assert.equal(
+      workerMod.verifyMarkdownLinksLinear(badLink, {
+        baseDir: "docs/proof-of-work",
+        knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+      }).ok,
+      false,
+      `Bad markdown link must fail closed: ${badLink}`,
+    );
+  }
+
+  // 5. Real ops/black-sun-control-center.md 5-state public evidence register + strict negatives
+  const controlCenterMd = readFileSync(new URL("../../ops/black-sun-control-center.md", import.meta.url), "utf8");
+  const ccRes = workerMod.verifyPublicEvidenceRegister(controlCenterMd, {
+    allowControlCenterDocWords: true,
+    baseDir: "ops",
+    knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+  });
+  assert.equal(ccRes.ok, true);
+  assert.ok(ccRes.itemCount >= 40);
+  for (const state of workerMod.W16_EVIDENCE_REGISTER_STATES) {
+    assert.ok(ccRes.stateCounts[state] >= 1, `Expected real control center to cover ${state}`);
+  }
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Bad state", status: "LIVE", evidence: "Concrete text here." }],
+    }).code,
+    "INVALID_EVIDENCE_STATUS",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Unproven", status: "COMPLETED", evidence: "N/A" }],
+    }).code,
+    "MISSING_CONCRETE_EVIDENCE",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Stuck", status: "BLOCKED", evidence: "Waiting on operator." }],
+    }).code,
+    "BLOCKED_MISSING_NEXT_STEP",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Search impressions",
+          status: "VERIFIED",
+          evidence: "Analytics not configured, defaulted to 0 impressions.",
+          analyticsMissing: true,
+          metricValue: 0,
+        },
+      ],
+    }).code,
+    "MISSING_ANALYTICS_AS_ZERO_REFUSED",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Outreach",
+          status: "COMPLETED",
+          evidence: "Contacted founder@example.org on +1-555-234-5678.",
+        },
+      ],
+    }).code,
+    "PII_OR_SECRET_IN_REGISTER_REFUSED",
+  );
+
+  // 6. MARS #22 full contract & tamper negative controls
+  const mars22 = await buildSyntheticMars22Packet();
+  assert.equal((await workerMod.verifyMarsEvidencePacketSecurityAndCrossContractBindingContract(mars22)).ok, true);
+  const tampered22 = structuredClone(mars22);
+  tampered22.crossPacketCryptographicBinding.priorContracts[1].bytes += 1;
+  assert.equal((await workerMod.verifyMarsEvidencePacketSecurityAndCrossContractBindingContract(tampered22)).ok, false);
+  const statClaim22 = structuredClone(mars22);
+  statClaim22.statisticalProofClaimed = true;
+  assert.equal((await workerMod.verifyMarsEvidencePacketSecurityAndCrossContractBindingContract(statClaim22)).ok, false);
+  const rzInner22 = structuredClone(mars22);
+  rzInner22.crossPacketCryptographicBinding.walletAddress = "0xbad";
+  assert.equal((await workerMod.verifyMarsEvidencePacketSecurityAndCrossContractBindingContract(rzInner22)).ok, false);
+});
+
+test("Wave 16 (W16-15 & W16-16) hardened security invariants: 405+Allow, 415, 413, SSRF/proto 400, Rule Zero 422, STOP 409 + redaction + omitted digest, consent 422, parked trio 422, NFKD+Cf, live credential header 422 (0 fetches)", async () => {
+  const routes = [
+    ["/api/edges/a2ui-stale-permit-retry-and-epoch-guard", "a2uiStalePermitEpochDigest"],
+    ["/api/edges/pow-docs-parity-and-evidence-register-guard", "powDocsEvidenceRegisterDigest"],
+  ];
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Zero outbound fetches allowed on security rejections");
+    },
+    async () => {
+      for (const [route, digestField] of routes) {
+        const gRes = await req(route, { method: "GET" });
+        assert.equal(gRes.status, 405);
+        assert.equal(gRes.headers.get("allow"), "POST");
+
+        const ctRes = await req(route, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: "{}",
+        });
+        assert.equal(ctRes.status, 415);
+
+        const bigRes = await postJson(route, { consentGranted: true, pad: "a".repeat(9000) });
+        assert.equal(bigRes.status, 413);
+
+        const protoRes = await req(route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: '{"consentGranted":true,"__proto__":{"polluted":true}}',
+        });
+        assert.equal(protoRes.status, 400);
+
+        const ssrfRes = await postJson(route, {
+          consentGranted: true,
+          upstreamUrl: "https://169.254.169.254/latest/meta-data",
+        });
+        assert.equal(ssrfRes.status, 400);
+        assert.equal((await ssrfRes.json()).code, "SSRF_OVERRIDE_REJECTED");
+
+        const noConsent = await postJson(route, { consentGranted: false });
+        assert.equal(noConsent.status, 422);
+        assert.equal((await noConsent.json()).code, "CONSENT_REQUIRED");
+
+        // STOP supremacy (409, redacted stopReason, omitted digest, 0 fetches)
+        const canary = "synthetic_w16_secret_987654321";
+        const stopRes = await postJson(route, {
+          consentGranted: false,
+          humanStopActive: true,
+          stopReason: `Stopped due to x-api-key: ${canary}`,
+        });
+        assert.equal(stopRes.status, 409);
+        const stopBody = await stopRes.json();
+        assert.equal(stopBody.code, "STOPPED_BY_HUMAN");
+        assert.equal(stopBody.outboundFetchesPerformed, 0);
+        assert.equal(stopBody.stopReason, "[REDACTED_STOP_REASON]");
+        assert.equal(Object.hasOwn(stopBody, digestField), false);
+        assert.equal(JSON.stringify(stopBody).includes(canary), false);
+
+        // Rule Zero NFKD+Cf obfuscation
+        const rzRes = await postJson(route, {
+          consentGranted: true,
+          note: "p\u200bo\u200cc\u200dket transfer",
+        });
+        assert.equal(rzRes.status, 422);
+        assert.equal((await rzRes.json()).code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+
+        // Parked Trio
+        for (const parked of ["HYDRA", "ARRIVAL", "EON"]) {
+          const pRes = await postJson(route, { consentGranted: true, note: `enable ${parked}` });
+          assert.equal(pRes.status, 422);
+          assert.equal((await pRes.json()).code, "PARKED_PROJECT_REFUSED");
+        }
+
+        // Live credential header refused (0 fetches, zero echo)
+        const headerCanary = "meku_live_canary_abcdef0123456789";
+        const credRes = await postJson(
+          route,
+          { consentGranted: true },
+          { Authorization: `Bearer ${headerCanary}` },
+        );
+        assert.equal(credRes.status, 422);
+        const credBody = await credRes.json();
+        assert.equal(credBody.code, "LIVE_CREDENTIAL_REJECTED");
+        assert.equal(credBody.keyEchoed, false);
+        assert.equal(JSON.stringify(credBody).includes(headerCanary), false);
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+});
+
+test("Wave 16 Edge W16-15 (POST /api/edges/a2ui-stale-permit-retry-and-epoch-guard): permit/report probes, parallel MARS #21 + A2UI_SERVICE discovery & transport bounds", async (t) => {
+  const mars21 = await buildSyntheticMars21Packet();
+  const mars21Raw = JSON.stringify(mars21);
+  const a2uiDiscoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  let a2uiCalls = 0;
+  const a2uiEnv = {
+    A2UI_SERVICE: {
+      fetch: async (u, init) => {
+        a2uiCalls += 1;
+        assert.equal(init.redirect, "manual");
+        assert.equal(u, "https://meku-human-override-a2ui.mekusi-team.workers.dev/.well-known/meku-discovery.json");
+        return new Response(a2uiDiscoveryRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      },
+    },
+  };
+
+  await withMockFetch(
+    async (u, init) => {
+      assert.equal(init.redirect, "manual");
+      assert.equal(u, "https://mars.meku.farm/contract/multi-scenario-composition-and-cascade-invariants-packet.json");
+      return new Response(mars21Raw, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    },
+    async () => {
+      const res = await postJson(
+        "/api/edges/a2ui-stale-permit-retry-and-epoch-guard",
+        {
+          consentGranted: true,
+          permitProbe: {
+            scenario: "stale_retry",
+            expectObserved: "ABORT → DENY → DENY → DENY",
+            expectActionCount: 0,
+            claimProductionProof: false,
+            sequence: [
+              { op: "issue", permitId: "p-1" },
+              { op: "revoke", permitId: "p-1" },
+              { op: "gate", permitId: "p-1", expectDecision: "ABORT" },
+              { op: "go_offline" },
+              { op: "bump_epoch" },
+              { op: "gate", permitId: "p-1", expectDecision: "DENY" },
+              { op: "reconnect" },
+              { op: "gate", permitId: "p-1", expectDecision: "DENY" },
+              { op: "gate_relabel", permitId: "p-1", newId: "p-forged", expectDecision: "DENY" },
+            ],
+          },
+          reportProbe: {
+            schema: "meku-a2ui-human-override-v1",
+            source: "https://github.com/mekusimeku/meku-si/tree/main/demos/a2ui-human-override",
+            type: "untrusted_local_simulation",
+            independentAudit: false,
+            productionProof: false,
+            tests: ["revoke", "replay", "partition", "stale_retry"].map((sc) => workerMod.simulate(sc)),
+          },
+        },
+        {},
+        a2uiEnv,
+      );
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.schema, "meku.a2ui-stale-permit-retry-and-epoch-guard.v1");
+      assert.equal(body.status, "VERIFIED_A2UI_STALE_PERMIT_RETRY_AND_EPOCH_GUARD");
+      assert.match(body.a2uiStalePermitEpochDigest, /^[0-9a-f]{64}$/);
+      assert.equal(body.outboundFetchesPerformed, 2);
+      assert.equal(body.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(body.a2uiPermitMachineSummary.mode, "LOCAL_SYNTHETIC");
+      assert.equal(body.a2uiPermitMachineSummary.productionProof, false);
+      assert.equal(body.a2uiPermitMachineSummary.permitFieldName, "permitActive");
+      assert.equal(body.a2uiPermitMachineSummary.callerPermit.verified, true);
+      assert.equal(body.a2uiPermitMachineSummary.callerReport.verified, true);
+      assert.equal(a2uiCalls, 1);
+
+      // Fail-closed redirect refusal (302 -> 502)
+      await withMockFetch(
+        async () => new Response("", { status: 302, headers: { Location: "https://evil.example/" } }),
+        async () => {
+          const r302 = await postJson(
+            "/api/edges/a2ui-stale-permit-retry-and-epoch-guard",
+            { consentGranted: true },
+            {},
+            a2uiEnv,
+          );
+          assert.equal(r302.status, 502);
+          assert.equal((await r302.json()).code, "UPSTREAM_REDIRECT_REFUSED");
+        },
+      );
+    },
+  );
+
+  // Shared 5000ms deadline timeout + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let cancelled = false;
+  let resolveStalled;
+  const stalled = new Promise((r) => { resolveStalled = r; });
+  await withMockFetch(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start() { resolveStalled(); },
+          cancel() { cancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    async () => {
+      const p = postJson("/api/edges/a2ui-stale-permit-retry-and-epoch-guard", { consentGranted: true }, {}, a2uiEnv);
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await p;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(cancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 16 Edge W16-16 (POST /api/edges/pow-docs-parity-and-evidence-register-guard): docs/register probes, parallel MARS #22 + A2UI_SERVICE /healthz no-store & transport bounds", async (t) => {
+  const mars22 = await buildSyntheticMars22Packet();
+  const mars22Raw = JSON.stringify(mars22);
+  const a2uiHealthzRaw = JSON.stringify({
+    name: "meku-human-override-a2ui",
+    mode: "synthetic_public",
+    a2ui: "1.0",
+    agent_entry: "/.well-known/meku-discovery.json",
+    live_actions: false,
+  });
+  let a2uiCalls = 0;
+  const a2uiEnv = {
+    A2UI_SERVICE: {
+      fetch: async (u, init) => {
+        a2uiCalls += 1;
+        assert.equal(init.redirect, "manual");
+        assert.equal(u, "https://meku-human-override-a2ui.mekusi-team.workers.dev/healthz");
+        return new Response(a2uiHealthzRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      },
+    },
+  };
+
+  await withMockFetch(
+    async (u, init) => {
+      assert.equal(init.redirect, "manual");
+      assert.equal(
+        u,
+        "https://mars.meku.farm/contract/evidence-packet-security-and-cross-contract-binding-packet.json",
+      );
+      return new Response(mars22Raw, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    },
+    async () => {
+      const checksTable = [
+        "`tools/pow/verify.mjs` runs these 33 checks.",
+        "| ID | Check | What it compares |",
+        "| --- | --- | --- |",
+        ...workerMod.CHECKS.map(([id, desc]) => `| ${id} | ${desc} | rule |`),
+      ].join("\n");
+      const res = await postJson(
+        "/api/edges/pow-docs-parity-and-evidence-register-guard",
+        {
+          consentGranted: true,
+          docsProbe: {
+            markdown: [
+              "Read [protocol](protocol.md) and [records](records.md).",
+              "```json",
+              JSON.stringify(workerMod.consentRecord({ pilotId: "POW-001" })),
+              "```",
+              "```json",
+              JSON.stringify(workerMod.evidenceRecord({ pilotId: "POW-001" })),
+              "```",
+            ].join("\n"),
+            baseDir: "docs/proof-of-work",
+            checkHumanGuideBlocks: true,
+            requireKnownFiles: true,
+            checkTableMarkdown: checksTable,
+            requireCountBanner: true,
+            cliSnippet: "node tools/pow/request.mjs prepare\nnode tools/pow/record.mjs check-image file.png",
+          },
+          registerProbe: workerMod.buildCanonicalPublicEvidenceRegister(),
+        },
+        {},
+        a2uiEnv,
+      );
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.schema, "meku.pow-docs-parity-and-evidence-register-guard.v1");
+      assert.equal(body.status, "VERIFIED_POW_DOCS_PARITY_AND_EVIDENCE_REGISTER");
+      assert.match(body.powDocsEvidenceRegisterDigest, /^[0-9a-f]{64}$/);
+      assert.equal(body.outboundFetchesPerformed, 2);
+      assert.equal(body.transport, "https_fetch+cloudflare_service_binding");
+      assert.equal(body.powDocsParitySummary.callerDocs.verified, true);
+      assert.equal(body.powDocsParitySummary.callerDocs.checkTableVerified, true);
+      assert.equal(body.evidenceRegisterSummary.callerRegister.verified, true);
+      assert.equal(body.marsEvidenceSecuritySummary.priorContractCount, 20);
+      assert.equal(body.marsEvidenceSecuritySummary.totalSecurityVectors, 12);
+      assert.equal(a2uiCalls, 1);
+
+      // Fail-closed missing no-store on A2UI /healthz -> 502
+      const badCcEnv = {
+        A2UI_SERVICE: {
+          fetch: async () =>
+            new Response(a2uiHealthzRaw, {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=60" },
+            }),
+        },
+      };
+      const rCc = await postJson(
+        "/api/edges/pow-docs-parity-and-evidence-register-guard",
+        { consentGranted: true },
+        {},
+        badCcEnv,
+      );
+      assert.equal(rCc.status, 502);
+      assert.equal((await rCc.json()).code, "UPSTREAM_CACHE_CONTROL_INVALID");
+    },
+  );
+
+  // Caller negative probes fail closed with 0 fetches and zero PII echo
+  let zeroFetch = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetch += 1;
+      throw new Error("No fetch expected on caller probe failure");
+    },
+    async () => {
+      const rTrav = await postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+        consentGranted: true,
+        docsProbe: { markdown: "See [bad](../../../etc/passwd)", baseDir: "docs/proof-of-work" },
+      });
+      assert.equal(rTrav.status, 422);
+      assert.equal((await rTrav.json()).code, "RELATIVE_LINK_TRAVERSAL_REJECTED");
+
+      const piiEmail = "hidden-user@private.example";
+      const rPii = await postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+        consentGranted: true,
+        registerProbe: {
+          items: [{ workItem: "Outreach", status: "COMPLETED", evidence: `Sent note to ${piiEmail}.` }],
+        },
+      });
+      assert.equal(rPii.status, 422);
+      const piiBody = await rPii.json();
+      assert.equal(piiBody.code, "PII_OR_SECRET_IN_REGISTER_REFUSED");
+      assert.equal(JSON.stringify(piiBody).includes(piiEmail), false);
+
+      const rFakeZero = await postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+        consentGranted: true,
+        registerProbe: {
+          items: [
+            {
+              workItem: "Search impressions",
+              status: "VERIFIED",
+              evidence: "Missing analytics treated as 0.",
+              analyticsMissing: true,
+              metricValue: 0,
+            },
+          ],
+        },
+      });
+      assert.equal(rFakeZero.status, 422);
+      assert.equal((await rFakeZero.json()).code, "MISSING_ANALYTICS_AS_ZERO_REFUSED");
+    },
+  );
+  assert.equal(zeroFetch, 0);
+
+  // Shared 5000ms deadline timeout + reader.cancel()
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let cancelled = false;
+  let resolveStalled;
+  const stalled = new Promise((r) => { resolveStalled = r; });
+  await withMockFetch(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start() { resolveStalled(); },
+          cancel() { cancelled = true; },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    async () => {
+      const p = postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", { consentGranted: true }, {}, a2uiEnv);
+      await stalled;
+      t.mock.timers.tick(5000);
+      const r = await p;
+      assert.equal(r.status, 504);
+      assert.equal((await r.json()).code, "UPSTREAM_TIMEOUT");
+      assert.equal(cancelled, true);
+    },
+  );
+  t.mock.timers.reset();
+});
+
+test("Wave 16 compacted GET /contract (~8.9 KiB < 16,384 B, 14 max* keys, zero Agentverse stems), Workers code-10021 Object.prototype, 64 KiB O(N) scaling & public repo hygiene", async () => {
+  // 1. Compacted GET /contract (unbound & bound ~8.9 KiB << 16,384 B!)
+  const contractRes = await req("/contract");
+  assert.equal(contractRes.status, 200);
+  const contractRaw = await contractRes.text();
+  const contractBytes = Buffer.byteLength(contractRaw, "utf8");
+  assert.equal(contractRaw.trimEnd().includes("\n"), false);
+  assert.ok(contractBytes < 9500, `Compacted unbound GET /contract must be ~8.9 KiB (< 9500 B), got ${contractBytes} B`);
+  assert.ok(contractBytes < 16384);
+
+  const boundRes = await req("/contract", { env: { A2UI_SERVICE: { fetch: async () => new Response("{}") } } });
+  const boundRaw = await boundRes.text();
+  const boundBytes = Buffer.byteLength(boundRaw, "utf8");
+  assert.ok(boundBytes < 9500, `Compacted bound GET /contract must be ~8.9 KiB (< 9500 B), got ${boundBytes} B`);
+  assert.ok(boundBytes < 16384);
+
+  const c = JSON.parse(boundRaw);
+  const topMaxKeys = Object.keys(c).filter((k) => k.startsWith("max")).sort();
+  assert.equal(topMaxKeys.length, 14, `Expected exact 14 top-level max* keys, got ${topMaxKeys.length}`);
+  // Required top-level fields for public contract adapter
+  assert.equal(c.protocol, "meku.pow/1");
+  assert.equal(c.rules.unpaidOnly, true);
+  assert.equal(c.rules.livePayments, false);
+  assert.equal(c.rules.zeroPocket, true);
+  assert.equal(c.rules.grantsAuthority, false);
+  assert.equal(c.rules.stopSupremacy, true);
+  assert.deepEqual(c.rules.parkedTrioRefused, ["HYDRA", "ARRIVAL", "EON"]);
+  assert.equal(typeof c.verifierVersion, "string");
+  assert.equal(typeof c.service, "string");
+  assert.equal(typeof c.sourceRepo, "string");
+  assert.equal(typeof c.mode, "string");
+  assert.ok(Array.isArray(c.recordOrder));
+  assert.ok(Array.isArray(c.objects));
+  assert.equal(c.maxBodyBytes, 16384);
+
+  // Every wave4Edges..wave16Edges compacted strictly to { edgeId, route, contract, upstreams }
+  const agentverseForbiddenStemsRe =
+    /(?:financial|payment|password|email|secret|bearer|authorization|token|meku_|settlement|wallet|pocket|solana|hydra|market|reality|jwt)/i;
+  for (const key of [
+    "wave4Edges",
+    "wave6Edges",
+    "wave7Edges",
+    "wave8Edges",
+    "wave9Edges",
+    "wave10Edges",
+    "wave11Edges",
+    "wave12Edges",
+    "wave13Edges",
+    "wave14Edges",
+    "wave15Edges",
+    "wave16Edges",
+  ]) {
+    assert.equal(c[key].length, 2, `${key} must have 2 edges`);
+    for (const edge of c[key]) {
+      assert.deepEqual(Object.keys(edge).sort(), ["contract", "edgeId", "route", "upstreams"], `${key} must use compact shape`);
+    }
+    assert.doesNotMatch(JSON.stringify(c[key]), agentverseForbiddenStemsRe, `${key} must contain zero forbidden stems`);
+  }
+  assert.deepEqual(c.wave16Edges, [
+    {
+      edgeId: "W16-15",
+      route: "/api/edges/a2ui-stale-permit-retry-and-epoch-guard",
+      contract: "meku.a2ui-stale-permit-retry-and-epoch-guard.v1",
+      upstreams: ["MARS21", "A2UI_DISCOVERY"],
+    },
+    {
+      edgeId: "W16-16",
+      route: "/api/edges/pow-docs-parity-and-evidence-register-guard",
+      contract: "meku.pow-docs-parity-and-evidence-register-guard.v1",
+      upstreams: ["MARS22", "A2UI_HEALTHZ"],
+    },
+  ]);
+  assert.deepEqual(c.endpoints["/api/edges/a2ui-stale-permit-retry-and-epoch-guard"], ["POST"]);
+  assert.deepEqual(c.endpoints["/api/edges/pow-docs-parity-and-evidence-register-guard"], ["POST"]);
+
+  // 2. Cloudflare Workers [code: 10021] guard: EVERY named object export must end in Object.prototype
+  for (const [exportName, exportVal] of Object.entries(workerMod)) {
+    if (exportVal !== null && typeof exportVal === "object") {
+      let proto = Object.getPrototypeOf(exportVal);
+      let okProto = false;
+      while (proto !== null) {
+        if (proto === Object.prototype) {
+          okProto = true;
+          break;
+        }
+        proto = Object.getPrototypeOf(proto);
+      }
+      assert.equal(okProto, true, `Named object export "${exportName}" must inherit from Object.prototype`);
+    }
+  }
+
+  // 3. JIT-warmed min-of-5 64 KiB O(N) linear scaling proof on ALL W16 linear scanners
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const fence16 = "```json\n".repeat(2048);
+  const fence64 = "```json\n".repeat(8192);
+  const link16 = "[a](b ".repeat(2730);
+  const link64 = "[a](b ".repeat(10920);
+  const cli16 = "tools/pow/record.mjs check-image ".repeat(495);
+  const cli64 = "tools/pow/record.mjs check-image ".repeat(1980);
+  const tbl16 = "| L01 | desc | note |\n".repeat(740);
+  const tbl64 = "| L01 | desc | note |\n".repeat(2960);
+  const reg16 = "| item | VERIFIED | concrete evidence @handle |\n".repeat(340);
+  const reg64 = "| item | VERIFIED | concrete evidence @handle |\n".repeat(1360);
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.extractJsonCodeBlocksLinear(fence16);
+    workerMod.extractJsonCodeBlocksLinear(fence64);
+    workerMod.extractMarkdownLinksLinear(link16);
+    workerMod.extractMarkdownLinksLinear(link64);
+    workerMod.verifyPowCliCommandsLinear(cli16);
+    workerMod.verifyPowCliCommandsLinear(cli64);
+    workerMod.parsePowChecksTableLinear(tbl16);
+    workerMod.parsePowChecksTableLinear(tbl64);
+    workerMod.parseEvidenceRegisterMarkdownLinear(reg16);
+    workerMod.parseEvidenceRegisterMarkdownLinear(reg64);
+    workerMod.hasEmailOrPhonePiiLinear(reg16);
+    workerMod.hasEmailOrPhonePiiLinear(reg64);
+  }
+  const pairs = [
+    ["jsonBlocks", () => workerMod.extractJsonCodeBlocksLinear(fence16), () => workerMod.extractJsonCodeBlocksLinear(fence64)],
+    ["mdLinks", () => workerMod.extractMarkdownLinksLinear(link16), () => workerMod.extractMarkdownLinksLinear(link64)],
+    ["cliScan", () => workerMod.verifyPowCliCommandsLinear(cli16), () => workerMod.verifyPowCliCommandsLinear(cli64)],
+    ["checksTbl", () => workerMod.parsePowChecksTableLinear(tbl16), () => workerMod.parsePowChecksTableLinear(tbl64)],
+    ["regParse", () => workerMod.parseEvidenceRegisterMarkdownLinear(reg16), () => workerMod.parseEvidenceRegisterMarkdownLinear(reg64)],
+    ["emailPhone", () => workerMod.hasEmailOrPhonePiiLinear(reg16), () => workerMod.hasEmailOrPhonePiiLinear(reg64)],
+  ];
+  for (const [label, fn16, fn64] of pairs) {
+    const t16 = minOf5Ms(fn16);
+    const t64 = minOf5Ms(fn64);
+    assert.ok(t64 < 30, `64 KiB ${label} must run < 30 ms, got ${t64.toFixed(2)} ms`);
+    assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
+  }
+
+  // 4. Trap scrub & public repo hygiene across Wave 16 slice
+  const w16WorkerStart = workerSource.indexOf("// Wave 16 —");
+  const w1615End = workerSource.indexOf("// MARS #22 Zero-Exemption Verifier");
+  const w1615Slice = workerSource.slice(w16WorkerStart, w1615End);
+  assert.equal(/wallet/i.test(w1615Slice), false, "W16-15 slice must contain ZERO wallet prose or comments");
+  assert.equal(/authoriz/i.test(w1615Slice), false, "W16-15 slice must contain ZERO authorization/authorized stems");
+
+  const w16WorkerSlice = workerSource.slice(w16WorkerStart);
+  const testSource = readFileSync(new URL("./worker.test.mjs", import.meta.url), "utf8");
+  const w16TestSlice = testSource.slice(testSource.indexOf("// Wave 16 —"));
+  const readmeSource = readFileSync(new URL("./README.md", import.meta.url), "utf8");
+  const forbiddenPrivateRepos = [
+    ["screenshot", "magic", "5054"].join("-"),
+    ["meku", "trust", "fabric", "preview"].join("-"),
+    ["meku", "human", "intent", "preview"].join("-"),
+    ["meku", "companion", "boundary", "preview"].join("-"),
+    ["meku", "one", "subgraph"].join("-"),
+    ["meku", "agentverse", "readonly"].join("-"),
+    ["meku", "agentverse", "staging"].join("-"),
+    ["meku", "neura", "blt01", "preview"].join("-"),
+    ["meku", "neura"].join("-"),
+  ];
+  for (const name of forbiddenPrivateRepos) {
+    assert.equal(w16WorkerSlice.toLowerCase().includes(name), false, `worker.js W16 must not mention ${name}`);
+    assert.equal(w16TestSlice.toLowerCase().includes(name), false, `worker.test.mjs W16 must not mention ${name}`);
+    assert.equal(readmeSource.toLowerCase().includes(name), false, `README.md must not mention ${name}`);
+  }
+});
+
+test("Wave 16 UI End-to-End VM Test Guard: boot served inline UI JS in vm.Context with default HTML inputs and click BOTH Wave 16 buttons asserting HTTP 200 + valid 64-hex digests", async () => {
+  const htmlRes = await req("/");
+  assert.equal(htmlRes.status, 200);
+  assertHardenedSecurityHeaders(htmlRes, { expectHtml: true });
+  const html = await htmlRes.text();
+  assert.ok(html.includes("28 EDGES (B1-B4, W4, W6, W7, W8, W9, W10, W11, W12, W13, W14, W15, W16)"));
+  assert.ok(html.includes('id="btn-edge-w16-15"'));
+  assert.ok(html.includes('id="btn-edge-w16-15-relabel"'));
+  assert.ok(html.includes('id="btn-edge-w16-16"'));
+  assert.ok(html.includes('id="btn-edge-w16-16-fakezero"'));
+  assert.doesNotMatch(html, /\.innerHTML\b/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+
+  const scriptMatch = html.match(/<script nonce="[0-9a-f]{32}">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  const uiJs = scriptMatch[1];
+  assert.doesNotThrow(() => new vm.Script(uiJs), "served UI JS must compile cleanly via vm.Script");
+
+  // Parse default HTML elements (ids, checked flags, input/select defaults) straight from served HTML
+  const elements = new Map();
+  const makeEl = (tag, id = "") => {
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      textContent: "",
+      className: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      children: [],
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren(...nodes) {
+        this.children = [...nodes];
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      async click() {
+        const fns = listeners.get("click") ?? [];
+        for (const fn of fns) await fn();
+      },
+    };
+    return el;
+  };
+  for (const m of html.matchAll(/<(button|input|select|textarea|div|span|h2)\b([^>]*)>/gi)) {
+    const tag = m[1];
+    const attrs = m[2];
+    const idMatch = attrs.match(/\bid="([^"]+)"/i);
+    if (!idMatch) continue;
+    const el = makeEl(tag, idMatch[1]);
+    if (/\bchecked\b/i.test(attrs)) el.checked = true;
+    const valMatch = attrs.match(/\bvalue="([^"]*)"/i);
+    if (valMatch) el.value = valMatch[1];
+    elements.set(el.id, el);
+  }
+  for (const m of html.matchAll(/<select\b[^>]*\bid="([^"]+)"[^>]*>[\s\S]*?<option\b[^>]*\bvalue="([^"]*)"/gi)) {
+    const el = elements.get(m[1]);
+    if (el) el.value = m[2];
+  }
+  assert.equal(elements.get("edge-consent-granted")?.checked, true, "default HTML must have consent checkbox checked");
+  assert.equal(elements.get("edge-human-stop")?.checked, false, "default HTML must have STOP checkbox unchecked");
+
+  const mars21Raw = JSON.stringify(await buildSyntheticMars21Packet());
+  const mars22Raw = JSON.stringify(await buildSyntheticMars22Packet());
+  const a2uiDiscoveryRaw = JSON.stringify(makeWave9A2uiDiscoveryFixture());
+  const a2uiHealthzRaw = JSON.stringify({
+    name: "meku-human-override-a2ui",
+    mode: "synthetic_public",
+    a2ui: "1.0",
+    agent_entry: "/.well-known/meku-discovery.json",
+    live_actions: false,
+  });
+  const boundEnv = {
+    A2UI_SERVICE: {
+      fetch: async (u) => {
+        if (String(u).endsWith("/healthz")) {
+          return new Response(a2uiHealthzRaw, {
+            status: 200,
+            headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+          });
+        }
+        return new Response(a2uiDiscoveryRaw, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  };
+
+  const observedCalls = [];
+  const vmFetch = async (pathOrUrl, init = {}) => {
+    const fullUrl = String(pathOrUrl).startsWith("http")
+      ? String(pathOrUrl)
+      : `https://meku-pow-001-pilot.mekusi-team.workers.dev${pathOrUrl}`;
+    const res = await workerMod.default.fetch(new Request(fullUrl, init), boundEnv);
+    const cloned = res.clone();
+    const jsonBody = await cloned.json();
+    observedCalls.push({ url: fullUrl, status: res.status, body: jsonBody });
+    return res;
+  };
+
+  const sandbox = {
+    document: {
+      getElementById: (id) => {
+        if (!elements.has(id)) throw new Error(`Missing DOM element in served HTML: #${id}`);
+        return elements.get(id);
+      },
+      createElement: (tag) => makeEl(tag),
+    },
+    fetch: vmFetch,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    Error,
+    console,
+  };
+  const ctx = vm.createContext(sandbox);
+  new vm.Script(uiJs).runInContext(ctx);
+
+  await withMockFetch(
+    async (u) => {
+      if (String(u).includes("multi-scenario-composition-and-cascade-invariants-packet.json")) {
+        return new Response(mars21Raw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(u).includes("evidence-packet-security-and-cross-contract-binding-packet.json")) {
+        return new Response(mars22Raw, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected upstream URL in UI VM test: ${u}`);
+    },
+    async () => {
+      // Click W16-15 primary button -> HTTP 200 + valid 64-hex a2uiStalePermitEpochDigest
+      await elements.get("btn-edge-w16-15").click();
+      assert.equal(observedCalls.length, 1);
+      assert.equal(observedCalls[0].status, 200);
+      assert.match(observedCalls[0].body.a2uiStalePermitEpochDigest, /^[0-9a-f]{64}$/);
+      assert.ok(
+        elements.get("digest-box").textContent.includes(observedCalls[0].body.a2uiStalePermitEpochDigest),
+        "UI digest-box must display W16-15 64-hex digest",
+      );
+
+      // Click W16-16 primary button -> HTTP 200 + valid 64-hex powDocsEvidenceRegisterDigest
+      await elements.get("btn-edge-w16-16").click();
+      assert.equal(observedCalls.length, 2);
+      assert.equal(observedCalls[1].status, 200);
+      assert.match(observedCalls[1].body.powDocsEvidenceRegisterDigest, /^[0-9a-f]{64}$/);
+      assert.ok(
+        elements.get("digest-box").textContent.includes(observedCalls[1].body.powDocsEvidenceRegisterDigest),
+        "UI digest-box must display W16-16 64-hex digest",
+      );
+
+      // Click BOTH negative buttons -> HTTP 422 with 0 outbound fetches!
+      await elements.get("btn-edge-w16-15-relabel").click();
+      assert.equal(observedCalls.length, 3);
+      assert.equal(observedCalls[2].status, 422);
+      assert.equal(observedCalls[2].body.code, "RELABELED_PERMIT_DENIED");
+      assert.equal(observedCalls[2].body.outboundFetchesPerformed, 0);
+
+      await elements.get("btn-edge-w16-16-fakezero").click();
+      assert.equal(observedCalls.length, 4);
+      assert.equal(observedCalls[3].status, 422);
+      assert.equal(observedCalls[3].body.code, "MISSING_ANALYTICS_AS_ZERO_REFUSED");
+      assert.equal(observedCalls[3].body.outboundFetchesPerformed, 0);
+    },
+  );
+});
+
+test("V-W16-MEKUSI HIGH-1, MEDIUM-1..3 & Lows regression: CommonMark 6-bypass link guard, clause-aware analytics falsification, lone surrogates, JSON secret redaction, section/type/E.164/actionCount checks & 64 KiB O(N) scaling", async () => {
+  const linkOpts = {
+    baseDir: "docs/proof-of-work",
+    knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+  };
+
+  // 1. HIGH-1: All 6 CommonMark bypasses closed in strictly O(N)
+  const mustFailLinks = [
+    // (1) Leading whitespace/tabs/newlines inside ](   target)
+    ["[x]( ../../../etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](\t../../../etc/passwd \"title\")", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](\n  javascript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x]( //evil.com/x)", "FORBIDDEN_LINK_SCHEME"],
+    // (2) Raw control chars / tabs / newlines inside targets + ASCII <= 0x20 stripped before scheme check
+    ["[x](java\nscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](java\tscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](java\r\nscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](proto\tcol.md)", "UNSAFE_MARKDOWN_LINK"],
+    ["[x](proto\ncol.md)", "UNSAFE_MARKDOWN_LINK"],
+    ["[x](java&#x09;script:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    // (3) Standalone angle-bracket autolinks <scheme:...> outside fenced/inline code blocks
+    ["See <javascript:alert(1)>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <data:text/html,hi>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <vbscript:msgbox(1)>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <http://evil.com/x>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <https://169.254.169.254/latest>", "FORBIDDEN_HTTPS_LINK"],
+    ["See <mailto:alice@example.org>", "MAILTO_PII_REJECTED"],
+    ["`unclosed\n\n<javascript:alert(1)>\n\n`", "FORBIDDEN_LINK_SCHEME"],
+    // (4) Reference-style link definitions outside fenced code blocks
+    ["[1]: javascript:alert(1)", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]: ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["  [1]: //evil.com/x", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]: http://evil.com/x", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]:\n  ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    // (5) Balanced nested parentheses inside ](...)
+    ["[x](https://meku.farm/a(1)/ai-access)", "FORBIDDEN_HTTPS_LINK"],
+    ["[x](ok(1)/../../../etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](ok(1)/../../../etc/passwd \"foo (\")", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    // (6) HTML numeric/named entities decoded BEFORE '#' fragment split & scheme/traversal checks
+    ["[x](javascript&#58;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript&#x3a;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript&colon;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](&#46;&#46;/&#46;&#46;/&#46;&#46;/etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](&#x2e;&#x2e;/&#x2e;&#x2e;/&#x2e;&#x2e;/etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](&#47;&#47;evil.com/x)", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](https://meku.farm/&#97;i-access)", "FORBIDDEN_HTTPS_LINK"],
+  ];
+  for (const [md, expCode] of mustFailLinks) {
+    const res = workerMod.verifyMarkdownLinksLinear(md, linkOpts);
+    assert.equal(res.ok, false, `Expected markdown link to fail closed: ${JSON.stringify(md)}`);
+    assert.equal(res.code, expCode, `Expected ${expCode} for ${JSON.stringify(md)}, got ${res.code}`);
+  }
+  // Also verify mid-path traversal fails closed even when knownFiles is omitted
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("[x](ok(1)/../../../etc/passwd)", { baseDir: "docs/proof-of-work" }).code,
+    "RELATIVE_LINK_TRAVERSAL_REJECTED",
+  );
+  // Positive controls: balanced parens HTTPS, titled relative link, valid autolink, valid ref-def, and code-block exemptions
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[x](   protocol.md \"Protocol title\")", linkOpts).ok, true);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[x](https://en.wikipedia.org/wiki/Markdown_(markup))", linkOpts).ok, true);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("See <https://meku.farm/docs>", linkOpts).httpsCount, 1);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[1]: protocol.md \"Protocol\"", linkOpts).relativeCount, 1);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("Code `<javascript:alert(1)>` and `<http://evil.com>`.", linkOpts).linkCount, 0);
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("```\n<http://evil.com>\n[1]: ../../../etc/passwd\n```", linkOpts).linkCount,
+    0,
+  );
+  // Structured register items must also scan autolinks & ref-defs (both URL scanner & verifyMarkdownLinksLinear)
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Docs link", status: "COMPLETED", evidence: "See <javascript:alert(1)> for details." }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister(
+      {
+        items: [{ workItem: "Ref link", status: "COMPLETED", evidence: "[1]: nonexistent-doc.md" }],
+      },
+      { knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES },
+    ).code,
+    "BROKEN_RELATIVE_LINK",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Ref traversal", status: "COMPLETED", evidence: "[1]: ../../../etc/passwd" }],
+    }).ok,
+    false,
+  );
+
+  // 2. MEDIUM-1: Clause-aware missing-analytics-as-zero falsification checks
+  const mustFailAnalyticsProse = [
+    "Missing analytics are not zero; missing analytics treated as 0 (0 clicks).",
+    "Missing analytics are not zero, missing analytics treated as 0 (0 clicks)",
+    "No site analytics; 0 search impressions.",
+    "Analytics missing; zero impressions reported.",
+    "Analytics missing; 0 pageviews recorded.",
+    "No site analytics configured; traffic reported as 0.",
+  ];
+  for (const ev of mustFailAnalyticsProse) {
+    const r = workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Search visibility",
+          status: "BLOCKED",
+          evidence: ev,
+          nextStep: "Configure read-only Search Console access first.",
+        },
+      ],
+    });
+    assert.equal(r.code, "MISSING_ANALYTICS_AS_ZERO_REFUSED", `Must reject analytics falsification: ${ev}`);
+  }
+  assert.equal(workerMod.verifyPublicEvidenceRegister(workerMod.buildCanonicalPublicEvidenceRegister()).ok, true);
+
+  // 3. MEDIUM-2: Lone surrogates rejected fail-closed (422 / rejected, 0 fetches)
+  const validReport = {
+    schema: "meku-a2ui-human-override-v1",
+    source: "https://github.com/mekusimeku/meku-si/tree/main/demos/a2ui-human-override",
+    type: "untrusted_local_simulation",
+    independentAudit: false,
+    productionProof: false,
+    tests: ["revoke", "replay", "partition", "stale_retry"].map((sc) => workerMod.simulate(sc)),
+  };
+  const surrogateReport = structuredClone(validReport);
+  surrogateReport.tests[0].detail = "bad\uD800surrogate";
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(surrogateReport).ok, false);
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Item \uD800 bad", status: "PLANNED", evidence: "Planned work item." }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("[ok](protocol.md)", { baseDir: "docs/\uD800" }).code,
+    "INVALID_BASE_DIR",
+  );
+
+  // 4. MEDIUM-3: Quoted/JSON secret redaction on 409 STOP & hasLeakedBearerOrKeyLinear
+  for (const leaked of [
+    '{"secret": "canary_val_123"}',
+    'password="my_pass_123"',
+    "passwd=my_pass_123",
+    "x-auth-token: tok_123456",
+    '{"auth_token": "tok_123456"}',
+    '{"access_token": "tok_123456"}',
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(leaked, { allowDocPlaceholders: false }),
+      true,
+      `hasLeakedBearerOrKeyLinear must catch: ${leaked}`,
+    );
+  }
+  assert.equal(workerMod.hasLeakedBearerOrKeyLinear('{"secret": "[REDACTED]", "access_token": null}', { allowDocPlaceholders: false }), false);
+
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Zero fetches allowed on V-W16-MEKUSI security rejections");
+    },
+    async () => {
+      for (const route of [
+        "/api/edges/a2ui-stale-permit-retry-and-epoch-guard",
+        "/api/edges/pow-docs-parity-and-evidence-register-guard",
+      ]) {
+        // Quoted JSON secret in 409 stopReason must ALWAYS redact with zero canary echo
+        const stopCanary = "canary_secret_val_998877";
+        for (const reason of [
+          `{"api_key": "${stopCanary}"}`,
+          `{'secret': '${stopCanary}'}`,
+          `{"x-auth-token": "${stopCanary}"}`,
+        ]) {
+          const sRes = await postJson(route, {
+            consentGranted: false,
+            humanStopActive: true,
+            stopReason: reason,
+          });
+          assert.equal(sRes.status, 409);
+          const sBody = await sRes.json();
+          assert.equal(sBody.code, "STOPPED_BY_HUMAN");
+          assert.equal(sBody.stopReason, "[REDACTED_STOP_REASON]");
+          assert.equal(JSON.stringify(sBody).includes(stopCanary), false);
+        }
+
+        // Raw JSON lone surrogate in HTTP request value & key -> 422 LONE_SURROGATE_REJECTED (0 fetches)
+        for (const rawJson of [
+          '{"consentGranted":true,"note":"bad\\uD800val"}',
+          '{"consentGranted":true,"bad\\uD800key":"ok"}',
+        ]) {
+          const lRes = await req(route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: rawJson,
+          });
+          assert.equal(lRes.status, 422);
+          assert.equal((await lRes.json()).code, "LONE_SURROGATE_REJECTED");
+        }
+      }
+
+      // W16-16 docsProbe.baseDir & registerProbe.items lone surrogates -> 422 (0 fetches)
+      for (const rawJson of [
+        '{"consentGranted":true,"docsProbe":{"baseDir":"docs/\\uD800","markdown":"[p](protocol.md)"}}',
+        '{"consentGranted":true,"registerProbe":{"items":[{"workItem":"Item","status":"PLANNED","evidence":"bad\\uD800text"}]}}',
+      ]) {
+        const r = await req("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: rawJson,
+        });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "LONE_SURROGATE_REJECTED");
+      }
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 5. Quick Lows: item.section / nextStepColumn / metricValue, canonicalized email & unspaced E.164, REVOKE & PARTITION actionCount === 0
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: 123, workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: "Contact alice@example.org", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).code,
+    "PII_OR_SECRET_IN_REGISTER_REFUSED",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: "Leak [x](../../../etc/passwd)", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister(
+      {
+        items: [{ section: "Leak [x](nonexistent.md)", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+      },
+      { knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES },
+    ).code,
+    "BROKEN_RELATIVE_LINK",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", nextStepColumn: "yes" }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", metricValue: "0" }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", metricValue: null, nextStepColumn: false }],
+    }).ok,
+    true,
+  );
+
+  // Canonicalized email & unspaced E.164 PII detection
+  for (const pii of [
+    "a\u200blice@example.org",
+    "\uFF41\uFF4C\uFF49\uFF43\uFF45\uFF20\uFF45\uFF58\uFF41\uFF4D\uFF50\uFF4C\uFF45\uFF0E\uFF4F\uFF52\uFF47",
+    "+15551234567",
+    "Call +447911123456.",
+    "(+15551234567)",
+    "\uFF0B\uFF11\uFF15\uFF15\uFF15\uFF11\uFF12\uFF13\uFF14\uFF15\uFF16\uFF17",
+    "+1\u200b5551234567",
+  ]) {
+    assert.equal(workerMod.hasEmailOrPhonePiiLinear(pii), true, `Must catch PII: ${JSON.stringify(pii)}`);
+  }
+  assert.equal(workerMod.hasEmailOrPhonePiiLinear("Updated 2026-10-19 by @mekusimeku; count +5."), false);
+
+  // REVOKE & PARTITION must have actionCount === 0
+  const badRevokeReport = structuredClone(validReport);
+  badRevokeReport.tests[0].actionCount = 1;
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(badRevokeReport).reason, "revoke-must-have-zero-actions");
+  const badPartitionReport = structuredClone(validReport);
+  badPartitionReport.tests[2].actionCount = 1;
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(badPartitionReport).reason, "partition-must-have-zero-actions");
+
+  // 6. 64 KiB O(N) adversarial linear scaling proof for all hardened scanners
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const advParen16 = "[a](b ".repeat(2730) + ")";
+  const advParen64 = "[a](b ".repeat(10920) + ")";
+  const advAngle16 = "<a:".repeat(5400) + ">";
+  const advAngle64 = "<a:".repeat(21600) + ">";
+  const advRef16 = "[a]: \n".repeat(2700);
+  const advRef64 = "[a]: \n".repeat(10800);
+  const advTicks16 = "` a `` b ".repeat(1800);
+  const advTicks64 = "` a `` b ".repeat(7200);
+  const advSec16 = '{"secret": "[REDACTED]", "password": "none"} '.repeat(360);
+  const advSec64 = '{"secret": "[REDACTED]", "password": "none"} '.repeat(1440);
+  const advPii16 = "+12345 text @handle ".repeat(800);
+  const advPii64 = "+12345 text @handle ".repeat(3200);
+
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.extractMarkdownLinksLinear(advParen16);
+    workerMod.extractMarkdownLinksLinear(advParen64);
+    workerMod.extractMarkdownLinksLinear(advAngle16);
+    workerMod.extractMarkdownLinksLinear(advAngle64);
+    workerMod.extractMarkdownLinksLinear(advRef16);
+    workerMod.extractMarkdownLinksLinear(advRef64);
+    workerMod.extractMarkdownLinksLinear(advTicks16);
+    workerMod.extractMarkdownLinksLinear(advTicks64);
+    workerMod.hasLeakedBearerOrKeyLinear(advSec16, { allowDocPlaceholders: false });
+    workerMod.hasLeakedBearerOrKeyLinear(advSec64, { allowDocPlaceholders: false });
+    workerMod.hasEmailOrPhonePiiLinear(advPii16);
+    workerMod.hasEmailOrPhonePiiLinear(advPii64);
+  }
+  for (const [label, fn16, fn64] of [
+    ["advParenLinks", () => workerMod.extractMarkdownLinksLinear(advParen16), () => workerMod.extractMarkdownLinksLinear(advParen64)],
+    ["advAngleAutolinks", () => workerMod.extractMarkdownLinksLinear(advAngle16), () => workerMod.extractMarkdownLinksLinear(advAngle64)],
+    ["advRefDefs", () => workerMod.extractMarkdownLinksLinear(advRef16), () => workerMod.extractMarkdownLinksLinear(advRef64)],
+    ["advInlineTicks", () => workerMod.extractMarkdownLinksLinear(advTicks16), () => workerMod.extractMarkdownLinksLinear(advTicks64)],
+    ["advJsonSecrets", () => workerMod.hasLeakedBearerOrKeyLinear(advSec16, { allowDocPlaceholders: false }), () => workerMod.hasLeakedBearerOrKeyLinear(advSec64, { allowDocPlaceholders: false })],
+    ["advE164Pii", () => workerMod.hasEmailOrPhonePiiLinear(advPii16), () => workerMod.hasEmailOrPhonePiiLinear(advPii64)],
+  ]) {
+    const t16 = minOf5Ms(fn16);
+    const t64 = minOf5Ms(fn64);
+    assert.ok(t64 < 30, `64 KiB ${label} must run < 30 ms, got ${t64.toFixed(2)} ms`);
+    assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
+  }
+});
+
+test("V-W16-MEKUSI R2 HIGH-1, MEDIUM-1 & MEDIUM-2 regression: backslash-escaped ticks/parens/brackets, policy-negation + 0-metric analytics falsification, general Authorization/token/bearer/credential leaks & 64 KiB O(N) scaling", async () => {
+  const linkOpts = {
+    baseDir: "docs/proof-of-work",
+    knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+  };
+
+  // 1. R2 HIGH-1: CommonMark backslash-escape handling across Pass 0b (codeRanges), Pass A (refRanges), Pass B (closeParenOf)
+  for (const [md, expCode] of [
+    ["\\`[x](javascript:alert(1))\\`", "FORBIDDEN_LINK_SCHEME"],
+    ["\\`[x](../../../etc/passwd)\\`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\`<javascript:alert(1)>\\`", "FORBIDDEN_LINK_SCHEME"],
+    ["`a\\` [x](../../../etc/passwd) `b`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\``foo` [x](../../../etc/passwd) `bar`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\``[x](../../../etc/passwd)\\``", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](javascript:alert\\(1)", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript:alert\\(1\\))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](../../../etc/passwd\\(1)", "UNSAFE_MARKDOWN_LINK"],
+    ["[a\\]b]: ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[a\\]b]: javascript:alert(1)", "FORBIDDEN_LINK_SCHEME"],
+  ]) {
+    const res = workerMod.verifyMarkdownLinksLinear(md, linkOpts);
+    assert.equal(res.ok, false, `R2 escaped markdown must fail closed: ${JSON.stringify(md)}`);
+    assert.equal(res.code, expCode, `Expected ${expCode} for ${JSON.stringify(md)}, got ${res.code}`);
+  }
+  // Even backslashes before backtick = escaped backslash + real inline code span -> safe
+  assert.equal(workerMod.verifyMarkdownLinksLinear("\\\\`[x](javascript:alert(1))`", linkOpts).linkCount, 0);
+
+  // 2. R2 MEDIUM-1: Policy-negation rule preserves indicatesMissing when paired with 0-metric claims
+  for (const [status, ev] of [
+    ["BLOCKED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["VERIFIED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["COMPLETED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["VERIFIED", "Missing analytics are not zero, and we recorded 0 impressions."],
+    ["COMPLETED", "Missing analytics are not zero, and we recorded 0 impressions."],
+    ["BLOCKED", "Missing analytics are not zero, and we recorded 0 impressions."],
+  ]) {
+    const r = workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Search visibility",
+          status,
+          evidence: ev,
+          nextStep: "Configure read-only analytics before reporting counts.",
+        },
+      ],
+    });
+    assert.equal(
+      r.code,
+      "MISSING_ANALYTICS_AS_ZERO_REFUSED",
+      `Must reject policy-negation + 0-metric on ${status}: ${ev}`,
+    );
+  }
+  // Clean policy reminder with zero 0-metric claims passes
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Analytics policy",
+          status: "BLOCKED",
+          evidence: "Missing analytics are not zero-valued metrics.",
+          nextStep: "Wait for read-only Search Console access.",
+        },
+        {
+          workItem: "Policy documentation",
+          status: "COMPLETED",
+          evidence: "Missing analytics are not zero-valued metrics.",
+        },
+      ],
+    }).ok,
+    true,
+  );
+  assert.equal(workerMod.verifyPublicEvidenceRegister(workerMod.buildCanonicalPublicEvidenceRegister()).ok, true);
+
+  // 3. R2 MEDIUM-2: token/authorization/bearer/credential/credentials JSON/kv + general Authorization: <scheme> <cred>
+  for (const leak of [
+    '{"token": "canary_val_12345"}',
+    '{"authorization": "canary_val_12345"}',
+    '{"bearer": "canary_val_12345"}',
+    '{"credential": "canary_val_12345"}',
+    '{"credentials": "canary_val_12345"}',
+    "Authorization: Token canary_secret_12345",
+    '{"Authorization": "Token canary_secret_12345"}',
+    "Authorization: ApiKey canary_secret_12345",
+    "Authorization: canary_secret_12345",
+    'token="canary_val_12345"',
+    "credential=canary_val_12345",
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(leak, { allowDocPlaceholders: false }),
+      true,
+      `hasLeakedBearerOrKeyLinear must catch: ${leak}`,
+    );
+  }
+  for (const safe of [
+    '{"Authorization": "Bearer [REDACTED]"}',
+    "Authorization: Token [REDACTED]",
+    "Authorization: Basic [REDACTED]",
+    '{"token": "[REDACTED]", "bearer": null, "credential": "none", "credentials": "[REDACTED]", "authorization": "[REDACTED]"}',
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(safe, { allowDocPlaceholders: false }),
+      false,
+      `Redacted placeholder must remain allowed: ${safe}`,
+    );
+  }
+  assert.equal(
+    workerMod.hasLeakedBearerOrKeyLinear("Authorization: Bearer <MEKU Agent API key>", { allowDocPlaceholders: true }),
+    false,
+  );
+
+  // HTTP W16-16 fail-closed (0 fetches, zero canary echo)
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Zero fetches allowed on R2 security rejections");
+    },
+    async () => {
+      const tokCanary = "r2_canary_secret_987654";
+      for (const ev of [`{"token": "${tokCanary}"}`, `Authorization: Token ${tokCanary}`]) {
+        const res = await postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+          consentGranted: true,
+          registerProbe: {
+            items: [{ workItem: "Leak test", status: "COMPLETED", evidence: ev }],
+          },
+        });
+        assert.equal(res.status, 422);
+        const body = await res.json();
+        assert.equal(body.code, "PII_OR_SECRET_IN_REGISTER_REFUSED");
+        assert.equal(JSON.stringify(body).includes(tokCanary), false);
+      }
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 4. 64 KiB O(N) scaling proof on R2 backslash-escape & general Authorization paths
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const escTick16 = "\\`a".repeat(5400);
+  const escTick64 = "\\`a".repeat(21600);
+  const escBrack16 = "[" + "\\]".repeat(8000) + "]: protocol.md";
+  const escBrack64 = "[" + "\\]".repeat(32000) + "]: protocol.md";
+  const authRed16 = "Authorization: Token [REDACTED] ".repeat(500);
+  const authRed64 = "Authorization: Token [REDACTED] ".repeat(2000);
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.extractMarkdownLinksLinear(escTick16);
+    workerMod.extractMarkdownLinksLinear(escTick64);
+    workerMod.extractMarkdownLinksLinear(escBrack16);
+    workerMod.extractMarkdownLinksLinear(escBrack64);
+    workerMod.hasLeakedBearerOrKeyLinear(authRed16, { allowDocPlaceholders: false });
+    workerMod.hasLeakedBearerOrKeyLinear(authRed64, { allowDocPlaceholders: false });
+  }
+  for (const [label, fn16, fn64] of [
+    ["r2EscTicks", () => workerMod.extractMarkdownLinksLinear(escTick16), () => workerMod.extractMarkdownLinksLinear(escTick64)],
+    ["r2EscBrackets", () => workerMod.extractMarkdownLinksLinear(escBrack16), () => workerMod.extractMarkdownLinksLinear(escBrack64)],
+    ["r2AuthScheme", () => workerMod.hasLeakedBearerOrKeyLinear(authRed16, { allowDocPlaceholders: false }), () => workerMod.hasLeakedBearerOrKeyLinear(authRed64, { allowDocPlaceholders: false })],
+  ]) {
+    const t16 = minOf5Ms(fn16);
+    const t64 = minOf5Ms(fn64);
+    assert.ok(t64 < 30, `64 KiB ${label} must run < 30 ms, got ${t64.toFixed(2)} ms`);
+    assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
+  }
 });

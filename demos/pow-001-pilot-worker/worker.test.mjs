@@ -20760,3 +20760,175 @@ test("V-W16-MEKUSI HIGH-1, MEDIUM-1..3 & Lows regression: CommonMark 6-bypass li
     assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
   }
 });
+
+test("V-W16-MEKUSI R2 HIGH-1, MEDIUM-1 & MEDIUM-2 regression: backslash-escaped ticks/parens/brackets, policy-negation + 0-metric analytics falsification, general Authorization/token/bearer/credential leaks & 64 KiB O(N) scaling", async () => {
+  const linkOpts = {
+    baseDir: "docs/proof-of-work",
+    knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+  };
+
+  // 1. R2 HIGH-1: CommonMark backslash-escape handling across Pass 0b (codeRanges), Pass A (refRanges), Pass B (closeParenOf)
+  for (const [md, expCode] of [
+    ["\\`[x](javascript:alert(1))\\`", "FORBIDDEN_LINK_SCHEME"],
+    ["\\`[x](../../../etc/passwd)\\`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\`<javascript:alert(1)>\\`", "FORBIDDEN_LINK_SCHEME"],
+    ["`a\\` [x](../../../etc/passwd) `b`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\``foo` [x](../../../etc/passwd) `bar`", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["\\``[x](../../../etc/passwd)\\``", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](javascript:alert\\(1)", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript:alert\\(1\\))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](../../../etc/passwd\\(1)", "UNSAFE_MARKDOWN_LINK"],
+    ["[a\\]b]: ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[a\\]b]: javascript:alert(1)", "FORBIDDEN_LINK_SCHEME"],
+  ]) {
+    const res = workerMod.verifyMarkdownLinksLinear(md, linkOpts);
+    assert.equal(res.ok, false, `R2 escaped markdown must fail closed: ${JSON.stringify(md)}`);
+    assert.equal(res.code, expCode, `Expected ${expCode} for ${JSON.stringify(md)}, got ${res.code}`);
+  }
+  // Even backslashes before backtick = escaped backslash + real inline code span -> safe
+  assert.equal(workerMod.verifyMarkdownLinksLinear("\\\\`[x](javascript:alert(1))`", linkOpts).linkCount, 0);
+
+  // 2. R2 MEDIUM-1: Policy-negation rule preserves indicatesMissing when paired with 0-metric claims
+  for (const [status, ev] of [
+    ["BLOCKED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["VERIFIED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["COMPLETED", "Missing analytics are not zero-valued metrics; 0 impressions reported."],
+    ["VERIFIED", "Missing analytics are not zero, and we recorded 0 impressions."],
+    ["COMPLETED", "Missing analytics are not zero, and we recorded 0 impressions."],
+    ["BLOCKED", "Missing analytics are not zero, and we recorded 0 impressions."],
+  ]) {
+    const r = workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Search visibility",
+          status,
+          evidence: ev,
+          nextStep: "Configure read-only analytics before reporting counts.",
+        },
+      ],
+    });
+    assert.equal(
+      r.code,
+      "MISSING_ANALYTICS_AS_ZERO_REFUSED",
+      `Must reject policy-negation + 0-metric on ${status}: ${ev}`,
+    );
+  }
+  // Clean policy reminder with zero 0-metric claims passes
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Analytics policy",
+          status: "BLOCKED",
+          evidence: "Missing analytics are not zero-valued metrics.",
+          nextStep: "Wait for read-only Search Console access.",
+        },
+        {
+          workItem: "Policy documentation",
+          status: "COMPLETED",
+          evidence: "Missing analytics are not zero-valued metrics.",
+        },
+      ],
+    }).ok,
+    true,
+  );
+  assert.equal(workerMod.verifyPublicEvidenceRegister(workerMod.buildCanonicalPublicEvidenceRegister()).ok, true);
+
+  // 3. R2 MEDIUM-2: token/authorization/bearer/credential/credentials JSON/kv + general Authorization: <scheme> <cred>
+  for (const leak of [
+    '{"token": "canary_val_12345"}',
+    '{"authorization": "canary_val_12345"}',
+    '{"bearer": "canary_val_12345"}',
+    '{"credential": "canary_val_12345"}',
+    '{"credentials": "canary_val_12345"}',
+    "Authorization: Token canary_secret_12345",
+    '{"Authorization": "Token canary_secret_12345"}',
+    "Authorization: ApiKey canary_secret_12345",
+    "Authorization: canary_secret_12345",
+    'token="canary_val_12345"',
+    "credential=canary_val_12345",
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(leak, { allowDocPlaceholders: false }),
+      true,
+      `hasLeakedBearerOrKeyLinear must catch: ${leak}`,
+    );
+  }
+  for (const safe of [
+    '{"Authorization": "Bearer [REDACTED]"}',
+    "Authorization: Token [REDACTED]",
+    "Authorization: Basic [REDACTED]",
+    '{"token": "[REDACTED]", "bearer": null, "credential": "none", "credentials": "[REDACTED]", "authorization": "[REDACTED]"}',
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(safe, { allowDocPlaceholders: false }),
+      false,
+      `Redacted placeholder must remain allowed: ${safe}`,
+    );
+  }
+  assert.equal(
+    workerMod.hasLeakedBearerOrKeyLinear("Authorization: Bearer <MEKU Agent API key>", { allowDocPlaceholders: true }),
+    false,
+  );
+
+  // HTTP W16-16 fail-closed (0 fetches, zero canary echo)
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Zero fetches allowed on R2 security rejections");
+    },
+    async () => {
+      const tokCanary = "r2_canary_secret_987654";
+      for (const ev of [`{"token": "${tokCanary}"}`, `Authorization: Token ${tokCanary}`]) {
+        const res = await postJson("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+          consentGranted: true,
+          registerProbe: {
+            items: [{ workItem: "Leak test", status: "COMPLETED", evidence: ev }],
+          },
+        });
+        assert.equal(res.status, 422);
+        const body = await res.json();
+        assert.equal(body.code, "PII_OR_SECRET_IN_REGISTER_REFUSED");
+        assert.equal(JSON.stringify(body).includes(tokCanary), false);
+      }
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 4. 64 KiB O(N) scaling proof on R2 backslash-escape & general Authorization paths
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const escTick16 = "\\`a".repeat(5400);
+  const escTick64 = "\\`a".repeat(21600);
+  const escBrack16 = "[" + "\\]".repeat(8000) + "]: protocol.md";
+  const escBrack64 = "[" + "\\]".repeat(32000) + "]: protocol.md";
+  const authRed16 = "Authorization: Token [REDACTED] ".repeat(500);
+  const authRed64 = "Authorization: Token [REDACTED] ".repeat(2000);
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.extractMarkdownLinksLinear(escTick16);
+    workerMod.extractMarkdownLinksLinear(escTick64);
+    workerMod.extractMarkdownLinksLinear(escBrack16);
+    workerMod.extractMarkdownLinksLinear(escBrack64);
+    workerMod.hasLeakedBearerOrKeyLinear(authRed16, { allowDocPlaceholders: false });
+    workerMod.hasLeakedBearerOrKeyLinear(authRed64, { allowDocPlaceholders: false });
+  }
+  for (const [label, fn16, fn64] of [
+    ["r2EscTicks", () => workerMod.extractMarkdownLinksLinear(escTick16), () => workerMod.extractMarkdownLinksLinear(escTick64)],
+    ["r2EscBrackets", () => workerMod.extractMarkdownLinksLinear(escBrack16), () => workerMod.extractMarkdownLinksLinear(escBrack64)],
+    ["r2AuthScheme", () => workerMod.hasLeakedBearerOrKeyLinear(authRed16, { allowDocPlaceholders: false }), () => workerMod.hasLeakedBearerOrKeyLinear(authRed64, { allowDocPlaceholders: false })],
+  ]) {
+    const t16 = minOf5Ms(fn16);
+    const t64 = minOf5Ms(fn64);
+    assert.ok(t64 < 30, `64 KiB ${label} must run < 30 ms, got ${t64.toFixed(2)} ms`);
+    assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
+  }
+});

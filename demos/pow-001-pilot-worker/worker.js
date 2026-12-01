@@ -33825,43 +33825,119 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       }
     }
 
-    // Check Authorization: Basic <cred> header leaks (raw, quoted, or JSON-formatted) in O(N).
+    // Check general Authorization: <cred> and Authorization: <scheme> <cred> header/JSON leaks in O(N).
     let bpos = 0;
     while (bpos < n) {
       const hit = lower.indexOf("authorization", bpos);
       if (hit === -1) break;
       bpos = hit + 13;
       const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
-      if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95) continue;
+      if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57)) continue;
       let j = bpos;
       if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
       while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
-      if (j >= n || lower.charCodeAt(j) !== 58) continue;
+      if (j >= n || (lower.charCodeAt(j) !== 58 && lower.charCodeAt(j) !== 61)) continue;
       j += 1;
       while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
-      if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
-      while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
-      if (lower.startsWith("basic", j) && j + 5 < n && (lower.charCodeAt(j + 5) === 32 || lower.charCodeAt(j + 5) === 9)) {
-        let k = j + 6;
-        while (k < n && (lower.charCodeAt(k) === 32 || lower.charCodeAt(k) === 9)) k += 1;
-        if (k < n && isQuoteOrBacktick(lower.charCodeAt(k))) k += 1;
-        if (k >= n) continue;
-        if (lower.startsWith("[redacted]", k) || lower.startsWith("<redacted>", k)) {
-          bpos = k + 10;
-          continue;
-        }
-        if (lower.charCodeAt(k) === 60 || lower.charCodeAt(k) === 91) return true;
-        let end = k;
-        while (end < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end))) end += 1;
-        bpos = Math.max(end, k + 1);
-        const val = lower.slice(k, end);
-        if (val.length >= 4 && val !== "[redacted]" && val !== "<redacted>") return true;
+      let quotedVal = false;
+      if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) {
+        quotedVal = true;
+        j += 1;
       }
+      while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+      if (j >= n) continue;
+      if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
+        bpos = j + 10;
+        continue;
+      }
+      if (lower.charCodeAt(j) === 60) {
+        const close = lower.indexOf(">", j + 1);
+        if (close === -1 || close - j > 48) return true;
+        const bracketTok = lower.slice(j, close + 1);
+        bpos = close + 1;
+        if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(bracketTok)) continue;
+        return true;
+      }
+      if (lower.charCodeAt(j) === 91) {
+        const rbrack = lower.indexOf("]", j + 1);
+        if (rbrack === -1 || rbrack - j > 24) return true;
+        bpos = rbrack + 1;
+        if (lower.slice(j, rbrack + 1) === "[redacted]") continue;
+        return true;
+      }
+      if (lower.startsWith("${", j)) {
+        const rbrace = lower.indexOf("}", j + 2);
+        if (rbrace === -1 || rbrace - j > 40) return true;
+        const braceTok = lower.slice(j, rbrace + 1);
+        bpos = rbrace + 1;
+        if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(braceTok)) continue;
+        return true;
+      }
+      let end1 = j;
+      while (end1 < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end1))) end1 += 1;
+      bpos = Math.max(end1, j + 1);
+      const tok1 = lower.slice(j, end1);
+      if (!tok1) continue;
+      if (tok1 === "redacted" || tok1 === "none" || tok1 === "null" || tok1 === "false" || tok1 === "true") continue;
+      if (allowDocPlaceholders && tok1 === "your_api_key") continue;
+      // Bearer tokens & placeholders are checked above by the dedicated Bearer loop.
+      if (tok1 === "bearer") continue;
+
+      let k = end1;
+      while (k < n && (lower.charCodeAt(k) === 32 || lower.charCodeAt(k) === 9)) k += 1;
+      if (k > end1 && k < n) {
+        let kStart = k;
+        if (isQuoteOrBacktick(lower.charCodeAt(kStart))) {
+          kStart += 1;
+          while (kStart < n && (lower.charCodeAt(kStart) === 32 || lower.charCodeAt(kStart) === 9)) kStart += 1;
+        }
+        if (kStart < n) {
+          if (lower.startsWith("[redacted]", kStart) || lower.startsWith("<redacted>", kStart)) {
+            bpos = kStart + 10;
+            continue;
+          }
+          if (lower.charCodeAt(kStart) === 60) {
+            const close = lower.indexOf(">", kStart + 1);
+            if (close === -1 || close - kStart > 48) return true;
+            const bracketTok = lower.slice(kStart, close + 1);
+            bpos = close + 1;
+            if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(bracketTok)) continue;
+            return true;
+          }
+          if (lower.charCodeAt(kStart) === 91) {
+            const rbrack = lower.indexOf("]", kStart + 1);
+            if (rbrack === -1 || rbrack - kStart > 24) return true;
+            bpos = rbrack + 1;
+            if (lower.slice(kStart, rbrack + 1) === "[redacted]") continue;
+            return true;
+          }
+          if (lower.startsWith("${", kStart)) {
+            const rbrace = lower.indexOf("}", kStart + 2);
+            if (rbrace === -1 || rbrace - kStart > 40) return true;
+            const braceTok = lower.slice(kStart, rbrace + 1);
+            bpos = rbrace + 1;
+            if (allowDocPlaceholders && W15_SAFE_DOC_BEARER_PLACEHOLDERS.has(braceTok)) continue;
+            return true;
+          }
+          let end2 = kStart;
+          while (end2 < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end2))) end2 += 1;
+          if (end2 > kStart) {
+            bpos = Math.max(end2, kStart + 1);
+            const tok2 = lower.slice(kStart, end2);
+            if (tok2 === "redacted" || tok2 === "none" || tok2 === "null" || tok2 === "false" || tok2 === "true") {
+              continue;
+            }
+            if (allowDocPlaceholders && tok2 === "your_api_key") continue;
+            if (tok2.length >= 4) return true;
+          }
+        }
+      }
+      if (tok1.length >= (quotedVal ? 4 : 6)) return true;
     }
 
     // Check explicit key/secret assignment headers & JSON pairs in strictly O(N):
     // x-api-key, api_key, api-key, apikey, x-auth-token, auth_token, auth-token,
-    // access_token, access-token, secret, password, passwd.
+    // access_token, access-token, token, bearer, credential, credentials, secret, password, passwd.
     for (const marker of [
       "x-api-key",
       "api_key",
@@ -33872,6 +33948,10 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       "auth-token",
       "access_token",
       "access-token",
+      "token",
+      "bearer",
+      "credential",
+      "credentials",
       "secret",
       "password",
       "passwd",
@@ -38650,6 +38730,17 @@ function w16IsAsciiLetter(ch) {
   return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
 }
 
+/** Returns true iff str[idx] is preceded by an odd number of consecutive backslashes (O(1) amortized / O(N) total). */
+function isBackslashEscaped(str, idx) {
+  let bs = 0;
+  let k = idx - 1;
+  while (k >= 0 && str.charCodeAt(k) === 92) {
+    bs += 1;
+    k -= 1;
+  }
+  return (bs & 1) === 1;
+}
+
 function w16RangeEndAt(ranges, ptrObj, pos) {
   while (ptrObj.i < ranges.length && ranges[ptrObj.i][1] <= pos) {
     ptrObj.i += 1;
@@ -38844,7 +38935,13 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
       }
       let end = tick + 1;
       while (end < len && markdown.charCodeAt(end) === 96) end += 1;
-      runs.push({ start: tick, end, len: end - tick, paraId });
+      const runLen = end - tick;
+      const escaped = isBackslashEscaped(markdown, tick);
+      runs.push({ start: tick, end, len: runLen, paraId, escaped, canClose: true });
+      if (escaped && runLen >= 2) {
+        // Outside a code span, '\' escapes only the first backtick; the remaining (runLen - 1) backticks may open a span.
+        runs.push({ start: tick + 1, end, len: runLen - 1, paraId, escaped: false, canClose: false });
+      }
       i = end;
     }
     if (runs.length >= 2) {
@@ -38858,11 +38955,14 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
         }
         const m = lastByLen.get(runs[r].len);
         if (m !== undefined) nextMatch[r] = m;
-        lastByLen.set(runs[r].len, r);
+        if (runs[r].canClose) lastByLen.set(runs[r].len, r);
       }
+      let prevCodeEnd = -1;
       for (let r = 0; r < runs.length; ) {
-        if (nextMatch[r] !== -1) {
-          codeRanges.push([runs[r].start, runs[nextMatch[r]].end]);
+        if (runs[r].start >= prevCodeEnd && !runs[r].escaped && nextMatch[r] !== -1) {
+          const spanEnd = runs[nextMatch[r]].end;
+          codeRanges.push([runs[r].start, spanEnd]);
+          prevCodeEnd = spanEnd;
           r = nextMatch[r] + 1;
         } else {
           r += 1;
@@ -38899,7 +38999,10 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
         p += 1;
       }
       if (p < rawLineEnd && markdown.charCodeAt(p) === 91 /* '[' */) {
-        const rbrack = markdown.indexOf("]", p + 1);
+        let rbrack = markdown.indexOf("]", p + 1);
+        while (rbrack !== -1 && rbrack < rawLineEnd && isBackslashEscaped(markdown, rbrack)) {
+          rbrack = markdown.indexOf("]", rbrack + 1);
+        }
         if (
           rbrack > p + 1 &&
           rbrack + 1 < rawLineEnd &&
@@ -39009,10 +39112,12 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
           continue;
         }
         const ch = markdown.charCodeAt(i);
-        if (ch === 40) {
-          parenStack.push(i);
-        } else if (ch === 41 && parenStack.length > 0) {
-          closeParenOf[parenStack.pop()] = i;
+        if ((ch === 40 || ch === 41) && !isBackslashEscaped(markdown, i)) {
+          if (ch === 40) {
+            parenStack.push(i);
+          } else if (parenStack.length > 0) {
+            closeParenOf[parenStack.pop()] = i;
+          }
         }
         i += 1;
       }
@@ -39119,8 +39224,8 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
             let depth = 0;
             for (let k = 0; k < inner.length; k += 1) {
               const c = inner.charCodeAt(k);
-              if (c === 40) depth += 1;
-              else if (c === 41 && depth > 0) depth -= 1;
+              if (c === 40 && !isBackslashEscaped(inner, k)) depth += 1;
+              else if (c === 41 && depth > 0 && !isBackslashEscaped(inner, k)) depth -= 1;
               else if (depth === 0 && w16IsMdWs(c)) {
                 wsPos = k;
                 break;
@@ -39207,8 +39312,9 @@ export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
         let k = destStart;
         while (k < paraLimit) {
           const c = markdown.charCodeAt(k);
-          if (w16IsMdWs(c) || c === 41) break;
-          if (c === 40) {
+          if (w16IsMdWs(c)) break;
+          if ((c === 40 || c === 41) && !isBackslashEscaped(markdown, k)) {
+            if (c === 41) break;
             const m = closeParenOf[k];
             if (m === -1 || m >= paraLimit) {
               k = -1;
@@ -40080,9 +40186,11 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
     W15_NON_ASCII_RE.test(rawCombined) ? canonicalizeForPolicy(rawCombined) : rawCombined
   ).toLowerCase();
 
-  // Split on clause boundaries (';', '.', '\n') and ONLY strip the canonical policy negation rule
-  // within a clause—NEVER short-circuit the whole string so a co-occurring 0-metric falsification fails closed!
+  // Split on clause boundaries (';', '.', '\n') and preserve the policy-negation signal as
+  // indicatesMissing so stripping the policy phrase NEVER hides co-occurring 0-metric claims!
   const policyRuleRe = /missing analytics are not zero(?:-valued(?:\s+metrics?)?)?/g;
+  const hasPolicyNegation = policyRuleRe.test(normalized);
+  policyRuleRe.lastIndex = 0;
   const clauses = normalized.split(/[;.\n]+/);
   const cleanedClauses = [];
   for (let i = 0; i < clauses.length; i += 1) {
@@ -40094,7 +40202,6 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
     if (stripped) cleanedClauses.push(stripped);
   }
   const combined = cleanedClauses.join(" ; ");
-  if (!combined) return false;
 
   const falsificationPhrases = [
     "missing analytics as zero",
@@ -40121,6 +40228,7 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
   }
 
   const isAnalyticsTopic =
+    hasPolicyNegation ||
     combined.includes("analytics") ||
     combined.includes("impressions") ||
     combined.includes("clicks") ||
@@ -40131,7 +40239,7 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
     combined.includes("search console");
   if (!isAnalyticsTopic) return false;
 
-  const indicatesMissing =
+  const hasNonPolicyMissing =
     combined.includes("no analytics") ||
     combined.includes("no site analytics") ||
     combined.includes("analytics missing") ||
@@ -40141,10 +40249,9 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
     combined.includes("unavailable") ||
     combined.includes("no access") ||
     combined.includes("no authorized analytics");
+  const indicatesMissing = hasPolicyNegation || hasNonPolicyMissing;
   if (!indicatesMissing) return false;
 
-  // If analytics are missing/unconfigured, marking COMPLETED/VERIFIED or reporting a 0 metric is falsification!
-  if (status === "VERIFIED" || status === "COMPLETED") return true;
   const zeroMetricMarkers = [
     "0 impressions",
     "0 search impressions",
@@ -40171,6 +40278,10 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
   for (const zm of zeroMetricMarkers) {
     if (combined.includes(zm)) return true;
   }
+
+  // If analytics are explicitly reported missing/unconfigured outside a pure policy reminder,
+  // marking COMPLETED/VERIFIED is falsification even without an explicit 0-metric marker.
+  if (hasNonPolicyMissing && (status === "VERIFIED" || status === "COMPLETED")) return true;
   return false;
 }
 

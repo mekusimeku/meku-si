@@ -20115,7 +20115,7 @@ test("Wave 16 compacted GET /contract (~8.9 KiB < 16,384 B, 14 max* keys, zero A
 
   // Every wave4Edges..wave16Edges compacted strictly to { edgeId, route, contract, upstreams }
   const agentverseForbiddenStemsRe =
-    /(?:financial|payment|password|email|secret|bearer|authorization|token|meku_|settlement|wallet|pocket|solana|hydra|market|reality)/i;
+    /(?:financial|payment|password|email|secret|bearer|authorization|token|meku_|settlement|wallet|pocket|solana|hydra|market|reality|jwt)/i;
   for (const key of [
     "wave4Edges",
     "wave6Edges",
@@ -20421,4 +20421,342 @@ test("Wave 16 UI End-to-End VM Test Guard: boot served inline UI JS in vm.Contex
       assert.equal(observedCalls[3].body.outboundFetchesPerformed, 0);
     },
   );
+});
+
+test("V-W16-MEKUSI HIGH-1, MEDIUM-1..3 & Lows regression: CommonMark 6-bypass link guard, clause-aware analytics falsification, lone surrogates, JSON secret redaction, section/type/E.164/actionCount checks & 64 KiB O(N) scaling", async () => {
+  const linkOpts = {
+    baseDir: "docs/proof-of-work",
+    knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES,
+  };
+
+  // 1. HIGH-1: All 6 CommonMark bypasses closed in strictly O(N)
+  const mustFailLinks = [
+    // (1) Leading whitespace/tabs/newlines inside ](   target)
+    ["[x]( ../../../etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](\t../../../etc/passwd \"title\")", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](\n  javascript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x]( //evil.com/x)", "FORBIDDEN_LINK_SCHEME"],
+    // (2) Raw control chars / tabs / newlines inside targets + ASCII <= 0x20 stripped before scheme check
+    ["[x](java\nscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](java\tscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](java\r\nscript:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](proto\tcol.md)", "UNSAFE_MARKDOWN_LINK"],
+    ["[x](proto\ncol.md)", "UNSAFE_MARKDOWN_LINK"],
+    ["[x](java&#x09;script:alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    // (3) Standalone angle-bracket autolinks <scheme:...> outside fenced/inline code blocks
+    ["See <javascript:alert(1)>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <data:text/html,hi>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <vbscript:msgbox(1)>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <http://evil.com/x>", "FORBIDDEN_LINK_SCHEME"],
+    ["See <https://169.254.169.254/latest>", "FORBIDDEN_HTTPS_LINK"],
+    ["See <mailto:alice@example.org>", "MAILTO_PII_REJECTED"],
+    ["`unclosed\n\n<javascript:alert(1)>\n\n`", "FORBIDDEN_LINK_SCHEME"],
+    // (4) Reference-style link definitions outside fenced code blocks
+    ["[1]: javascript:alert(1)", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]: ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["  [1]: //evil.com/x", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]: http://evil.com/x", "FORBIDDEN_LINK_SCHEME"],
+    ["[1]:\n  ../../../etc/passwd", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    // (5) Balanced nested parentheses inside ](...)
+    ["[x](https://meku.farm/a(1)/ai-access)", "FORBIDDEN_HTTPS_LINK"],
+    ["[x](ok(1)/../../../etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](ok(1)/../../../etc/passwd \"foo (\")", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    // (6) HTML numeric/named entities decoded BEFORE '#' fragment split & scheme/traversal checks
+    ["[x](javascript&#58;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript&#x3a;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](javascript&colon;alert(1))", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](&#46;&#46;/&#46;&#46;/&#46;&#46;/etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](&#x2e;&#x2e;/&#x2e;&#x2e;/&#x2e;&#x2e;/etc/passwd)", "RELATIVE_LINK_TRAVERSAL_REJECTED"],
+    ["[x](&#47;&#47;evil.com/x)", "FORBIDDEN_LINK_SCHEME"],
+    ["[x](https://meku.farm/&#97;i-access)", "FORBIDDEN_HTTPS_LINK"],
+  ];
+  for (const [md, expCode] of mustFailLinks) {
+    const res = workerMod.verifyMarkdownLinksLinear(md, linkOpts);
+    assert.equal(res.ok, false, `Expected markdown link to fail closed: ${JSON.stringify(md)}`);
+    assert.equal(res.code, expCode, `Expected ${expCode} for ${JSON.stringify(md)}, got ${res.code}`);
+  }
+  // Also verify mid-path traversal fails closed even when knownFiles is omitted
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("[x](ok(1)/../../../etc/passwd)", { baseDir: "docs/proof-of-work" }).code,
+    "RELATIVE_LINK_TRAVERSAL_REJECTED",
+  );
+  // Positive controls: balanced parens HTTPS, titled relative link, valid autolink, valid ref-def, and code-block exemptions
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[x](   protocol.md \"Protocol title\")", linkOpts).ok, true);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[x](https://en.wikipedia.org/wiki/Markdown_(markup))", linkOpts).ok, true);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("See <https://meku.farm/docs>", linkOpts).httpsCount, 1);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("[1]: protocol.md \"Protocol\"", linkOpts).relativeCount, 1);
+  assert.equal(workerMod.verifyMarkdownLinksLinear("Code `<javascript:alert(1)>` and `<http://evil.com>`.", linkOpts).linkCount, 0);
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("```\n<http://evil.com>\n[1]: ../../../etc/passwd\n```", linkOpts).linkCount,
+    0,
+  );
+  // Structured register items must also scan autolinks & ref-defs (both URL scanner & verifyMarkdownLinksLinear)
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Docs link", status: "COMPLETED", evidence: "See <javascript:alert(1)> for details." }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister(
+      {
+        items: [{ workItem: "Ref link", status: "COMPLETED", evidence: "[1]: nonexistent-doc.md" }],
+      },
+      { knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES },
+    ).code,
+    "BROKEN_RELATIVE_LINK",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Ref traversal", status: "COMPLETED", evidence: "[1]: ../../../etc/passwd" }],
+    }).ok,
+    false,
+  );
+
+  // 2. MEDIUM-1: Clause-aware missing-analytics-as-zero falsification checks
+  const mustFailAnalyticsProse = [
+    "Missing analytics are not zero; missing analytics treated as 0 (0 clicks).",
+    "Missing analytics are not zero, missing analytics treated as 0 (0 clicks)",
+    "No site analytics; 0 search impressions.",
+    "Analytics missing; zero impressions reported.",
+    "Analytics missing; 0 pageviews recorded.",
+    "No site analytics configured; traffic reported as 0.",
+  ];
+  for (const ev of mustFailAnalyticsProse) {
+    const r = workerMod.verifyPublicEvidenceRegister({
+      items: [
+        {
+          workItem: "Search visibility",
+          status: "BLOCKED",
+          evidence: ev,
+          nextStep: "Configure read-only Search Console access first.",
+        },
+      ],
+    });
+    assert.equal(r.code, "MISSING_ANALYTICS_AS_ZERO_REFUSED", `Must reject analytics falsification: ${ev}`);
+  }
+  assert.equal(workerMod.verifyPublicEvidenceRegister(workerMod.buildCanonicalPublicEvidenceRegister()).ok, true);
+
+  // 3. MEDIUM-2: Lone surrogates rejected fail-closed (422 / rejected, 0 fetches)
+  const validReport = {
+    schema: "meku-a2ui-human-override-v1",
+    source: "https://github.com/mekusimeku/meku-si/tree/main/demos/a2ui-human-override",
+    type: "untrusted_local_simulation",
+    independentAudit: false,
+    productionProof: false,
+    tests: ["revoke", "replay", "partition", "stale_retry"].map((sc) => workerMod.simulate(sc)),
+  };
+  const surrogateReport = structuredClone(validReport);
+  surrogateReport.tests[0].detail = "bad\uD800surrogate";
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(surrogateReport).ok, false);
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Item \uD800 bad", status: "PLANNED", evidence: "Planned work item." }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyMarkdownLinksLinear("[ok](protocol.md)", { baseDir: "docs/\uD800" }).code,
+    "INVALID_BASE_DIR",
+  );
+
+  // 4. MEDIUM-3: Quoted/JSON secret redaction on 409 STOP & hasLeakedBearerOrKeyLinear
+  for (const leaked of [
+    '{"secret": "canary_val_123"}',
+    'password="my_pass_123"',
+    "passwd=my_pass_123",
+    "x-auth-token: tok_123456",
+    '{"auth_token": "tok_123456"}',
+    '{"access_token": "tok_123456"}',
+  ]) {
+    assert.equal(
+      workerMod.hasLeakedBearerOrKeyLinear(leaked, { allowDocPlaceholders: false }),
+      true,
+      `hasLeakedBearerOrKeyLinear must catch: ${leaked}`,
+    );
+  }
+  assert.equal(workerMod.hasLeakedBearerOrKeyLinear('{"secret": "[REDACTED]", "access_token": null}', { allowDocPlaceholders: false }), false);
+
+  let zeroFetches = 0;
+  await withMockFetch(
+    async () => {
+      zeroFetches += 1;
+      throw new Error("Zero fetches allowed on V-W16-MEKUSI security rejections");
+    },
+    async () => {
+      for (const route of [
+        "/api/edges/a2ui-stale-permit-retry-and-epoch-guard",
+        "/api/edges/pow-docs-parity-and-evidence-register-guard",
+      ]) {
+        // Quoted JSON secret in 409 stopReason must ALWAYS redact with zero canary echo
+        const stopCanary = "canary_secret_val_998877";
+        for (const reason of [
+          `{"api_key": "${stopCanary}"}`,
+          `{'secret': '${stopCanary}'}`,
+          `{"x-auth-token": "${stopCanary}"}`,
+        ]) {
+          const sRes = await postJson(route, {
+            consentGranted: false,
+            humanStopActive: true,
+            stopReason: reason,
+          });
+          assert.equal(sRes.status, 409);
+          const sBody = await sRes.json();
+          assert.equal(sBody.code, "STOPPED_BY_HUMAN");
+          assert.equal(sBody.stopReason, "[REDACTED_STOP_REASON]");
+          assert.equal(JSON.stringify(sBody).includes(stopCanary), false);
+        }
+
+        // Raw JSON lone surrogate in HTTP request value & key -> 422 LONE_SURROGATE_REJECTED (0 fetches)
+        for (const rawJson of [
+          '{"consentGranted":true,"note":"bad\\uD800val"}',
+          '{"consentGranted":true,"bad\\uD800key":"ok"}',
+        ]) {
+          const lRes = await req(route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: rawJson,
+          });
+          assert.equal(lRes.status, 422);
+          assert.equal((await lRes.json()).code, "LONE_SURROGATE_REJECTED");
+        }
+      }
+
+      // W16-16 docsProbe.baseDir & registerProbe.items lone surrogates -> 422 (0 fetches)
+      for (const rawJson of [
+        '{"consentGranted":true,"docsProbe":{"baseDir":"docs/\\uD800","markdown":"[p](protocol.md)"}}',
+        '{"consentGranted":true,"registerProbe":{"items":[{"workItem":"Item","status":"PLANNED","evidence":"bad\\uD800text"}]}}',
+      ]) {
+        const r = await req("/api/edges/pow-docs-parity-and-evidence-register-guard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: rawJson,
+        });
+        assert.equal(r.status, 422);
+        assert.equal((await r.json()).code, "LONE_SURROGATE_REJECTED");
+      }
+    },
+  );
+  assert.equal(zeroFetches, 0);
+
+  // 5. Quick Lows: item.section / nextStepColumn / metricValue, canonicalized email & unspaced E.164, REVOKE & PARTITION actionCount === 0
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: 123, workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: "Contact alice@example.org", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).code,
+    "PII_OR_SECRET_IN_REGISTER_REFUSED",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ section: "Leak [x](../../../etc/passwd)", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister(
+      {
+        items: [{ section: "Leak [x](nonexistent.md)", workItem: "Good item", status: "PLANNED", evidence: "Concrete note here." }],
+      },
+      { knownFiles: workerMod.W16_POW_KNOWN_PUBLIC_FILES },
+    ).code,
+    "BROKEN_RELATIVE_LINK",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", nextStepColumn: "yes" }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", metricValue: "0" }],
+    }).code,
+    "INVALID_EVIDENCE_REGISTER",
+  );
+  assert.equal(
+    workerMod.verifyPublicEvidenceRegister({
+      items: [{ workItem: "Good item", status: "PLANNED", evidence: "Concrete note here.", metricValue: null, nextStepColumn: false }],
+    }).ok,
+    true,
+  );
+
+  // Canonicalized email & unspaced E.164 PII detection
+  for (const pii of [
+    "a\u200blice@example.org",
+    "\uFF41\uFF4C\uFF49\uFF43\uFF45\uFF20\uFF45\uFF58\uFF41\uFF4D\uFF50\uFF4C\uFF45\uFF0E\uFF4F\uFF52\uFF47",
+    "+15551234567",
+    "Call +447911123456.",
+    "(+15551234567)",
+    "\uFF0B\uFF11\uFF15\uFF15\uFF15\uFF11\uFF12\uFF13\uFF14\uFF15\uFF16\uFF17",
+    "+1\u200b5551234567",
+  ]) {
+    assert.equal(workerMod.hasEmailOrPhonePiiLinear(pii), true, `Must catch PII: ${JSON.stringify(pii)}`);
+  }
+  assert.equal(workerMod.hasEmailOrPhonePiiLinear("Updated 2026-10-19 by @mekusimeku; count +5."), false);
+
+  // REVOKE & PARTITION must have actionCount === 0
+  const badRevokeReport = structuredClone(validReport);
+  badRevokeReport.tests[0].actionCount = 1;
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(badRevokeReport).reason, "revoke-must-have-zero-actions");
+  const badPartitionReport = structuredClone(validReport);
+  badPartitionReport.tests[2].actionCount = 1;
+  assert.equal(workerMod.verifyA2uiOverrideLocalReport(badPartitionReport).reason, "partition-must-have-zero-actions");
+
+  // 6. 64 KiB O(N) adversarial linear scaling proof for all hardened scanners
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const advParen16 = "[a](b ".repeat(2730) + ")";
+  const advParen64 = "[a](b ".repeat(10920) + ")";
+  const advAngle16 = "<a:".repeat(5400) + ">";
+  const advAngle64 = "<a:".repeat(21600) + ">";
+  const advRef16 = "[a]: \n".repeat(2700);
+  const advRef64 = "[a]: \n".repeat(10800);
+  const advTicks16 = "` a `` b ".repeat(1800);
+  const advTicks64 = "` a `` b ".repeat(7200);
+  const advSec16 = '{"secret": "[REDACTED]", "password": "none"} '.repeat(360);
+  const advSec64 = '{"secret": "[REDACTED]", "password": "none"} '.repeat(1440);
+  const advPii16 = "+12345 text @handle ".repeat(800);
+  const advPii64 = "+12345 text @handle ".repeat(3200);
+
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.extractMarkdownLinksLinear(advParen16);
+    workerMod.extractMarkdownLinksLinear(advParen64);
+    workerMod.extractMarkdownLinksLinear(advAngle16);
+    workerMod.extractMarkdownLinksLinear(advAngle64);
+    workerMod.extractMarkdownLinksLinear(advRef16);
+    workerMod.extractMarkdownLinksLinear(advRef64);
+    workerMod.extractMarkdownLinksLinear(advTicks16);
+    workerMod.extractMarkdownLinksLinear(advTicks64);
+    workerMod.hasLeakedBearerOrKeyLinear(advSec16, { allowDocPlaceholders: false });
+    workerMod.hasLeakedBearerOrKeyLinear(advSec64, { allowDocPlaceholders: false });
+    workerMod.hasEmailOrPhonePiiLinear(advPii16);
+    workerMod.hasEmailOrPhonePiiLinear(advPii64);
+  }
+  for (const [label, fn16, fn64] of [
+    ["advParenLinks", () => workerMod.extractMarkdownLinksLinear(advParen16), () => workerMod.extractMarkdownLinksLinear(advParen64)],
+    ["advAngleAutolinks", () => workerMod.extractMarkdownLinksLinear(advAngle16), () => workerMod.extractMarkdownLinksLinear(advAngle64)],
+    ["advRefDefs", () => workerMod.extractMarkdownLinksLinear(advRef16), () => workerMod.extractMarkdownLinksLinear(advRef64)],
+    ["advInlineTicks", () => workerMod.extractMarkdownLinksLinear(advTicks16), () => workerMod.extractMarkdownLinksLinear(advTicks64)],
+    ["advJsonSecrets", () => workerMod.hasLeakedBearerOrKeyLinear(advSec16, { allowDocPlaceholders: false }), () => workerMod.hasLeakedBearerOrKeyLinear(advSec64, { allowDocPlaceholders: false })],
+    ["advE164Pii", () => workerMod.hasEmailOrPhonePiiLinear(advPii16), () => workerMod.hasEmailOrPhonePiiLinear(advPii64)],
+  ]) {
+    const t16 = minOf5Ms(fn16);
+    const t64 = minOf5Ms(fn64);
+    assert.ok(t64 < 30, `64 KiB ${label} must run < 30 ms, got ${t64.toFixed(2)} ms`);
+    assert.ok(t64 / Math.max(t16, 1) < 8.0, `64 KiB ${label} scaling must stay < 8.0, got ${(t64 / Math.max(t16, 1)).toFixed(2)}`);
+  }
 });

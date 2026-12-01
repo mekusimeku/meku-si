@@ -4214,15 +4214,18 @@ function hasA2uiServiceBinding(env) {
 function sanitizeStopReasonForResponse(rawReason) {
   const fallback = "Human STOP active; preempted consent and outbound fetch";
   if (typeof rawReason !== "string" || !rawReason.trim()) return fallback;
+  if (!isWellFormedString(rawReason)) return "[REDACTED_STOP_REASON]";
   const policyCanon = canonicalizeForPolicy(rawReason).trim();
+  const kvSecretRe =
+    /\b(?:token|auth_token|auth-token|x-auth-token|access_token|access-token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential)["'`]?\s*[:=]\s*["'`]?\S+/i;
   if (
     W11_EXTERNAL_LIVE_SECRET_RE.test(rawReason) ||
     W11_EXTERNAL_LIVE_SECRET_RE.test(policyCanon) ||
     detectPiiGpsOrSecretInString(rawReason) !== null ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(rawReason) ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(policyCanon) ||
-    /\b(?:token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(rawReason) ||
-    /\b(?:token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential)\s*[:=]\s*\S+/i.test(policyCanon)
+    kvSecretRe.test(rawReason) ||
+    kvSecretRe.test(policyCanon)
   ) {
     return "[REDACTED_STOP_REASON]";
   }
@@ -33856,22 +33859,41 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
       }
     }
 
-    // Check explicit key assignment headers/JSON pairs: x-api-key: "val", {"api_key": "val"}, api_key="val", apikey=<val>
-    for (const marker of ["x-api-key", "api_key", "api-key", "apikey"]) {
+    // Check explicit key/secret assignment headers & JSON pairs in strictly O(N):
+    // x-api-key, api_key, api-key, apikey, x-auth-token, auth_token, auth-token,
+    // access_token, access-token, secret, password, passwd.
+    for (const marker of [
+      "x-api-key",
+      "api_key",
+      "api-key",
+      "apikey",
+      "x-auth-token",
+      "auth_token",
+      "auth-token",
+      "access_token",
+      "access-token",
+      "secret",
+      "password",
+      "passwd",
+    ]) {
       let kpos = 0;
       while (kpos < n) {
         const hit = lower.indexOf(marker, kpos);
         if (hit === -1) break;
         kpos = hit + marker.length;
         const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
-        if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95) continue;
+        if ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57)) continue;
         let j = kpos;
         if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n || (lower.charCodeAt(j) !== 58 && lower.charCodeAt(j) !== 61)) continue;
         j += 1;
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
-        if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) j += 1;
+        let quotedVal = false;
+        if (j < n && isQuoteOrBacktick(lower.charCodeAt(j))) {
+          quotedVal = true;
+          j += 1;
+        }
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n) continue;
         if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
@@ -33902,13 +33924,13 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
           return true;
         }
         let end = j;
-        while (end < n && w15IsCredentialTokenChar(lower.charCodeAt(end))) end += 1;
+        while (end < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end))) end += 1;
         kpos = Math.max(end, j + 1);
         const val = lower.slice(j, end);
         if (!val) continue;
-        if (val === "redacted" || val === "none" || val === "null" || val === "false") continue;
+        if (val === "redacted" || val === "none" || val === "null" || val === "false" || val === "true") continue;
         if (allowDocPlaceholders && val === "your_api_key") continue;
-        if (val.length >= 6) return true;
+        if (val.length >= (quotedVal ? 4 : 6)) return true;
       }
     }
     return false;
@@ -37253,8 +37275,8 @@ const W16_STEP_KEYS = Object.freeze(
 );
 
 export function verifyA2uiStalePermitProbe(probe) {
-  if (!isPlainJsonObject(probe)) {
-    return { ok: false, code: "INVALID_PERMIT_PROBE", reason: "probe-must-be-plain-object" };
+  if (!isPlainJsonObject(probe) || containsLoneSurrogate(probe)) {
+    return { ok: false, code: "INVALID_PERMIT_PROBE", reason: "probe-must-be-well-formed-plain-object" };
   }
   const keys = Object.getOwnPropertyNames(probe);
   if (keys.length === 0 || keys.some((k) => !W16_PERMIT_PROBE_KEYS.has(k))) {
@@ -37408,8 +37430,8 @@ export function verifyA2uiStalePermitProbe(probe) {
 }
 
 export function verifyA2uiOverrideLocalReport(report) {
-  if (!isPlainJsonObject(report)) {
-    return { ok: false, code: "INVALID_A2UI_REPORT", reason: "report-must-be-plain-object" };
+  if (!isPlainJsonObject(report) || containsLoneSurrogate(report)) {
+    return { ok: false, code: "INVALID_A2UI_REPORT", reason: "report-must-be-well-formed-plain-object" };
   }
   if (report.schema !== W16_A2UI_REPORT_SCHEMA) {
     return { ok: false, code: "INVALID_A2UI_REPORT", reason: "schema-mismatch" };
@@ -37443,8 +37465,17 @@ export function verifyA2uiOverrideLocalReport(report) {
     ) {
       return { ok: false, code: "INVALID_A2UI_REPORT", reason: `test-${i}-invariant-failed` };
     }
-    if (expectedNames[i] === "STALE_RETRY" && item.actionCount !== 0) {
-      return { ok: false, code: "INVALID_A2UI_REPORT", reason: "stale-retry-must-have-zero-actions" };
+    if (
+      (expectedNames[i] === "REVOKE" ||
+        expectedNames[i] === "PARTITION" ||
+        expectedNames[i] === "STALE_RETRY") &&
+      item.actionCount !== 0
+    ) {
+      return {
+        ok: false,
+        code: "INVALID_A2UI_REPORT",
+        reason: `${expectedNames[i].toLowerCase()}-must-have-zero-actions`,
+      };
     }
   }
   return { ok: true, scenarioCount: 4, mode: "LOCAL_SYNTHETIC", productionProof: false };
@@ -37470,6 +37501,16 @@ async function handleEdgeA2uiStalePermitRetryAndEpochGuard(request, env) {
       422,
       "LIVE_CREDENTIAL_REJECTED",
       "Credential headers are refused; supply only synthetic local permit probes",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
+  // 1b. Reject malformed unpaired UTF-16 surrogates anywhere in request payload (0 fetches).
+  if (containsLoneSurrogate(input)) {
+    return errorResponse(
+      422,
+      "LONE_SURROGATE_REJECTED",
+      "Request payload contains unpaired UTF-16 surrogate code units",
       { ...baseMeta, keyEchoed: false },
     );
   }
@@ -38601,64 +38642,668 @@ export function extractJsonCodeBlocksLinear(markdown, maxBlocks = 64) {
   return { ok: true, blocks };
 }
 
-/** Strictly O(N) cached-indexOf markdown link extractor (replaces /\]\(([^)\s]+)\)/g). */
+function w16IsMdWs(ch) {
+  return ch === 32 || ch === 9 || ch === 10 || ch === 13;
+}
+
+function w16IsAsciiLetter(ch) {
+  return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+}
+
+function w16RangeEndAt(ranges, ptrObj, pos) {
+  while (ptrObj.i < ranges.length && ranges[ptrObj.i][1] <= pos) {
+    ptrObj.i += 1;
+  }
+  if (ptrObj.i < ranges.length && ranges[ptrObj.i][0] <= pos) {
+    return ranges[ptrObj.i][1];
+  }
+  return -1;
+}
+
+function w16IsValidMdTitle(str) {
+  const n = str.length;
+  if (n < 2) return false;
+  const open = str.charCodeAt(0);
+  const close = str.charCodeAt(n - 1);
+  if (open === 34 && close === 34) {
+    for (let i = 1; i < n - 1; i += 1) {
+      const c = str.charCodeAt(i);
+      if (c === 92) {
+        if (i + 1 >= n - 1) return false;
+        i += 1;
+        continue;
+      }
+      if (c === 34) return false;
+    }
+    return true;
+  }
+  if (open === 39 && close === 39) {
+    for (let i = 1; i < n - 1; i += 1) {
+      const c = str.charCodeAt(i);
+      if (c === 92) {
+        if (i + 1 >= n - 1) return false;
+        i += 1;
+        continue;
+      }
+      if (c === 39) return false;
+    }
+    return true;
+  }
+  if (open === 40 && close === 41) {
+    for (let i = 1; i < n - 1; i += 1) {
+      const c = str.charCodeAt(i);
+      if (c === 92) {
+        if (i + 1 >= n - 1) return false;
+        i += 1;
+        continue;
+      }
+      if (c === 40 || c === 41) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function w16HasAutolinkScheme(s) {
+  if (s.length < 2 || !w16IsAsciiLetter(s.charCodeAt(0))) return false;
+  const colon = s.indexOf(":");
+  if (colon < 1) return false;
+  for (let k = 1; k < colon; k += 1) {
+    const c = s.charCodeAt(k);
+    const okScheme =
+      (c >= 97 && c <= 122) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 48 && c <= 57) ||
+      c === 43 ||
+      c === 45 ||
+      c === 46 ||
+      c <= 31;
+    if (!okScheme) return false;
+  }
+  return true;
+}
+
+/**
+ * Strictly O(N) CommonMark-aware markdown link extractor covering inline links `](...)`
+ * (with leading whitespace, balanced nested parens, optional titles, angle-bracket destinations,
+ * and raw control-char target preservation), reference-style link definitions `^\s*\[[^\]]+\]:`,
+ * and standalone `<scheme:...>` autolinks outside closed fenced/inline code spans.
+ */
 export function extractMarkdownLinksLinear(markdown, maxLinks = 256) {
   if (typeof markdown !== "string" || markdown.length > 65536 || !isWellFormedString(markdown)) {
     return { ok: false, code: "INVALID_MARKDOWN_INPUT", links: [] };
   }
   const len = markdown.length;
   const links = [];
-  let pos = 0;
-  let nextCloseParen = -2;
-  let nextLf = -2;
-  let nextCr = -2;
 
-  while (pos < len) {
-    const idx = markdown.indexOf("](", pos);
-    if (idx === -1) break;
-    const start = idx + 2;
-    let end = start;
-    while (end < len) {
-      const ch = markdown.charCodeAt(end);
-      if (ch === 41 || ch === 32 || ch === 9 || ch === 10 || ch === 13) break;
-      end += 1;
-    }
-    if (end > start && end < len) {
-      const stopCh = markdown.charCodeAt(end);
-      let closed = stopCh === 41;
-      let scanClose = end;
-      if (!closed && (stopCh === 32 || stopCh === 9)) {
-        // Strictly O(N) cached forward lookup for closing ')' before line break.
-        if (nextCloseParen !== -1 && nextCloseParen < end) {
-          nextCloseParen = markdown.indexOf(")", end);
-        }
-        if (nextLf !== -1 && nextLf < end) {
-          nextLf = markdown.indexOf("\n", end);
-        }
-        if (nextCr !== -1 && nextCr < end) {
-          nextCr = markdown.indexOf("\r", end);
-        }
-        let lineBreak = -1;
-        if (nextLf !== -1 && nextCr !== -1) lineBreak = Math.min(nextLf, nextCr);
-        else if (nextLf !== -1) lineBreak = nextLf;
-        else if (nextCr !== -1) lineBreak = nextCr;
+  // Pass 0a: Closed fenced code block ranges + blank-line paragraph breaks in O(N).
+  const fenceRanges = [];
+  const paraBreaks = [];
+  const hasFences = markdown.includes("```") || markdown.includes("~~~");
+  const hasNewlines = markdown.includes("\n");
+  if (hasFences || hasNewlines) {
+    let pos = 0;
+    let inFence = false;
+    let fenceChar = 0;
+    let fenceLen = 0;
+    let fenceStart = 0;
+    while (pos < len) {
+      const nl = markdown.indexOf("\n", pos);
+      const lineEnd = nl === -1 ? len : nl;
+      const rawLineEnd =
+        lineEnd > pos && markdown.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+      const nextPos = nl === -1 ? len : nl + 1;
 
-        if (nextCloseParen !== -1 && (lineBreak === -1 || nextCloseParen < lineBreak)) {
-          closed = true;
-          scanClose = nextCloseParen;
+      let p = pos;
+      let leadSpaces = 0;
+      while (p < rawLineEnd && markdown.charCodeAt(p) === 32 && leadSpaces < 3) {
+        p += 1;
+        leadSpaces += 1;
+      }
+
+      if (!inFence) {
+        // Check blank line for paragraph boundary
+        let b = p;
+        while (b < rawLineEnd && (markdown.charCodeAt(b) === 32 || markdown.charCodeAt(b) === 9)) {
+          b += 1;
+        }
+        if (b === rawLineEnd) {
+          paraBreaks.push(pos);
+        } else if (hasFences) {
+          const ch = markdown.charCodeAt(p);
+          if (ch === 96 || ch === 126) {
+            let run = p;
+            while (run < rawLineEnd && markdown.charCodeAt(run) === ch) run += 1;
+            const runLen = run - p;
+            if (runLen >= 3) {
+              const infoHasTick =
+                ch === 96 &&
+                (() => {
+                  const t = markdown.indexOf("`", run);
+                  return t !== -1 && t < rawLineEnd;
+                })();
+              if (!infoHasTick) {
+                inFence = true;
+                fenceChar = ch;
+                fenceLen = runLen;
+                fenceStart = pos;
+              }
+            }
+          }
+        }
+      } else {
+        if (p < rawLineEnd && markdown.charCodeAt(p) === fenceChar) {
+          let run = p;
+          while (run < rawLineEnd && markdown.charCodeAt(run) === fenceChar) run += 1;
+          const runLen = run - p;
+          if (runLen >= fenceLen) {
+            let rest = run;
+            while (
+              rest < rawLineEnd &&
+              (markdown.charCodeAt(rest) === 32 || markdown.charCodeAt(rest) === 9)
+            ) {
+              rest += 1;
+            }
+            if (rest === rawLineEnd) {
+              fenceRanges.push([fenceStart, nextPos]);
+              paraBreaks.push(nextPos);
+              inFence = false;
+            }
+          }
         }
       }
-      if (closed) {
-        if (links.length >= maxLinks) {
-          return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
-        }
-        links.push(markdown.slice(start, end));
-        pos = scanClose + 1;
+      if (nl === -1) break;
+      pos = nextPos;
+    }
+  }
+
+  // Pass 0b: Paragraph-bounded inline code span ranges outside closed fences in O(N).
+  const codeRanges = [];
+  if (markdown.includes("`")) {
+    const runs = [];
+    const fPtr = { i: 0 };
+    let pPtr = 0;
+    let paraId = 0;
+    let i = 0;
+    while (i < len) {
+      const fEnd = w16RangeEndAt(fenceRanges, fPtr, i);
+      if (fEnd !== -1) {
+        i = fEnd;
         continue;
       }
+      const tick = markdown.indexOf("`", i);
+      if (tick === -1) break;
+      const fEnd2 = w16RangeEndAt(fenceRanges, fPtr, tick);
+      if (fEnd2 !== -1) {
+        i = fEnd2;
+        continue;
+      }
+      while (pPtr < paraBreaks.length && paraBreaks[pPtr] <= tick) {
+        paraId += 1;
+        pPtr += 1;
+      }
+      let end = tick + 1;
+      while (end < len && markdown.charCodeAt(end) === 96) end += 1;
+      runs.push({ start: tick, end, len: end - tick, paraId });
+      i = end;
     }
-    pos = Math.max(end, start);
+    if (runs.length >= 2) {
+      const nextMatch = new Int32Array(runs.length).fill(-1);
+      const lastByLen = new Map();
+      let prevPara = -1;
+      for (let r = runs.length - 1; r >= 0; r -= 1) {
+        if (runs[r].paraId !== prevPara) {
+          lastByLen.clear();
+          prevPara = runs[r].paraId;
+        }
+        const m = lastByLen.get(runs[r].len);
+        if (m !== undefined) nextMatch[r] = m;
+        lastByLen.set(runs[r].len, r);
+      }
+      for (let r = 0; r < runs.length; ) {
+        if (nextMatch[r] !== -1) {
+          codeRanges.push([runs[r].start, runs[nextMatch[r]].end]);
+          r = nextMatch[r] + 1;
+        } else {
+          r += 1;
+        }
+      }
+    }
   }
+
+  const pushLink = (target) => {
+    if (links.length >= maxLinks) return false;
+    links.push(target);
+    return true;
+  };
+
+  // Pass A: Reference-style link definitions `^\s*\[[^\]]+\]:\s*...` outside closed fences in O(N).
+  const refRanges = [];
+  if (markdown.includes("]:")) {
+    const fPtr = { i: 0 };
+    let pos = 0;
+    while (pos < len) {
+      const fEnd = w16RangeEndAt(fenceRanges, fPtr, pos);
+      if (fEnd !== -1) {
+        pos = fEnd;
+        continue;
+      }
+      const nl = markdown.indexOf("\n", pos);
+      const lineEnd = nl === -1 ? len : nl;
+      const rawLineEnd =
+        lineEnd > pos && markdown.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+      const nextPos = nl === -1 ? len : nl + 1;
+
+      let p = pos;
+      while (p < rawLineEnd && (markdown.charCodeAt(p) === 32 || markdown.charCodeAt(p) === 9)) {
+        p += 1;
+      }
+      if (p < rawLineEnd && markdown.charCodeAt(p) === 91 /* '[' */) {
+        const rbrack = markdown.indexOf("]", p + 1);
+        if (
+          rbrack > p + 1 &&
+          rbrack + 1 < rawLineEnd &&
+          markdown.charCodeAt(rbrack + 1) === 58 /* ':' */
+        ) {
+          let dStart = rbrack + 2;
+          while (
+            dStart < rawLineEnd &&
+            (markdown.charCodeAt(dStart) === 32 || markdown.charCodeAt(dStart) === 9)
+          ) {
+            dStart += 1;
+          }
+          let destStart = dStart;
+          let destEnd = rawLineEnd;
+          let defEnd = nextPos;
+          let consumedNextLine = false;
+
+          if (destStart === rawLineEnd && nl !== -1 && nextPos < len) {
+            const nextFEnd = w16RangeEndAt(fenceRanges, { i: fPtr.i }, nextPos);
+            if (nextFEnd === -1) {
+              const nl2 = markdown.indexOf("\n", nextPos);
+              const l2End = nl2 === -1 ? len : nl2;
+              const rawL2End =
+                l2End > nextPos && markdown.charCodeAt(l2End - 1) === 13 ? l2End - 1 : l2End;
+              let q = nextPos;
+              while (q < rawL2End && (markdown.charCodeAt(q) === 32 || markdown.charCodeAt(q) === 9)) {
+                q += 1;
+              }
+              if (q < rawL2End) {
+                destStart = q;
+                destEnd = rawL2End;
+                defEnd = nl2 === -1 ? len : nl2 + 1;
+                consumedNextLine = true;
+              }
+            }
+          }
+
+          while (
+            destEnd > destStart &&
+            (markdown.charCodeAt(destEnd - 1) === 32 || markdown.charCodeAt(destEnd - 1) === 9)
+          ) {
+            destEnd -= 1;
+          }
+          if (destStart < destEnd) {
+            const tail = markdown.slice(destStart, destEnd);
+            let target = tail;
+            if (tail.charCodeAt(0) === 60 /* '<' */) {
+              const gt = tail.indexOf(">", 1);
+              if (gt !== -1) {
+                const afterGt = tail.slice(gt + 1).trim();
+                if (afterGt === "" || w16IsValidMdTitle(afterGt)) {
+                  target = tail.slice(1, gt);
+                }
+              }
+            } else {
+              let wsPos = -1;
+              for (let k = 0; k < tail.length; k += 1) {
+                const c = tail.charCodeAt(k);
+                if (c === 32 || c === 9) {
+                  wsPos = k;
+                  break;
+                }
+              }
+              if (wsPos !== -1) {
+                const afterWs = tail.slice(wsPos + 1).trim();
+                if (w16IsValidMdTitle(afterWs)) {
+                  target = tail.slice(0, wsPos);
+                }
+              }
+            }
+            if (target.length > 0) {
+              if (!pushLink(target)) {
+                return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+              }
+              refRanges.push([pos, defEnd]);
+            }
+            if (consumedNextLine) {
+              pos = defEnd;
+              continue;
+            }
+          }
+        }
+      }
+      if (nl === -1) break;
+      pos = nextPos;
+    }
+  }
+
+  // Pass B: Inline links `](...)` outside closed fences, inline code spans & ref-defs in O(N).
+  const inlineRanges = [];
+  if (markdown.includes("](") && markdown.includes(")")) {
+    // Precompute matching balanced ')' for every '(' outside code in one linear stack pass.
+    const closeParenOf = new Int32Array(len).fill(-1);
+    const parenStack = [];
+    {
+      const fPtr = { i: 0 };
+      const cPtr = { i: 0 };
+      for (let i = 0; i < len; ) {
+        const fEnd = w16RangeEndAt(fenceRanges, fPtr, i);
+        if (fEnd !== -1) {
+          i = fEnd;
+          continue;
+        }
+        const cEnd = w16RangeEndAt(codeRanges, cPtr, i);
+        if (cEnd !== -1) {
+          i = cEnd;
+          continue;
+        }
+        const ch = markdown.charCodeAt(i);
+        if (ch === 40) {
+          parenStack.push(i);
+        } else if (ch === 41 && parenStack.length > 0) {
+          closeParenOf[parenStack.pop()] = i;
+        }
+        i += 1;
+      }
+    }
+
+    const fPtr = { i: 0 };
+    const cPtr = { i: 0 };
+    const rPtr = { i: 0 };
+    let pbPtr = 0;
+    let nextDQuote = -2;
+    let nextSQuote = -2;
+
+    const findClosingQuoteInPara = (qCh, fromIdx, paraLimit) => {
+      if (qCh === 34) {
+        if (nextDQuote !== -1 && nextDQuote < fromIdx) {
+          nextDQuote = markdown.indexOf('"', fromIdx);
+        }
+        if (nextDQuote === -1 || nextDQuote >= paraLimit) return -1;
+      } else {
+        if (nextSQuote !== -1 && nextSQuote < fromIdx) {
+          nextSQuote = markdown.indexOf("'", fromIdx);
+        }
+        if (nextSQuote === -1 || nextSQuote >= paraLimit) return -1;
+      }
+      const qStr = qCh === 34 ? '"' : "'";
+      let q = fromIdx;
+      while (q < paraLimit) {
+        const hit = markdown.indexOf(qStr, q);
+        if (hit === -1 || hit >= paraLimit) return -1;
+        let bs = 0;
+        let b = hit - 1;
+        while (b >= fromIdx && markdown.charCodeAt(b) === 92) {
+          bs += 1;
+          b -= 1;
+        }
+        if ((bs & 1) === 0) return hit;
+        q = hit + 1;
+      }
+      return -1;
+    };
+
+    let pos = 0;
+    while (pos < len) {
+      const idx = markdown.indexOf("](", pos);
+      if (idx === -1) break;
+      const fEnd = w16RangeEndAt(fenceRanges, fPtr, idx);
+      if (fEnd !== -1) {
+        pos = fEnd;
+        continue;
+      }
+      const cEnd = w16RangeEndAt(codeRanges, cPtr, idx);
+      if (cEnd !== -1) {
+        pos = cEnd;
+        continue;
+      }
+      const rEnd = w16RangeEndAt(refRanges, rPtr, idx);
+      if (rEnd !== -1) {
+        pos = rEnd;
+        continue;
+      }
+
+      const openParen = idx + 1;
+      const afterOpen = idx + 2;
+      while (pbPtr < paraBreaks.length && paraBreaks[pbPtr] < afterOpen) {
+        pbPtr += 1;
+      }
+      const paraLimit = pbPtr < paraBreaks.length ? paraBreaks[pbPtr] : len;
+
+      let destStart = afterOpen;
+      while (destStart < paraLimit && w16IsMdWs(markdown.charCodeAt(destStart))) {
+        destStart += 1;
+      }
+
+      const closeIdx = closeParenOf[openParen];
+      if (closeIdx !== -1 && closeIdx < paraLimit) {
+        let trimEnd = closeIdx;
+        while (trimEnd > destStart && w16IsMdWs(markdown.charCodeAt(trimEnd - 1))) {
+          trimEnd -= 1;
+        }
+        if (trimEnd > destStart) {
+          const inner = markdown.slice(destStart, trimEnd);
+          let emitted = false;
+          let finalClose = closeIdx;
+
+          if (inner.charCodeAt(0) === 60 /* '<' */) {
+            const gt = inner.indexOf(">", 1);
+            const innerLt = inner.indexOf("<", 1);
+            if (gt !== -1 && (innerLt === -1 || innerLt > gt)) {
+              const afterGt = inner.slice(gt + 1).trim();
+              if (afterGt === "" || w16IsValidMdTitle(afterGt)) {
+                const target = inner.slice(1, gt);
+                if (target.length > 0) {
+                  if (!pushLink(target)) {
+                    return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+                  }
+                }
+                emitted = true;
+              }
+            }
+          }
+
+          if (!emitted) {
+            let wsPos = -1;
+            let depth = 0;
+            for (let k = 0; k < inner.length; k += 1) {
+              const c = inner.charCodeAt(k);
+              if (c === 40) depth += 1;
+              else if (c === 41 && depth > 0) depth -= 1;
+              else if (depth === 0 && w16IsMdWs(c)) {
+                wsPos = k;
+                break;
+              }
+            }
+            if (wsPos === -1) {
+              if (!pushLink(inner)) {
+                return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+              }
+              emitted = true;
+            } else {
+              const afterWs = inner.slice(wsPos).trim();
+              if (w16IsValidMdTitle(afterWs)) {
+                const target = inner.slice(0, wsPos);
+                if (target.length > 0 && !pushLink(target)) {
+                  return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+                }
+                emitted = true;
+              } else if (afterWs.charCodeAt(0) === 34 || afterWs.charCodeAt(0) === 39) {
+                const qCh = afterWs.charCodeAt(0);
+                const qEnd = findClosingQuoteInPara(qCh, closeIdx + 1, paraLimit);
+                if (qEnd !== -1) {
+                  let afterQ = qEnd + 1;
+                  while (afterQ < paraLimit && w16IsMdWs(markdown.charCodeAt(afterQ))) afterQ += 1;
+                  if (afterQ < paraLimit && markdown.charCodeAt(afterQ) === 41) {
+                    const target = inner.slice(0, wsPos);
+                    if (target.length > 0 && !pushLink(target)) {
+                      return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+                    }
+                    finalClose = afterQ;
+                    emitted = true;
+                  }
+                }
+              }
+              if (!emitted) {
+                // Non-title whitespace/control chars inside link target (e.g. java\nscript: or java\tscript:)
+                if (!pushLink(inner)) {
+                  return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+                }
+                emitted = true;
+              }
+            }
+          }
+          inlineRanges.push([idx, finalClose + 1]);
+          pos = finalClose + 1;
+          continue;
+        }
+        pos = closeIdx + 1;
+        continue;
+      }
+
+      // Case B: Unbalanced '(' inside `<...>` destination or quoted title (strictly O(N) via closeParenOf & cached quotes).
+      let matchedFallback = false;
+      if (destStart < paraLimit && markdown.charCodeAt(destStart) === 60 /* '<' */) {
+        let k = destStart + 1;
+        while (k < paraLimit) {
+          const c = markdown.charCodeAt(k);
+          if (c === 62 || c === 60 || c === 10 || c === 13) break;
+          k += 1;
+        }
+        if (k < paraLimit && markdown.charCodeAt(k) === 62) {
+          let w = k + 1;
+          while (w < paraLimit && w16IsMdWs(markdown.charCodeAt(w))) w += 1;
+          if (w < paraLimit && (markdown.charCodeAt(w) === 34 || markdown.charCodeAt(w) === 39)) {
+            const qEnd = findClosingQuoteInPara(markdown.charCodeAt(w), w + 1, paraLimit);
+            if (qEnd !== -1) {
+              w = qEnd + 1;
+              while (w < paraLimit && w16IsMdWs(markdown.charCodeAt(w))) w += 1;
+            } else {
+              w = paraLimit;
+            }
+          }
+          if (w < paraLimit && markdown.charCodeAt(w) === 41) {
+            const target = markdown.slice(destStart + 1, k);
+            if (target.length > 0 && !pushLink(target)) {
+              return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+            }
+            inlineRanges.push([idx, w + 1]);
+            pos = w + 1;
+            matchedFallback = true;
+          }
+        }
+      } else if (destStart < paraLimit) {
+        let k = destStart;
+        while (k < paraLimit) {
+          const c = markdown.charCodeAt(k);
+          if (w16IsMdWs(c) || c === 41) break;
+          if (c === 40) {
+            const m = closeParenOf[k];
+            if (m === -1 || m >= paraLimit) {
+              k = -1;
+              break;
+            }
+            k = m + 1;
+            continue;
+          }
+          k += 1;
+        }
+        if (k > destStart && k < paraLimit && w16IsMdWs(markdown.charCodeAt(k))) {
+          let w = k;
+          while (w < paraLimit && w16IsMdWs(markdown.charCodeAt(w))) w += 1;
+          if (w < paraLimit && (markdown.charCodeAt(w) === 34 || markdown.charCodeAt(w) === 39)) {
+            const qEnd = findClosingQuoteInPara(markdown.charCodeAt(w), w + 1, paraLimit);
+            if (qEnd !== -1) {
+              let afterQ = qEnd + 1;
+              while (afterQ < paraLimit && w16IsMdWs(markdown.charCodeAt(afterQ))) afterQ += 1;
+              if (afterQ < paraLimit && markdown.charCodeAt(afterQ) === 41) {
+                const target = markdown.slice(destStart, k);
+                if (target.length > 0 && !pushLink(target)) {
+                  return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+                }
+                inlineRanges.push([idx, afterQ + 1]);
+                pos = afterQ + 1;
+                matchedFallback = true;
+              }
+            }
+          }
+        }
+      }
+      if (!matchedFallback) {
+        pos = afterOpen;
+      }
+    }
+  }
+
+  // Pass C: Standalone angle-bracket autolinks `<scheme:...>` outside closed fences, inline code, ref-defs & inline links in O(N).
+  if (markdown.includes("<") && markdown.includes(">")) {
+    const fPtr = { i: 0 };
+    const cPtr = { i: 0 };
+    const rPtr = { i: 0 };
+    const inPtr = { i: 0 };
+    let i = 0;
+    while (i < len) {
+      const lt = markdown.indexOf("<", i);
+      if (lt === -1) break;
+      const fEnd = w16RangeEndAt(fenceRanges, fPtr, lt);
+      if (fEnd !== -1) {
+        i = fEnd;
+        continue;
+      }
+      const cEnd = w16RangeEndAt(codeRanges, cPtr, lt);
+      if (cEnd !== -1) {
+        i = cEnd;
+        continue;
+      }
+      const rEnd = w16RangeEndAt(refRanges, rPtr, lt);
+      if (rEnd !== -1) {
+        i = rEnd;
+        continue;
+      }
+      const inEnd = w16RangeEndAt(inlineRanges, inPtr, lt);
+      if (inEnd !== -1) {
+        i = inEnd;
+        continue;
+      }
+      if (
+        lt + 1 < len &&
+        (w16IsAsciiLetter(markdown.charCodeAt(lt + 1)) || markdown.charCodeAt(lt + 1) === 38)
+      ) {
+        let k = lt + 1;
+        while (k < len) {
+          const c = markdown.charCodeAt(k);
+          if (c === 62 || c === 60 || c === 10 || c === 13) break;
+          k += 1;
+        }
+        if (k < len && markdown.charCodeAt(k) === 62) {
+          const cand = markdown.slice(lt + 1, k);
+          const candDec = cand.includes("&") ? w14DecodeHtmlCharRefs(cand) : cand;
+          if (w16HasAutolinkScheme(cand) || (candDec !== cand && w16HasAutolinkScheme(candDec))) {
+            if (!pushLink(cand)) {
+              return { ok: false, code: "TOO_MANY_MARKDOWN_LINKS", links };
+            }
+          }
+          i = k + 1;
+          continue;
+        }
+        i = k > lt ? k : lt + 1;
+        continue;
+      }
+      i = lt + 1;
+    }
+  }
+
   return { ok: true, links };
 }
 
@@ -38680,16 +39325,18 @@ function w16NormalizeRelativeRepoPath(baseDir, rawRelTarget) {
   }
   const segments = rawRelTarget.split("/");
   const stack = [...baseSegments];
+  let sawNonDotDot = false;
   for (const seg of segments) {
     if (seg === "" || seg === ".") {
       return { ok: false, code: "RELATIVE_LINK_TRAVERSAL_REJECTED", resolved: null };
     }
     if (seg === "..") {
-      if (stack.length === 0) {
+      if (sawNonDotDot || stack.length === 0) {
         return { ok: false, code: "RELATIVE_LINK_TRAVERSAL_REJECTED", resolved: null };
       }
       stack.pop();
     } else {
+      sawNonDotDot = true;
       stack.push(seg);
     }
   }
@@ -38704,6 +39351,16 @@ export function verifyMarkdownLinksLinear(
   markdown,
   { baseDir = "docs/proof-of-work", knownFiles = null, allowControlCenterPaths = false } = {},
 ) {
+  if (
+    typeof baseDir !== "string" ||
+    !isWellFormedString(baseDir) ||
+    baseDir.length > 160 ||
+    baseDir.includes("..") ||
+    baseDir.includes("\\") ||
+    UNSAFE_TEXT_RE.test(baseDir)
+  ) {
+    return { ok: false, code: "INVALID_BASE_DIR", linkCount: 0, reason: "invalid-baseDir" };
+  }
   const extracted = extractMarkdownLinksLinear(markdown);
   if (!extracted.ok) {
     return { ok: false, code: extracted.code, linkCount: extracted.links.length, reason: extracted.code };
@@ -38718,21 +39375,18 @@ export function verifyMarkdownLinksLinear(
   let httpsCount = 0;
 
   for (const rawTarget of extracted.links) {
-    if (rawTarget.startsWith("[")) continue;
-    if (
-      rawTarget.length === 0 ||
-      rawTarget.length > 512 ||
-      !isWellFormedString(rawTarget) ||
-      UNSAFE_TEXT_RE.test(rawTarget) ||
-      rawTarget.includes("\\") ||
-      rawTarget.includes("<") ||
-      rawTarget.includes(">")
-    ) {
+    if (rawTarget.length === 0 || rawTarget.length > 512 || !isWellFormedString(rawTarget)) {
       return { ok: false, code: "UNSAFE_MARKDOWN_LINK", linkCount: extracted.links.length, reason: "unsafe-chars" };
     }
 
-    // Iterative percent-decoding (up to 4 passes), fail closed on malformed % escapes.
-    let decoded = rawTarget;
+    // 1. Decode HTML numeric/named entities BEFORE '#' fragment splitting, scheme & traversal checks.
+    const htmlDecoded = w14DecodeHtmlCharRefs(rawTarget);
+    if (!isWellFormedString(htmlDecoded)) {
+      return { ok: false, code: "UNSAFE_MARKDOWN_LINK", linkCount: extracted.links.length, reason: "decoded-surrogate" };
+    }
+
+    // 2. Iterative percent-decoding (up to 4 passes), fail closed on malformed % escapes.
+    let decoded = htmlDecoded;
     for (let pass = 0; pass < 4; pass += 1) {
       if (!decoded.includes("%")) break;
       let next;
@@ -38747,20 +39401,34 @@ export function verifyMarkdownLinksLinear(
         };
       }
       if (next === decoded) break;
-      if (!isWellFormedString(next) || UNSAFE_TEXT_RE.test(next)) {
+      if (!isWellFormedString(next)) {
         return {
           ok: false,
           code: "UNSAFE_MARKDOWN_LINK",
           linkCount: extracted.links.length,
-          reason: "decoded-control-char",
+          reason: "decoded-surrogate",
         };
       }
       decoded = next;
     }
+    if (decoded.includes("&")) {
+      decoded = w14DecodeHtmlCharRefs(decoded);
+      if (!isWellFormedString(decoded)) {
+        return {
+          ok: false,
+          code: "UNSAFE_MARKDOWN_LINK",
+          linkCount: extracted.links.length,
+          reason: "decoded-surrogate",
+        };
+      }
+    }
 
-    const lowerRaw = rawTarget.toLowerCase();
-    const lowerDec = decoded.toLowerCase();
-    if (lowerRaw.startsWith("//") || lowerDec.startsWith("//")) {
+    // 3. Strip ASCII <= 0x20 before scheme checks so java\nscript: / java\tscript: / java&#10;script: fail closed.
+    const compactRaw = rawTarget.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+    const compactHtml = htmlDecoded.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+    const compactDec = decoded.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+
+    if (compactRaw.startsWith("//") || compactHtml.startsWith("//") || compactDec.startsWith("//")) {
       return {
         ok: false,
         code: "FORBIDDEN_LINK_SCHEME",
@@ -38768,7 +39436,11 @@ export function verifyMarkdownLinksLinear(
         reason: "protocol-relative-link-refused",
       };
     }
-    if (lowerRaw.startsWith("mailto:") || lowerDec.startsWith("mailto:")) {
+    if (
+      compactRaw.startsWith("mailto:") ||
+      compactHtml.startsWith("mailto:") ||
+      compactDec.startsWith("mailto:")
+    ) {
       return {
         ok: false,
         code: "MAILTO_PII_REJECTED",
@@ -38777,7 +39449,11 @@ export function verifyMarkdownLinksLinear(
       };
     }
     for (const badScheme of W16_FORBIDDEN_SCHEMES) {
-      if (lowerRaw.startsWith(badScheme) || lowerDec.startsWith(badScheme)) {
+      if (
+        compactRaw.startsWith(badScheme) ||
+        compactHtml.startsWith(badScheme) ||
+        compactDec.startsWith(badScheme)
+      ) {
         return {
           ok: false,
           code: "FORBIDDEN_LINK_SCHEME",
@@ -38787,10 +39463,32 @@ export function verifyMarkdownLinksLinear(
       }
     }
 
-    if (rawTarget.startsWith("#")) {
+    // 4. Reject raw control chars, tabs, newlines, ASCII spaces, backslashes, angle brackets, or null char-refs.
+    if (
+      UNSAFE_TEXT_RE.test(rawTarget) ||
+      UNSAFE_TEXT_RE.test(htmlDecoded) ||
+      UNSAFE_TEXT_RE.test(decoded) ||
+      /[\u0000-\u0020]/.test(rawTarget) ||
+      /[\u0000-\u0020]/.test(htmlDecoded) ||
+      rawTarget.includes("\\") ||
+      htmlDecoded.includes("\\") ||
+      decoded.includes("\\") ||
+      rawTarget.includes("<") ||
+      rawTarget.includes(">") ||
+      htmlDecoded.includes("<") ||
+      htmlDecoded.includes(">") ||
+      /(?:&#0+;|&#x0+;)/i.test(rawTarget)
+    ) {
+      return { ok: false, code: "UNSAFE_MARKDOWN_LINK", linkCount: extracted.links.length, reason: "unsafe-chars" };
+    }
+
+    if (htmlDecoded.startsWith("#") || decoded.startsWith("#")) {
       if (
         hasForbiddenPolicyPathOrUrl(rawTarget) ||
-        findParkedTrioInString(rawTarget) !== null
+        hasForbiddenPolicyPathOrUrl(htmlDecoded) ||
+        hasForbiddenPolicyPathOrUrl(decoded) ||
+        findParkedTrioInString(rawTarget) !== null ||
+        findParkedTrioInString(decoded) !== null
       ) {
         return {
           ok: false,
@@ -38802,10 +39500,10 @@ export function verifyMarkdownLinksLinear(
       continue;
     }
 
-    if (lowerRaw.startsWith("https://")) {
+    if (compactHtml.startsWith("https://")) {
       let parsed;
       try {
-        parsed = new URL(rawTarget);
+        parsed = new URL(htmlDecoded);
       } catch {
         return {
           ok: false,
@@ -38814,7 +39512,7 @@ export function verifyMarkdownLinksLinear(
           reason: "malformed-https-url",
         };
       }
-      const rawPath = extractRawUrlPathBeforeQueryOrHash(rawTarget);
+      const rawPath = extractRawUrlPathBeforeQueryOrHash(htmlDecoded);
       if (
         parsed.protocol !== "https:" ||
         parsed.username !== "" ||
@@ -38823,8 +39521,12 @@ export function verifyMarkdownLinksLinear(
         /^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname) ||
         parsed.hostname.startsWith("[") ||
         SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(rawTarget)) ||
+        SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(htmlDecoded)) ||
+        SSRF_STRICT_PRIVATE_OR_SCHEME_RE.test(canonicalizeForPolicy(decoded)) ||
         hasUnsafePathTraversal(rawPath, parsed.pathname) ||
         hasForbiddenPolicyPathOrUrl(rawTarget) ||
+        hasForbiddenPolicyPathOrUrl(htmlDecoded) ||
+        hasForbiddenPolicyPathOrUrl(decoded) ||
         hasForbiddenPolicyPathOrUrl(parsed.pathname)
       ) {
         return {
@@ -38838,21 +39540,40 @@ export function verifyMarkdownLinksLinear(
       continue;
     }
 
-    // Reject unknown schemes containing ':' before first '/'
-    const colonIdx = lowerDec.indexOf(":");
-    const slashIdx = lowerDec.indexOf("/");
-    if (colonIdx !== -1 && (slashIdx === -1 || colonIdx < slashIdx)) {
-      return {
-        ok: false,
-        code: "FORBIDDEN_LINK_SCHEME",
-        linkCount: extracted.links.length,
-        reason: "unknown-uri-scheme",
-      };
+    // Reject unknown schemes containing ':' before first '/' (and before '#')
+    for (const candidate of [compactRaw, compactHtml, compactDec]) {
+      const colonIdx = candidate.indexOf(":");
+      const slashIdx = candidate.indexOf("/");
+      const hashIdx0 = candidate.indexOf("#");
+      if (
+        colonIdx !== -1 &&
+        (slashIdx === -1 || colonIdx < slashIdx) &&
+        (hashIdx0 === -1 || colonIdx < hashIdx0)
+      ) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_LINK_SCHEME",
+          linkCount: extracted.links.length,
+          reason: "unknown-uri-scheme",
+        };
+      }
     }
 
-    // Relative path check (strip #fragment; refuse ?query on local repo docs)
+    // Relative path check on HTML+percent decoded target (strip #fragment AFTER decoding; refuse ?query on local repo docs)
     const hashIdx = decoded.indexOf("#");
     const pathPart = hashIdx === -1 ? decoded : decoded.slice(0, hashIdx);
+    const fragPart = hashIdx === -1 ? "" : decoded.slice(hashIdx);
+    if (
+      fragPart.length > 0 &&
+      (hasForbiddenPolicyPathOrUrl(fragPart) || findParkedTrioInString(fragPart) !== null)
+    ) {
+      return {
+        ok: false,
+        code: "FORBIDDEN_POLICY_LINK",
+        linkCount: extracted.links.length,
+        reason: "forbidden-anchor-fragment",
+      };
+    }
     if (pathPart.includes("?")) {
       return {
         ok: false,
@@ -39220,13 +39941,10 @@ export function verifyPowDocsRecordParity({
   return { ok: true, humanVerified, operatorVerified };
 }
 
-/** Strictly O(N) linear scanner for raw email addresses or phone numbers in public register text. */
+/** Strictly O(N) linear scanner for raw/obfuscated email addresses or phone numbers (incl. unspaced E.164). */
 export function hasEmailOrPhonePiiLinear(text) {
   if (typeof text !== "string" || text.length === 0) return false;
-  const len = text.length;
 
-  // 1. Raw email check via forward indexOf("@") — strictly O(N), skips @handle mentions (no local-part).
-  let pos = 0;
   const isLocalChar = (ch) =>
     (ch >= 97 && ch <= 122) ||
     (ch >= 65 && ch <= 90) ||
@@ -39237,82 +39955,104 @@ export function hasEmailOrPhonePiiLinear(text) {
     ch === 43;
   const isDomainChar = (ch) =>
     (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) || ch === 46 || ch === 45;
+  const isAlphaNum = (c) =>
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 
-  while (pos < len) {
-    const at = text.indexOf("@", pos);
-    if (at === -1) break;
-    let lStart = at;
-    while (lStart > 0 && isLocalChar(text.charCodeAt(lStart - 1))) lStart -= 1;
-    let rEnd = at + 1;
-    while (rEnd < len && isDomainChar(text.charCodeAt(rEnd))) rEnd += 1;
-    let domainEnd = rEnd;
-    while (
-      domainEnd > at + 1 &&
-      (text.charCodeAt(domainEnd - 1) === 46 || text.charCodeAt(domainEnd - 1) === 45)
-    ) {
-      domainEnd -= 1;
-    }
-    const localLen = at - lStart;
-    const domain = text.slice(at + 1, domainEnd);
-    const dotIdx = domain.lastIndexOf(".");
-    if (localLen >= 1 && dotIdx >= 1 && domain.length - dotIdx - 1 >= 2) {
-      const tld = domain.slice(dotIdx + 1);
-      let tldAlpha = true;
-      for (let k = 0; k < tld.length; k += 1) {
-        const c = tld.charCodeAt(k);
-        if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90))) {
-          tldAlpha = false;
-          break;
-        }
+  const scanSingle = (src) => {
+    const len = src.length;
+    // 1. Raw email check via forward indexOf("@") — strictly O(N), skips @handle mentions (no local-part).
+    let pos = 0;
+    while (pos < len) {
+      const at = src.indexOf("@", pos);
+      if (at === -1) break;
+      let lStart = at;
+      while (lStart > 0 && isLocalChar(src.charCodeAt(lStart - 1))) lStart -= 1;
+      let rEnd = at + 1;
+      while (rEnd < len && isDomainChar(src.charCodeAt(rEnd))) rEnd += 1;
+      let domainEnd = rEnd;
+      while (
+        domainEnd > at + 1 &&
+        (src.charCodeAt(domainEnd - 1) === 46 || src.charCodeAt(domainEnd - 1) === 45)
+      ) {
+        domainEnd -= 1;
       }
-      if (tldAlpha) return true;
-    }
-    pos = Math.max(rEnd, at + 1);
-  }
-
-  // 2. Raw phone-number pattern (+1-555-123-4567, (555) 123-4567, 555-123-4567) — skips ISO dates (YYYY-MM-DD).
-  let i = 0;
-  while (i < len) {
-    const ch = text.charCodeAt(i);
-    if (ch === 43 || ch === 40 || (ch >= 48 && ch <= 57)) {
-      const start = i;
-      let digits = 0;
-      let groups = 0;
-      let inDigits = false;
-      let hasPhoneSep = false;
-      let j = i;
-      while (j < len && j - start < 24) {
-        const c = text.charCodeAt(j);
-        if (c >= 48 && c <= 57) {
-          digits += 1;
-          if (!inDigits) {
-            groups += 1;
-            inDigits = true;
+      const localLen = at - lStart;
+      const domain = src.slice(at + 1, domainEnd);
+      const dotIdx = domain.lastIndexOf(".");
+      if (localLen >= 1 && dotIdx >= 1 && domain.length - dotIdx - 1 >= 2) {
+        const tld = domain.slice(dotIdx + 1);
+        let tldAlpha = true;
+        for (let k = 0; k < tld.length; k += 1) {
+          const c = tld.charCodeAt(k);
+          if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90))) {
+            tldAlpha = false;
+            break;
           }
-        } else if (c === 45 || c === 32 || c === 40 || c === 41 || c === 43 || c === 46) {
-          if (c === 45 || c === 40 || c === 41 || c === 43 || c === 32) hasPhoneSep = true;
-          inDigits = false;
-        } else {
-          break;
         }
-        j += 1;
+        if (tldAlpha) return true;
       }
-      const token = text.slice(start, j).trim();
-      const isIsoDate = /^\d{4}-\d{2}-\d{2}$/.test(token);
-      if (!isIsoDate && hasPhoneSep && digits >= 10 && digits <= 15 && groups >= 3) {
-        // Ensure not inside a hex hash or commit SHA (check neighbors aren't hex letters)
-        const prevCh = start > 0 ? text.charCodeAt(start - 1) : 32;
-        const nextCh = j < len ? text.charCodeAt(j) : 32;
-        const isAlphaNum = (c) =>
-          (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-        if (!isAlphaNum(prevCh) && !isAlphaNum(nextCh)) {
-          return true;
-        }
-      }
-      i = Math.max(j, i + 1);
-    } else {
-      i += 1;
+      pos = Math.max(rEnd, at + 1);
     }
+
+    // 2. Raw phone-number pattern (+1-555-123-4567, (555) 123-4567, 555-123-4567, +15551234567 E.164) — skips ISO dates.
+    let i = 0;
+    while (i < len) {
+      const ch = src.charCodeAt(i);
+      if (ch === 43 || ch === 40 || (ch >= 48 && ch <= 57)) {
+        const start = i;
+        let digits = 0;
+        let groups = 0;
+        let inDigits = false;
+        let hasPhoneSep = false;
+        let j = i;
+        while (j < len && j - start < 24) {
+          const c = src.charCodeAt(j);
+          if (c >= 48 && c <= 57) {
+            digits += 1;
+            if (!inDigits) {
+              groups += 1;
+              inDigits = true;
+            }
+          } else if (c === 45 || c === 32 || c === 40 || c === 41 || c === 43 || c === 46) {
+            if (c === 45 || c === 40 || c === 41 || c === 43 || c === 32) hasPhoneSep = true;
+            inDigits = false;
+          } else {
+            break;
+          }
+          j += 1;
+        }
+        let end = j;
+        while (end > start && (src.charCodeAt(end - 1) === 46 || src.charCodeAt(end - 1) === 32)) {
+          end -= 1;
+        }
+        const token = src.slice(start, end).trim();
+        const isIsoDate = /^\d{4}-\d{2}-\d{2}$/.test(token);
+        const isE164 =
+          digits >= 10 &&
+          digits <= 15 &&
+          /^\(?\+[1-9][\d\s.-]{8,20}\d\)?$/.test(token);
+        if (
+          !isIsoDate &&
+          ((hasPhoneSep && digits >= 10 && digits <= 15 && groups >= 3) || isE164)
+        ) {
+          const prevCh = start > 0 ? src.charCodeAt(start - 1) : 32;
+          const nextCh = end < len ? src.charCodeAt(end) : 32;
+          if (!isAlphaNum(prevCh) && !isAlphaNum(nextCh)) {
+            return true;
+          }
+        }
+        i = Math.max(j, i + 1);
+      } else {
+        i += 1;
+      }
+    }
+    return false;
+  };
+
+  if (scanSingle(text)) return true;
+  if (W15_NON_ASCII_RE.test(text)) {
+    const canon = canonicalizeForPolicy(text);
+    if (canon !== text && scanSingle(canon)) return true;
   }
   return false;
 }
@@ -39333,11 +40073,28 @@ function w16HasConcreteNextStepInEvidence(evidence) {
   return !w16IsPlaceholderText(tail);
 }
 
-/** Strictly O(N) missing-analytics-as-zero falsification detector (does not trip on policy negation). */
+/** Strictly O(N) clause-aware missing-analytics-as-zero falsification detector. */
 function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
-  const combined = `${String(workItem ?? "")} ${String(evidence ?? "")}`.toLowerCase();
-  // Explicitly allow the canonical policy rule stating missing analytics are NOT zero-valued.
-  if (combined.includes("missing analytics are not zero")) return false;
+  const rawCombined = `${String(workItem ?? "")}\n${String(evidence ?? "")}`;
+  const normalized = (
+    W15_NON_ASCII_RE.test(rawCombined) ? canonicalizeForPolicy(rawCombined) : rawCombined
+  ).toLowerCase();
+
+  // Split on clause boundaries (';', '.', '\n') and ONLY strip the canonical policy negation rule
+  // within a clause—NEVER short-circuit the whole string so a co-occurring 0-metric falsification fails closed!
+  const policyRuleRe = /missing analytics are not zero(?:-valued(?:\s+metrics?)?)?/g;
+  const clauses = normalized.split(/[;.\n]+/);
+  const cleanedClauses = [];
+  for (let i = 0; i < clauses.length; i += 1) {
+    const clause = clauses[i].trim();
+    if (!clause) continue;
+    const stripped = clause.includes("missing analytics are not zero")
+      ? clause.replace(policyRuleRe, "").trim()
+      : clause;
+    if (stripped) cleanedClauses.push(stripped);
+  }
+  const combined = cleanedClauses.join(" ; ");
+  if (!combined) return false;
 
   const falsificationPhrases = [
     "missing analytics as zero",
@@ -39368,12 +40125,16 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
     combined.includes("impressions") ||
     combined.includes("clicks") ||
     combined.includes("pageviews") ||
+    combined.includes("page views") ||
     combined.includes("visits") ||
+    combined.includes("traffic") ||
     combined.includes("search console");
   if (!isAnalyticsTopic) return false;
 
   const indicatesMissing =
     combined.includes("no analytics") ||
+    combined.includes("no site analytics") ||
+    combined.includes("analytics missing") ||
     combined.includes("missing analytics") ||
     combined.includes("not configured") ||
     combined.includes("unconfigured") ||
@@ -39386,9 +40147,21 @@ function w16DetectsMissingAnalyticsAsZeroProse(workItem, status, evidence) {
   if (status === "VERIFIED" || status === "COMPLETED") return true;
   const zeroMetricMarkers = [
     "0 impressions",
+    "0 search impressions",
+    "zero impressions",
+    "zero search impressions",
     "0 clicks",
+    "zero clicks",
     "0 visits",
+    "zero visits",
     "0 views",
+    "0 pageviews",
+    "0 page views",
+    "zero pageviews",
+    "traffic reported as 0",
+    "traffic reported as zero",
+    "reported as 0",
+    "reported as zero",
     "count: 0",
     "metric: 0",
     "value: 0",
@@ -39443,7 +40216,7 @@ export function parseEvidenceRegisterMarkdownLinear(markdown) {
     const trimmed = line.trim();
 
     if (trimmed.startsWith("## ")) {
-      currentSection = trimmed.slice(3).trim();
+      currentSection = trimmed.slice(3).trim() || "ROOT";
       headers = null;
       statusCol = -1;
       sawSeparator = false;
@@ -39513,12 +40286,22 @@ export function verifyPublicEvidenceRegister(
   registerInput,
   { allowControlCenterDocWords = false, baseDir = "ops", knownFiles = null } = {},
 ) {
+  if (typeof baseDir !== "string" || !isWellFormedString(baseDir)) {
+    return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: "invalid-baseDir" };
+  }
   let items = null;
   let rawMarkdown = null;
 
   if (typeof registerInput === "string") {
     rawMarkdown = registerInput;
   } else if (isPlainJsonObject(registerInput)) {
+    if (containsLoneSurrogate(registerInput)) {
+      return {
+        ok: false,
+        code: "INVALID_EVIDENCE_REGISTER",
+        reason: "lone-surrogate-in-register",
+      };
+    }
     if (typeof registerInput.markdown === "string") {
       rawMarkdown = registerInput.markdown;
     } else if (Array.isArray(registerInput.items)) {
@@ -39642,6 +40425,22 @@ export function verifyPublicEvidenceRegister(
     if (item.analyticsConfigured !== undefined && typeof item.analyticsConfigured !== "boolean") {
       return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-analyticsConfigured-must-be-boolean` };
     }
+    if (
+      item.section !== undefined &&
+      (typeof item.section !== "string" || item.section.trim().length === 0 || item.section.length > 160)
+    ) {
+      return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-invalid-section` };
+    }
+    if (item.nextStepColumn !== undefined && typeof item.nextStepColumn !== "boolean") {
+      return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-nextStepColumn-must-be-boolean` };
+    }
+    if (
+      item.metricValue !== undefined &&
+      item.metricValue !== null &&
+      (typeof item.metricValue !== "number" || !Number.isFinite(item.metricValue) || item.metricValue < 0)
+    ) {
+      return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-invalid-metricValue` };
+    }
     if (item.evidence !== undefined && (typeof item.evidence !== "string" || item.evidence.length > 512)) {
       return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-invalid-evidence` };
     }
@@ -39649,9 +40448,10 @@ export function verifyPublicEvidenceRegister(
       return { ok: false, code: "INVALID_EVIDENCE_REGISTER", reason: `item-${i}-invalid-nextStep` };
     }
 
+    const sectionStr = item.section ?? "";
     const evidenceStr = item.evidence ?? "";
     const nextStepStr = item.nextStep ?? "";
-    const textFields = [item.workItem, evidenceStr, nextStepStr];
+    const textFields = [sectionStr, item.workItem, evidenceStr, nextStepStr];
     for (const f of textFields) {
       if (
         hasEmailOrPhonePiiLinear(f) ||
@@ -39728,10 +40528,10 @@ export function verifyPublicEvidenceRegister(
       }
     }
 
-    // Check links inside structured item evidence/nextStep when not parsed from rawMarkdown
+    // Check links (inline, ref-defs & autolinks) inside structured item fields when not parsed from rawMarkdown
     if (rawMarkdown === null) {
-      for (const f of [evidenceStr, nextStepStr]) {
-        if (f.includes("](")) {
+      for (const f of [sectionStr, item.workItem, evidenceStr, nextStepStr]) {
+        if (f.includes("](") || f.includes("<") || f.includes("]:")) {
           const lc = verifyMarkdownLinksLinear(f, {
             baseDir,
             knownFiles,
@@ -39946,6 +40746,16 @@ async function handleEdgePowDocsParityAndEvidenceRegisterGuard(request, env) {
     );
   }
 
+  // 1b. Reject malformed unpaired UTF-16 surrogates anywhere in request payload (0 fetches).
+  if (containsLoneSurrogate(input)) {
+    return errorResponse(
+      422,
+      "LONE_SURROGATE_REJECTED",
+      "Request payload contains unpaired UTF-16 surrogate code units",
+      { ...baseMeta, keyEchoed: false },
+    );
+  }
+
   const pilotId = input.pilotId === undefined ? "POW-SYNTHETIC-W16-DOCS-1" : input.pilotId;
   if (typeof pilotId !== "string" || !SYNTHETIC_PILOT_ID_RE.test(pilotId)) {
     return errorResponse(
@@ -40008,7 +40818,13 @@ async function handleEdgePowDocsParityAndEvidenceRegisterGuard(request, env) {
       });
     }
     const baseDir = input.docsProbe.baseDir === undefined ? "docs/proof-of-work" : input.docsProbe.baseDir;
-    if (typeof baseDir !== "string" || baseDir.length > 80 || baseDir.includes("..") || baseDir.includes("\\")) {
+    if (
+      typeof baseDir !== "string" ||
+      !isWellFormedString(baseDir) ||
+      baseDir.length > 80 ||
+      baseDir.includes("..") ||
+      baseDir.includes("\\")
+    ) {
       return errorResponse(400, "INVALID_PAYLOAD", "docsProbe.baseDir is invalid", {
         ...baseMeta,
         keyEchoed: false,

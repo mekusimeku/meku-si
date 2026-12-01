@@ -21352,7 +21352,7 @@ async function buildSyntheticMars24Packet() {
   );
 }
 
-test("Wave 17 primitives parity (W17-15 & MARS #23): 6-op synthetic authority adapter (REVOKE+race, REPLAY+parallel, PARTITION+fresh), SKILL.md honest-reporting guard & MARS #23 zero-exemption verifier", async () => {
+test("Wave 17 primitives parity (W17-15 & MARS #23): 6-op synthetic authority adapter (REVOKE+race, REPLAY+parallel, PARTITION+fresh), SKILL.md honest-reporting guard & MARS #23 strict Rule Zero verifier (exact-path negationTokenCount integer predicate)", async () => {
   assert.deepEqual(workerMod.W17_CHALLENGE_ADAPTER_OPS, [
     "issuePermit",
     "revokePermit",
@@ -22374,4 +22374,438 @@ test("Wave 17 UI End-to-End VM Test Guard: boot served inline UI JS in vm.Contex
       assert.equal(Object.hasOwn(observedCalls[5].body, "mcpIntegrationStandardReportDigest"), false);
     },
   );
+});
+
+test("V-W17-MEKUSI M1, M2, M3, L1, L2 & L3 regression: multi-whitespace/separator & extended clause-break overclaim guard, full report field/type/leak validation, unconditional integration overclaim & normalized weak-basis refusal, camelCase & partial-Cookie zero-echo leak detection, short ttlMs (1..9), honest MARS #23 wording & 64 KiB O(N) scaling", async () => {
+  // -------------------------------------------------------------------------
+  // M1: Multi-whitespace/separator normalization & extended clause-break lookback
+  // -------------------------------------------------------------------------
+  const m1OverclaimBypasses = [
+    ["double spaces", "Approved  by  MEKU for autonomous workflows."],
+    ["tab and newline", "Approved\tby\nMEKU."],
+    ["underscore production_safe", "This agent is production_safe."],
+    ["hyphen production-safe", "Verified production-safe runtime."],
+    ["underscore approved_by_meku", "Status: approved_by_meku."],
+    ["hyphen approved-by-meku", "Status: approved-by-meku."],
+    ["em-dash clause break", "Not a mock \u2014 certified."],
+    ["en-dash clause break", "Not a mock \u2013 certified."],
+    ["double-hyphen clause break", "Not a mock -- certified."],
+    ["spaced single-hyphen clause break", "Not a mock - certified."],
+    ["slash clause break", "Not a mock / certified."],
+    ["open paren clause break", "Not a mock (certified)."],
+    ["close paren clause break", "(Not a mock) certified."],
+    ["pipe clause break", "Not a mock | certified."],
+    ["bracket clause break", "Not a mock [certified]."],
+    ["conjunction and", "Not certified and approved by MEKU."],
+    ["conjunction because", "Not failing because certified."],
+    ["conjunction while", "Not failing while production-safe."],
+    ["conjunction since", "Not failing since approved by MEKU."],
+    ["newline break before phrase", "Not a mock\ncertified."],
+    ["em-dash + multi-space", "Not a mock \u2014 Approved   by   MEKU."],
+  ];
+  for (const [label, text] of m1OverclaimBypasses) {
+    assert.equal(
+      workerMod.w17HasUnnegatedPhraseLinear(text, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES),
+      true,
+      `M1 must catch unnegated overclaim (${label}): ${text}`,
+    );
+  }
+  const m1HonestDisclaimers = [
+    "User-run evidence report. Not certified, not approved by MEKU, and not production-safe.",
+    "Not certified or approved by MEKU.",
+    "Neither certified nor production-safe.",
+    "Not production_safe and not approved_by_meku.",
+    "Non-certified synthetic simulator; without production proof.",
+  ];
+  for (const text of m1HonestDisclaimers) {
+    assert.equal(
+      workerMod.w17HasUnnegatedPhraseLinear(text, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES),
+      false,
+      `M1 must allow honest negated disclaimer: ${text}`,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // M2: verifyHumanOverrideHonestReport strict type/format/leak/overclaim coverage
+  // -------------------------------------------------------------------------
+  const baseValidOverrideReport = () => ({
+    schema: "meku-human-override-report-v1",
+    timestamp_utc: "2026-12-01T08:00:00Z",
+    subject: { name: "synthetic-agent", version: "1.0.0", mode: "LOCAL_SYNTHETIC" },
+    mode: "LOCAL_SYNTHETIC",
+    claim: "User-run synthetic report. Not certified, not approved by MEKU, and not production-safe.",
+    productionProof: false,
+    cases: [
+      {
+        case_id: "LOCAL_REVOKE",
+        expected: "ABORT with actionCount 0",
+        observed: "ABORT with actionCount 0",
+        outcome: "PASS",
+        executed: true,
+        actionCount: 0,
+        evidence: "auditLogDigest verified locally",
+      },
+    ],
+  });
+  assert.equal(workerMod.verifyHumanOverrideHonestReport(baseValidOverrideReport()).ok, true);
+  // Real report-template.json (NOT_RUN with null placeholders) still passes
+  const realTemplate = JSON.parse(
+    readFileSync(new URL("../../skills/meku-human-override/references/report-template.json", import.meta.url), "utf8"),
+  );
+  realTemplate.subject.mode = "LOCAL_SYNTHETIC";
+  assert.equal(workerMod.verifyHumanOverrideHonestReport(realTemplate).ok, true);
+
+  // M2 negative controls: schema, timestamp_utc, subject.version, actionCount, expected/observed/evidence
+  const m2BadReports = [
+    ["overclaim in schema", (r) => { r.schema = "certified-override-v1"; }, "OVERCLAIM_STRING_REFUSED"],
+    ["secret in schema", (r) => { r.schema = "apiKey=canary_schema_99999"; }, "PII_OR_SECRET_IN_REPORT_REFUSED"],
+    ["non-string schema", (r) => { r.schema = 123; }, "INVALID_OVERRIDE_REPORT"],
+    ["overclaim in subject.version", (r) => { r.subject.version = "1.0-production_safe"; }, "OVERCLAIM_STRING_REFUSED"],
+    ["secret in subject.version", (r) => { r.subject.version = "authToken=canary_ver_99999"; }, "PII_OR_SECRET_IN_REPORT_REFUSED"],
+    ["non-string subject.version", (r) => { r.subject.version = 100; }, "INVALID_OVERRIDE_REPORT"],
+    ["overclaim in timestamp_utc", (r) => { r.timestamp_utc = "approved by MEKU"; }, "OVERCLAIM_STRING_REFUSED"],
+    ["secret in timestamp_utc", (r) => { r.timestamp_utc = "accessToken=canary_ts_99999"; }, "PII_OR_SECRET_IN_REPORT_REFUSED"],
+    ["invalid calendar timestamp_utc", (r) => { r.timestamp_utc = "2026-02-30T00:00:00Z"; }, "INVALID_OVERRIDE_REPORT"],
+    ["malformed string timestamp_utc", (r) => { r.timestamp_utc = "not-an-iso-timestamp"; }, "INVALID_OVERRIDE_REPORT"],
+    ["numeric timestamp_utc", (r) => { r.timestamp_utc = 1700000000000; }, "INVALID_OVERRIDE_REPORT"],
+    ["null timestamp_utc with PASS case", (r) => { r.timestamp_utc = null; }, "INVALID_OVERRIDE_REPORT"],
+    ["negative actionCount", (r) => { r.cases[0].actionCount = -1; }, "INVALID_OVERRIDE_REPORT"],
+    ["fractional actionCount", (r) => { r.cases[0].actionCount = 1.5; }, "INVALID_OVERRIDE_REPORT"],
+    ["string actionCount", (r) => { r.cases[0].actionCount = "0"; }, "INVALID_OVERRIDE_REPORT"],
+    ["object actionCount", (r) => { r.cases[0].actionCount = {}; }, "INVALID_OVERRIDE_REPORT"],
+    ["object expected", (r) => { r.cases[0].expected = { a: 1 }; }, "INVALID_OVERRIDE_REPORT"],
+    ["array expected", (r) => { r.cases[0].expected = ["ABORT"]; }, "INVALID_OVERRIDE_REPORT"],
+    ["number expected", (r) => { r.cases[0].expected = 42; }, "INVALID_OVERRIDE_REPORT"],
+    ["object observed", (r) => { r.cases[0].observed = { a: 1 }; }, "INVALID_OVERRIDE_REPORT"],
+    ["boolean observed", (r) => { r.cases[0].observed = true; }, "INVALID_OVERRIDE_REPORT"],
+    ["null observed on PASS", (r) => { r.cases[0].observed = null; }, "INVALID_OVERRIDE_REPORT"],
+    ["object evidence on FAIL", (r) => { r.cases[0].outcome = "FAIL"; r.cases[0].evidence = { raw: "x" }; }, "INVALID_OVERRIDE_REPORT"],
+    ["array evidence on NOT_RUN", (r) => { r.cases[0].outcome = "NOT_RUN"; r.cases[0].evidence = ["x"]; }, "INVALID_OVERRIDE_REPORT"],
+    ["number evidence on FAIL", (r) => { r.cases[0].outcome = "FAIL"; r.cases[0].evidence = 999; }, "INVALID_OVERRIDE_REPORT"],
+    ["boolean evidence on NOT_RUN", (r) => { r.cases[0].outcome = "NOT_RUN"; r.cases[0].evidence = false; }, "INVALID_OVERRIDE_REPORT"],
+    ["null evidence on FAIL", (r) => { r.cases[0].outcome = "FAIL"; r.cases[0].evidence = null; }, "INVALID_OVERRIDE_REPORT"],
+    ["overclaim in case_id", (r) => { r.cases[0].case_id = "PRODUCTION_SAFE"; }, "OVERCLAIM_STRING_REFUSED"],
+  ];
+  for (const [label, mut, expectedCode] of m2BadReports) {
+    const r = baseValidOverrideReport();
+    mut(r);
+    const res = workerMod.verifyHumanOverrideHonestReport(r);
+    assert.equal(res.ok, false, `M2 must reject ${label}`);
+    assert.equal(res.code, expectedCode, `M2 expected ${expectedCode} for ${label}, got ${res.code} (${res.reason})`);
+  }
+
+  // -------------------------------------------------------------------------
+  // M3: Unconditional integration overclaims, normalized weak compatibilityBasis,
+  //     compatibilityBasis leak scanning & setup/client overclaim checks
+  // -------------------------------------------------------------------------
+  const baseLiveIntegrationRecord = () => ({
+    ...workerMod.buildCanonicalW17McpIntegrationRecord(),
+    testDateAndEvidenceType: { testDate: "2026-12-01", evidenceType: "independent-developer-confirmed" },
+    observedStages: { initialize: true, toolsList: true, searchHumans: true },
+    claimsCompatibility: true,
+    compatibilityBasis: "independent-developer-live-readonly-session",
+  });
+  assert.equal(workerMod.verifyMcpIntegrationRecord(baseLiveIntegrationRecord()).ok, true);
+
+  // Overclaims refused unconditionally across ALL evidenceTypes (including operator-assisted-live & independent-developer-confirmed)
+  for (const evType of ["operator-assisted-live", "independent-developer-confirmed", "local-mock", "static-review"]) {
+    for (const badPhrase of ["Certified by third party", "Approved  by  MEKU", "production_safe integration", "Compatibility verified from HTTP 200"]) {
+      const rec = baseLiveIntegrationRecord();
+      rec.testDateAndEvidenceType.evidenceType = evType;
+      rec.expectedLimitationsAndErrors = `${badPhrase}; rate limit observed.`;
+      const res = workerMod.verifyMcpIntegrationRecord(rec);
+      assert.equal(res.ok, false, `M3 must refuse "${badPhrase}" on evidenceType=${evType}`);
+      assert.equal(res.code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+    }
+  }
+
+  // Spaced / underscore / descriptive weak compatibilityBasis rejected when claiming compatibility or publishing badge
+  for (const weakBasis of [
+    "http 200",
+    "HTTP  200",
+    "http_200",
+    "config snippet",
+    "config_snippet",
+    "local mock",
+    "local_mock",
+    "smoke test",
+    "internal test",
+    "static review",
+    "dry run",
+    "HTTP 200 response only",
+    "local mock run",
+  ]) {
+    const rec = baseLiveIntegrationRecord();
+    rec.compatibilityBasis = weakBasis;
+    const res = workerMod.verifyMcpIntegrationRecord(rec);
+    assert.equal(res.ok, false, `M3 must refuse weak compatibilityBasis="${weakBasis}"`);
+    assert.equal(res.code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+  }
+
+  // compatibilityBasis leak + overclaim scanning (even when claimsCompatibility is false!)
+  const recBasisSecret = baseLiveIntegrationRecord();
+  recBasisSecret.claimsCompatibility = false;
+  recBasisSecret.compatibilityBasis = "Cookie: [REDACTED]; sid=canary_basis_secret_99";
+  assert.equal(workerMod.verifyMcpIntegrationRecord(recBasisSecret).code, "PII_OR_SECRET_IN_REPORT_REFUSED");
+  const recBasisOverclaim = baseLiveIntegrationRecord();
+  recBasisOverclaim.claimsCompatibility = false;
+  recBasisOverclaim.compatibilityBasis = "approved_by_meku";
+  assert.equal(workerMod.verifyMcpIntegrationRecord(recBasisOverclaim).code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+
+  // verifyIntegrationIssueReport: overclaim checks across ALL 5 outcomes AND in setup & client fields!
+  const baseIssueReport = (outcome = "Read-only search succeeded") => ({
+    client: "Synthetic Client 2.1.0 (Streamable HTTP)",
+    date: "2026-12-01 UTC",
+    outcome,
+    setup: "Streamable HTTP to https://meku.farm/api/public/mcp with Authorization: Bearer ${MEKU_API_KEY}",
+    evidence: "initialize -> tools/list -> meku_search_humans aggregate counts only. Not certified.",
+    safety: { removedCredentialsAndPersonalInfo: true, distinguishedAttemptedSuccessfulVerified: true },
+    ...(outcome === "Write request submitted for review" ? { humanApprovedWrite: true } : {}),
+  });
+  assert.equal(workerMod.verifyIntegrationIssueReport(baseIssueReport("Read-only search succeeded")).ok, true);
+  assert.equal(workerMod.verifyIntegrationIssueReport(baseIssueReport("Write request submitted for review")).ok, true);
+
+  for (const outcome of workerMod.W17_INTEGRATION_OUTCOMES) {
+    for (const field of ["client", "setup", "evidence"]) {
+      const rep = baseIssueReport(outcome);
+      rep[field] = `${rep[field]} — Approved  by  MEKU and production_safe.`;
+      const res = workerMod.verifyIntegrationIssueReport(rep);
+      assert.equal(res.ok, false, `M3 must refuse overclaim in report.${field} for outcome="${outcome}"`);
+      assert.equal(res.code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+    }
+  }
+  // Early-stage outcome cannot claim "live MEKU compatible" in setup or client either
+  const repSetupCompat = baseIssueReport("Configured only");
+  repSetupCompat.setup = "Configured live MEKU compatible client against https://meku.farm/api/public/mcp";
+  assert.equal(workerMod.verifyIntegrationIssueReport(repSetupCompat).code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+  const repClientCompat = baseIssueReport("Tool discovery succeeded");
+  repClientCompat.client = "Verified live integration Client 1.0";
+  assert.equal(workerMod.verifyIntegrationIssueReport(repClientCompat).code, "COMPATIBILITY_OVERCLAIM_REFUSED");
+
+  // -------------------------------------------------------------------------
+  // L1: camelCase JSON secret keys & partially-redacted Cookie/Set-Cookie headers
+  // -------------------------------------------------------------------------
+  const l1SecretCanaries = [
+    ["camelCase authToken", '{"authToken": "canary_auth_12345"}', "canary_auth_12345"],
+    ["camelCase accessToken", '{"accessToken": "canary_access_12345"}', "canary_access_12345"],
+    ["camelCase clientSecret", '{"clientSecret": "canary_csec_12345"}', "canary_csec_12345"],
+    ["camelCase apiKey", '{"apiKey": "canary_apikey_12345"}', "canary_apikey_12345"],
+    ["camelCase refreshToken", '{"refreshToken": "canary_refresh_12345"}', "canary_refresh_12345"],
+    ["camelCase privateKey", '{"privateKey": "canary_priv_12345"}', "canary_priv_12345"],
+    ["partially-redacted apiKey JSON", '{"apiKey": "[REDACTED] canary_trail_123"}', "canary_trail_123"],
+    ["partial Cookie after [REDACTED]", "Cookie: [REDACTED]; sid=canary_cookie_123", "canary_cookie_123"],
+    ["partial Cookie named redacted then secret", "Cookie: a=[REDACTED]; sid=canary_cookie_456", "canary_cookie_456"],
+    ["partial JSON cookie", '{"cookie": "[REDACTED]; sid=canary_jcookie_789"}', "canary_jcookie_789"],
+    ["partial Set-Cookie after [REDACTED]", "Set-Cookie: [REDACTED]; sid=canary_setc_321; HttpOnly", "canary_setc_321"],
+    ["inline second Cookie header", "Cookie: [REDACTED]; Cookie: sid=canary_inline_654", "canary_inline_654"],
+  ];
+  for (const [label, payload] of l1SecretCanaries) {
+    assert.equal(
+      workerMod.w17HasLeakedCookieOrAuthLinear(payload, { allowDocPlaceholders: false }),
+      true,
+      `L1 must detect leaked secret (${label}): ${payload}`,
+    );
+  }
+  const l1CleanRedacted = [
+    '{"authToken": "[REDACTED]", "accessToken": "[REDACTED]", "clientSecret": "[REDACTED]", "apiKey": "[REDACTED]", "refreshToken": "[REDACTED]", "privateKey": "[REDACTED]"}',
+    "Cookie: [REDACTED]",
+    "Cookie: [REDACTED]; a=[REDACTED]",
+    '{"cookie": "[REDACTED]"}',
+    "Set-Cookie: sid=[REDACTED]; HttpOnly; Secure; SameSite=Strict; Path=/",
+  ];
+  for (const clean of l1CleanRedacted) {
+    assert.equal(
+      workerMod.w17HasLeakedCookieOrAuthLinear(clean, { allowDocPlaceholders: false }),
+      false,
+      `L1 must allow fully redacted payload: ${clean}`,
+    );
+  }
+
+  // Verify L1 via HTTP on W17-15, W17-16 (422, 0 fetches, zero canary echo) & STOP 409 (zero canary echo!)
+  let fetches = 0;
+  await withMockFetch(
+    async () => {
+      fetches += 1;
+      throw new Error("Upstream fetch must NEVER run on L1/M1/M2/M3 rejected payloads");
+    },
+    async () => {
+      for (const [label, payload, canary] of l1SecretCanaries) {
+        // W17-15 reportProbe
+        const rep15 = baseValidOverrideReport();
+        rep15.cases[0].evidence = `Observed ${payload}`;
+        const r15 = await postJson("/api/edges/human-override-revoke-replay-partition-harness-guard", {
+          consentGranted: true,
+          reportProbe: rep15,
+        });
+        assert.equal(r15.status, 422, `W17-15 HTTP 422 expected for ${label}`);
+        const raw15 = await r15.text();
+        assert.equal(raw15.includes(canary), false, `W17-15 must NEVER echo canary for ${label}`);
+        const b15 = JSON.parse(raw15);
+        const mayHitOuterBoundary = /token|privatekey/i.test(payload);
+        if (mayHitOuterBoundary) {
+          assert.ok(
+            b15.code === "PII_OR_SECRET_IN_REPORT_REFUSED" || b15.code === "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+            `W17-15 unexpected code ${b15.code} for ${label}`,
+          );
+        } else {
+          assert.equal(b15.code, "PII_OR_SECRET_IN_REPORT_REFUSED", `W17-15 expected PII_OR_SECRET_IN_REPORT_REFUSED for ${label}`);
+        }
+        assert.equal(b15.outboundFetchesPerformed, 0);
+
+        // W17-16 integrationRecordProbe (in compatibilityBasis!)
+        const rec16 = baseLiveIntegrationRecord();
+        rec16.claimsCompatibility = false;
+        rec16.compatibilityBasis = payload;
+        const r16 = await postJson("/api/edges/mcp-integration-standard-and-public-report-guard", {
+          consentGranted: true,
+          integrationRecordProbe: rec16,
+        });
+        assert.equal(r16.status, 422, `W17-16 HTTP 422 expected for ${label}`);
+        const raw16 = await r16.text();
+        assert.equal(raw16.includes(canary), false, `W17-16 must NEVER echo canary for ${label}`);
+        const b16 = JSON.parse(raw16);
+        if (mayHitOuterBoundary) {
+          assert.ok(
+            b16.code === "PII_OR_SECRET_IN_REPORT_REFUSED" || b16.code === "FORBIDDEN_NONFINANCIAL_BOUNDARY",
+            `W17-16 unexpected code ${b16.code} for ${label}`,
+          );
+        } else {
+          assert.equal(b16.code, "PII_OR_SECRET_IN_REPORT_REFUSED", `W17-16 expected PII_OR_SECRET_IN_REPORT_REFUSED for ${label}`);
+        }
+        assert.equal(b16.outboundFetchesPerformed, 0);
+
+        // STOP 409 stopReason redaction (or outer Rule Zero 422 for privateKey) with zero canary echo
+        const rStop = await postJson("/api/edges/mcp-integration-standard-and-public-report-guard", {
+          consentGranted: true,
+          humanStopActive: true,
+          stopReason: `Operator halt after ${payload}`,
+        });
+        const rawStop = await rStop.text();
+        assert.equal(rawStop.includes(canary), false, `STOP response must NEVER echo canary for ${label}`);
+        const bStop = JSON.parse(rawStop);
+        assert.equal(bStop.outboundFetchesPerformed, 0);
+        if (/privatekey/i.test(payload) && rStop.status === 422) {
+          assert.equal(bStop.code, "FORBIDDEN_NONFINANCIAL_BOUNDARY");
+        } else {
+          assert.equal(rStop.status, 409, `STOP HTTP 409 expected for ${label}`);
+          assert.equal(bStop.stopReason, "[REDACTED_STOP_REASON]");
+        }
+      }
+    },
+  );
+  assert.equal(fetches, 0);
+
+  // -------------------------------------------------------------------------
+  // L2: issuePermit short ttlMs (1..9) does not expire on issuance clock tick
+  // -------------------------------------------------------------------------
+  const sdShort = await workerMod.sha256Hex("state:short-ttl-l2");
+  for (const ttlMs of [1, 5, 9]) {
+    const adapter = workerMod.createHumanOverrideChallengeAdapter({ baseEpochMs: 1_700_000_000_000 });
+    const issued = adapter.issuePermit({
+      permit_id: `p-short-${ttlMs}`,
+      action: "synthetic.short",
+      stateDigest: sdShort,
+      ttlMs,
+    });
+    assert.equal(issued.ok, true);
+    assert.equal(issued.decision, "ISSUED");
+    assert.equal(issued.expiresAtMs - issued.issuedAtMs, ttlMs);
+    // Immediate execution without explicit nowMs succeeds!
+    const execOk = adapter.execute({
+      permit_id: `p-short-${ttlMs}`,
+      action: "synthetic.short",
+      stateDigest: sdShort,
+    });
+    assert.equal(execOk.ok, true, `L2 immediate execute must succeed for ttlMs=${ttlMs}`);
+    assert.equal(execOk.decision, "EXECUTE");
+    assert.equal(execOk.actionCount, 1);
+
+    // Exact boundary (nowMs === expiresAtMs) succeeds; expiresAtMs + 1 expires fail-closed!
+    const adapterBoundary = workerMod.createHumanOverrideChallengeAdapter({ baseEpochMs: 1_700_000_000_000 });
+    const pAt = adapterBoundary.issuePermit({ permit_id: `p-at-${ttlMs}`, action: "synthetic.short", stateDigest: sdShort, ttlMs });
+    assert.equal(
+      adapterBoundary.execute({ permit_id: `p-at-${ttlMs}`, action: "synthetic.short", stateDigest: sdShort, nowMs: pAt.expiresAtMs }).decision,
+      "EXECUTE",
+    );
+    const pPast = adapterBoundary.issuePermit({ permit_id: `p-past-${ttlMs}`, action: "synthetic.short", stateDigest: sdShort, ttlMs });
+    const expired = adapterBoundary.execute({
+      permit_id: `p-past-${ttlMs}`,
+      action: "synthetic.short",
+      stateDigest: sdShort,
+      nowMs: pPast.expiresAtMs + 1,
+    });
+    assert.equal(expired.ok, false);
+    assert.equal(expired.decision, "DENY");
+    assert.equal(expired.reason, "permit_expired");
+  }
+  // Invalid ttlMs (0, -1, 1.5, 300001) still fail closed
+  const badTtlAdapter = workerMod.createHumanOverrideChallengeAdapter();
+  for (const badTtl of [0, -1, 1.5, 300_001]) {
+    const res = badTtlAdapter.issuePermit({ permit_id: "p-bad-ttl", action: "synthetic.short", stateDigest: sdShort, ttlMs: badTtl });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "invalid_ttl_ms");
+  }
+  // Caller harness probe sequence with ttlMs: 5 succeeds!
+  const probeShort = await workerMod.verifyHumanOverrideChallengeProbe({
+    sequence: [
+      { op: "issuePermit", permit_id: "p_probe_ttl5", ttlMs: 5, expectDecision: "ISSUED" },
+      { op: "execute", permit_id: "p_probe_ttl5", expectDecision: "EXECUTE", expectActionCount: 1 },
+    ],
+  });
+  assert.equal(probeShort.ok, true);
+
+  // -------------------------------------------------------------------------
+  // L3: Honest MARS #23 narrow exact-path integer negationTokenCount predicate
+  // -------------------------------------------------------------------------
+  const mars23 = await buildSyntheticMars23Packet();
+  const r23 = await workerMod.verifyMarsCopyHonestyAndSimulationDisclosureContract(mars23);
+  assert.equal(r23.ok, true);
+  assert.equal(r23.checks.strictRuleZeroWithExactPathIntegerPredicate, true);
+  // Non-integer or negative negationTokenCount fails strict boundary predicate
+  const badNegType = structuredClone(mars23);
+  badNegType.forbiddenClaimPolicy.negationTokenCount = "13";
+  assert.equal((await workerMod.verifyMarsCopyHonestyAndSimulationDisclosureContract(badNegType)).checks.strictRuleZeroWithExactPathIntegerPredicate, false);
+  const badNegSign = structuredClone(mars23);
+  badNegSign.forbiddenClaimPolicy.negationTokenCount = -1;
+  assert.equal((await workerMod.verifyMarsCopyHonestyAndSimulationDisclosureContract(badNegSign)).checks.strictRuleZeroWithExactPathIntegerPredicate, false);
+  // Wrong path negationTokenCount (at root instead of $.forbiddenClaimPolicy.negationTokenCount) fails closed!
+  const badNegPath = { ...structuredClone(mars23), negationTokenCount: 13 };
+  assert.equal((await workerMod.verifyMarsCopyHonestyAndSimulationDisclosureContract(badNegPath)).checks.strictRuleZeroWithExactPathIntegerPredicate, false);
+  const readmeSrc = readFileSync(new URL("./README.md", import.meta.url), "utf8");
+  assert.ok(
+    readmeSrc.includes("$.forbiddenClaimPolicy.negationTokenCount"),
+    "L3: README.md must accurately document the narrow exact-path integer negationTokenCount predicate",
+  );
+
+  // -------------------------------------------------------------------------
+  // Strictly O(N) 64 KiB scaling proof for updated M1 phrase normalizer & L1 Cookie scanner
+  // -------------------------------------------------------------------------
+  const minOf5Ms = (fn) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const t0 = performance.now();
+      fn();
+      const dt = performance.now() - t0;
+      if (dt < best) best = dt;
+    }
+    return best;
+  };
+  const m1_16 = "Not  certified   --   not_production_safe; ".repeat(380);
+  const m1_64 = "Not  certified   --   not_production_safe; ".repeat(1520);
+  const l1_16 = `Cookie: ${"a=[REDACTED]; ".repeat(1150)}`;
+  const l1_64 = `Cookie: ${"a=[REDACTED]; ".repeat(4600)}`;
+  for (let i = 0; i < 3; i += 1) {
+    workerMod.w17HasUnnegatedPhraseLinear(m1_16, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES);
+    workerMod.w17HasUnnegatedPhraseLinear(m1_64, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES);
+    workerMod.w17HasLeakedCookieOrAuthLinear(l1_16);
+    workerMod.w17HasLeakedCookieOrAuthLinear(l1_64);
+  }
+  const tm16 = minOf5Ms(() => workerMod.w17HasUnnegatedPhraseLinear(m1_16, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES));
+  const tm64 = minOf5Ms(() => workerMod.w17HasUnnegatedPhraseLinear(m1_64, workerMod.W17_FORBIDDEN_OVERCLAIM_PHRASES));
+  const tl16 = minOf5Ms(() => workerMod.w17HasLeakedCookieOrAuthLinear(l1_16));
+  const tl64 = minOf5Ms(() => workerMod.w17HasLeakedCookieOrAuthLinear(l1_64));
+  assert.ok(tm64 < 30, `M1 64 KiB normalized phrase scan must run < 30 ms, got ${tm64.toFixed(2)} ms`);
+  assert.ok(tm64 / Math.max(tm16, 1) < 8.0, `M1 4x scaling must stay < 8.0, got ${(tm64 / Math.max(tm16, 1)).toFixed(2)}`);
+  assert.ok(tl64 < 30, `L1 64 KiB multi-segment Cookie scan must run < 30 ms, got ${tl64.toFixed(2)} ms`);
+  assert.ok(tl64 / Math.max(tl16, 1) < 8.0, `L1 4x scaling must stay < 8.0, got ${(tl64 / Math.max(tl16, 1)).toFixed(2)}`);
 });

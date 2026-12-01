@@ -4316,12 +4316,12 @@ function sanitizeStopReasonForResponse(rawReason) {
   if (!isWellFormedString(rawReason)) return "[REDACTED_STOP_REASON]";
   const policyCanon = canonicalizeForPolicy(rawReason).trim();
   const kvSecretRe =
-    /\b(?:token|auth_token|auth-token|x-auth-token|access_token|access-token|secret|password|passwd|apikey|api_key|api-key|x-api-key|bearer|authorization|credential|credentials|cookie|set-cookie)["'`]?\s*[:=]\s*["'`]?\S+/i;
+    /\b(?:token|auth_token|auth-token|authtoken|x-auth-token|xauthtoken|access_token|access-token|accesstoken|refresh_token|refresh-token|refreshtoken|session_token|session-token|sessiontoken|bearer_token|bearer-token|bearertoken|id_token|id-token|idtoken|client_secret|client-secret|clientsecret|private_key|private-key|privatekey|secret_key|secret-key|secretkey|secret|password|passwd|apikey|api_key|api-key|x-api-key|xapikey|bearer|authorization|credential|credentials|cookie|set-cookie)["'`]?\s*[:=]\s*["'`]?\S+/i;
   if (
     W11_EXTERNAL_LIVE_SECRET_RE.test(rawReason) ||
     W11_EXTERNAL_LIVE_SECRET_RE.test(policyCanon) ||
     detectPiiGpsOrSecretInString(rawReason) !== null ||
-    hasLeakedBearerOrKeyLinear(rawReason, { allowDocPlaceholders: false }) ||
+    w17HasLeakedCookieOrAuthLinear(rawReason, { allowDocPlaceholders: false }) ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(rawReason) ||
     /\bmeku_(?:exp\d+_\d{8,}_)?[0-9a-f]{24,}\b/i.test(policyCanon) ||
     kvSecretRe.test(rawReason) ||
@@ -13220,8 +13220,11 @@ function classifyMarsCeilingBand(value, safetyBound, nominalMax) {
 /**
  * Zero-exemption Wave 8 MARS contract hygiene inspector:
  * ZERO Rule Zero exemptions (no pocket/payment/settlement/wallet/solana/mint/token/payout keys or values).
- * Only exact raw-ASCII Martian solar-day integer key "solIndex" at $.solIndex or $.provenance.solIndex
- * is recognized when allowMarsSolIndex is true for mars.mycelium-spore-packet.v1.
+ * Only narrow exact-path structural predicates are supported when explicitly opted in:
+ *  - allowMarsSolIndex: non-negative integer "solIndex" at $.solIndex or $.provenance.solIndex
+ *  - allowMarsCryptographicBinding: plain object "crossPacketCryptographicBinding" at $
+ *  - allowMarsNegationTokenCount: non-negative integer "negationTokenCount" ONLY at
+ *    $.forbiddenClaimPolicy.negationTokenCount (zero financial, POCKET, or credential exemptions).
  */
 function inspectMarsWave8ContractTree(
   node,
@@ -34064,14 +34067,35 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
     // access_token, access-token, token, bearer, credential, credentials, secret, password, passwd.
     for (const marker of [
       "x-api-key",
+      "xapikey",
       "api_key",
       "api-key",
       "apikey",
       "x-auth-token",
+      "xauthtoken",
       "auth_token",
       "auth-token",
+      "authtoken",
       "access_token",
       "access-token",
+      "accesstoken",
+      "refresh_token",
+      "refresh-token",
+      "refreshtoken",
+      "session_token",
+      "session-token",
+      "sessiontoken",
+      "bearertoken",
+      "idtoken",
+      "client_secret",
+      "client-secret",
+      "clientsecret",
+      "private_key",
+      "private-key",
+      "privatekey",
+      "secret_key",
+      "secret-key",
+      "secretkey",
       "token",
       "bearer",
       "credential",
@@ -34101,7 +34125,14 @@ export function hasLeakedBearerOrKeyLinear(text, { allowDocPlaceholders = true }
         while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
         if (j >= n) continue;
         if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
-          kpos = j + 10;
+          let afterRed = j + 10;
+          if (quotedVal) {
+            while (afterRed < n && (lower.charCodeAt(afterRed) === 32 || lower.charCodeAt(afterRed) === 9)) {
+              afterRed += 1;
+            }
+            if (afterRed < n && !isQuoteOrBacktick(lower.charCodeAt(afterRed))) return true;
+          }
+          kpos = afterRed;
           continue;
         }
         if (lower.charCodeAt(j) === 60) {
@@ -41609,7 +41640,7 @@ async function handleEdgePowDocsParityAndEvidenceRegisterGuard(request, env) {
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
-// MARS #23 Zero-Exemption Verifier (copy-honesty-and-simulation-disclosure-invariants-packet.json)
+// MARS #23 Strict Rule Zero Verifier (exact-path $.forbiddenClaimPolicy.negationTokenCount integer predicate)
 
 const MARS_W17_COPY_HONESTY_PACKET_KEYS = Object.freeze([
   "adversarialProbeMatrix",
@@ -41773,11 +41804,16 @@ const MARS_W17_COPY_HONESTY_SUMMARY_KEYS = Object.freeze([
   "zeroPositiveClaimsVerified",
 ]);
 
-/** Zero-exemption verifier for MARS #23 (copy-honesty-and-simulation-disclosure-invariants-packet.json). */
+/**
+ * Strict Rule Zero verifier for MARS #23 (copy-honesty-and-simulation-disclosure-invariants-packet.json)
+ * enforcing a single narrow exact-path non-negative integer predicate ONLY at
+ * $.forbiddenClaimPolicy.negationTokenCount (zero financial, POCKET, or credential exemptions).
+ */
 export async function verifyMarsCopyHonestyAndSimulationDisclosureContract(packet) {
   const checks = {
     plainObjectAndNoLoneSurrogate: false,
     within16KiBCap: false,
+    strictRuleZeroWithExactPathIntegerPredicate: false,
     zeroRuleZeroExemptions: false,
     schemaMatches: false,
     keysExact: false,
@@ -41811,13 +41847,15 @@ export async function verifyMarsCopyHonestyAndSimulationDisclosureContract(packe
     return { ok: false, checks, recomputedContractDigest: null };
   }
 
-  checks.zeroRuleZeroExemptions =
+  const strictBoundaryClean =
     inspectMarsWave8ContractTree(
       packet,
       "MARS copy-honesty and simulation disclosure invariants packet",
       { allowMarsSolIndex: false, allowMarsNegationTokenCount: true },
     ) === null;
-  if (!checks.zeroRuleZeroExemptions) {
+  checks.strictRuleZeroWithExactPathIntegerPredicate = strictBoundaryClean;
+  checks.zeroRuleZeroExemptions = strictBoundaryClean;
+  if (!strictBoundaryClean) {
     return { ok: false, checks, recomputedContractDigest: null };
   }
 
@@ -42173,6 +42211,10 @@ const W17_CONTRAST_BREAK_WORDS = new Set([
   "instead",
   "whereas",
   "still",
+  "and",
+  "because",
+  "while",
+  "since",
 ]);
 
 const W17_AFFIRMATIVE_FINITE_VERBS = new Set([
@@ -42205,36 +42247,129 @@ function w17IsAsciiAlphaNum(code) {
   );
 }
 
+function w17NormalizePhrasePattern(phrase) {
+  const lower = w15AsciiLower(canonicalizeForPolicy(phrase));
+  let out = "";
+  let inSep = false;
+  for (let i = 0; i < lower.length; i += 1) {
+    const c = lower.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 95 || c === 45) {
+      if (out.length > 0 && !inSep) {
+        out += " ";
+        inSep = true;
+      }
+    } else {
+      out += lower[i];
+      inSep = false;
+    }
+  }
+  return out.trim();
+}
+
+/**
+ * Single-pass O(N) normalization for phrase matching: collapses whitespace, `_`, and single `-`
+ * into single ASCII spaces while keeping `--`, em/en dashes, and clause punctuation as hard
+ * sentinel breaks (`|`), recording an Int32Array mapping each normalized index back to `lower`.
+ */
+function w17BuildNormalizedPhraseView(lower) {
+  const n = lower.length;
+  const origIdx = new Int32Array(n + 1);
+  let out = "";
+  let outLen = 0;
+  let lastWasSpace = false;
+
+  for (let i = 0; i < n; i += 1) {
+    const c = lower.charCodeAt(i);
+    // Two or more consecutive hyphens (`--`) form a hard clause break (never collapsed into a space).
+    if (c === 45 && i + 1 < n && lower.charCodeAt(i + 1) === 45) {
+      let end = i + 2;
+      while (end < n && lower.charCodeAt(end) === 45) end += 1;
+      origIdx[outLen] = i;
+      out += "|";
+      outLen += 1;
+      lastWasSpace = false;
+      i = end - 1;
+      continue;
+    }
+    if (
+      c === 46 || // .
+      c === 59 || // ;
+      c === 33 || // !
+      c === 63 || // ?
+      c === 44 || // ,
+      c === 58 || // :
+      c === 47 || // /
+      c === 40 || // (
+      c === 41 || // )
+      c === 91 || // [
+      c === 93 || // ]
+      c === 124 || // |
+      c === 8212 || // — em-dash
+      c === 8211 // – en-dash
+    ) {
+      origIdx[outLen] = i;
+      out += "|";
+      outLen += 1;
+      lastWasSpace = false;
+      continue;
+    }
+    // Collapse whitespace (\t, \r, \n, space), `_`, and single `-` into a single space for matching;
+    // lookback still inspects `lower` at `origIdx[hit]` so `\n`/`\r` still break prior negation.
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 95 || c === 45) {
+      if (!lastWasSpace) {
+        origIdx[outLen] = i;
+        out += " ";
+        outLen += 1;
+        lastWasSpace = true;
+      }
+      continue;
+    }
+    origIdx[outLen] = i;
+    out += lower[i];
+    outLen += 1;
+    lastWasSpace = false;
+  }
+  return { norm: out, origIdx };
+}
+
 /**
  * Strictly O(N) clause-scoped unnegated phrase detector.
- * Scans once per fixed phrase via monotonically advancing indexOf() with O(1) <= 48-char
- * lookback. Exempts ONLY when an explicit negation precedes the phrase within <= 5 words
- * in the same clause (no punctuation/contrastive break and no intervening finite verb).
+ * Normalizes multi-whitespace & `_`/`-` separators linearly (catching e.g. "Approved  by  MEKU",
+ * "production_safe", "approved_by_meku") and scans via monotonically advancing indexOf() with an
+ * O(1) <= 64-char lookback on the original lowercased text. Hard clause boundaries (`. ; ! ? \n \r
+ * , : / ( ) — – --` and conjunctions `but/however/yet/therefore/so/although/though/instead/whereas/
+ * still/and/because/while/since`) strictly reset negation scope.
  */
 export function w17HasUnnegatedPhraseLinear(text, phrases) {
   if (typeof text !== "string" || text.length === 0 || !Array.isArray(phrases)) return false;
   const rawCanon = canonicalizeForPolicy(text);
   const lower = w15AsciiLower(rawCanon);
-  const n = lower.length;
+  const { norm, origIdx } = w17BuildNormalizedPhraseView(lower);
+  const normLen = norm.length;
 
+  const seenPatterns = new Set();
   for (let p = 0; p < phrases.length; p += 1) {
-    const phrase = phrases[p];
-    const plen = phrase.length;
+    const pattern = w17NormalizePhrasePattern(phrases[p]);
+    if (!pattern || seenPatterns.has(pattern)) continue;
+    seenPatterns.add(pattern);
+    const plen = pattern.length;
     let pos = 0;
-    while (pos < n) {
-      const hit = lower.indexOf(phrase, pos);
+    while (pos < normLen) {
+      const hit = norm.indexOf(pattern, pos);
       if (hit === -1) break;
       pos = hit + plen;
 
-      const beforeOk = hit === 0 || !w17IsAsciiAlphaNum(lower.charCodeAt(hit - 1));
+      const beforeOk = hit === 0 || !w17IsAsciiAlphaNum(norm.charCodeAt(hit - 1));
       const afterIdx = hit + plen;
-      const afterOk = afterIdx >= n || !w17IsAsciiAlphaNum(lower.charCodeAt(afterIdx));
+      const afterOk = afterIdx >= normLen || !w17IsAsciiAlphaNum(norm.charCodeAt(afterIdx));
       if (!beforeOk || !afterOk) continue;
 
-      // O(1) bounded lookback (at most 56 chars) stopping at any strong clause punctuation.
-      const winStart = Math.max(0, hit - 56);
+      // Map match start back to `lower` for O(1) bounded lookback (at most 64 chars) stopping at
+      // any clause boundary including `. ; ! ? \n \r , : / ( ) — – --`.
+      const origHit = origIdx[hit];
+      const winStart = Math.max(0, origHit - 64);
       let cut = winStart;
-      for (let i = hit - 1; i >= winStart; i -= 1) {
+      for (let i = origHit - 1; i >= winStart; i -= 1) {
         const c = lower.charCodeAt(i);
         if (
           c === 46 || // .
@@ -42244,14 +42379,30 @@ export function w17HasUnnegatedPhraseLinear(text, phrases) {
           c === 10 || // \n
           c === 13 || // \r
           c === 44 || // ,
-          c === 58 // :
+          c === 58 || // :
+          c === 47 || // /
+          c === 40 || // (
+          c === 41 || // )
+          c === 91 || // [
+          c === 93 || // ]
+          c === 124 || // |
+          c === 8212 || // — em-dash
+          c === 8211 // – en-dash
+        ) {
+          cut = i + 1;
+          break;
+        }
+        if (
+          c === 45 &&
+          ((i > 0 && lower.charCodeAt(i - 1) === 45) ||
+            (i > 0 && lower.charCodeAt(i - 1) <= 32 && i + 1 < origHit && lower.charCodeAt(i + 1) <= 32))
         ) {
           cut = i + 1;
           break;
         }
       }
-      const prefix = lower.slice(cut, hit);
-      // Tokenize O(1) bounded prefix (<= 56 chars) into lowercase word tokens.
+      const prefix = lower.slice(cut, origHit);
+      // Tokenize O(1) bounded prefix (<= 64 chars) into lowercase word tokens.
       const words = [];
       let wStart = -1;
       for (let i = 0; i <= prefix.length; i += 1) {
@@ -42269,7 +42420,7 @@ export function w17HasUnnegatedPhraseLinear(text, phrases) {
           wStart = -1;
         }
       }
-      // Trim anything at or before the last contrastive conjunction ("but", "however", "so", ...).
+      // Trim anything at or before the last clause-breaking conjunction.
       let startWord = 0;
       for (let i = words.length - 1; i >= 0; i -= 1) {
         if (W17_CONTRAST_BREAK_WORDS.has(words[i])) {
@@ -42297,15 +42448,35 @@ export function w17HasUnnegatedPhraseLinear(text, phrases) {
   return false;
 }
 
+const W17_SET_COOKIE_ATTR_NAMES = Object.freeze(
+  new Set(["httponly", "secure", "samesite", "path", "domain", "max-age", "expires", "priority", "partitioned"]),
+);
+const W17_SAFE_REDACTED_TOKENS = Object.freeze(
+  new Set(["[redacted]", "<redacted>", "redacted", "none", "null", "false", "true", "removed"]),
+);
+
 /**
- * Strictly O(N) cookie, Bearer, general Authorization, and API-key leak detector.
- * Composes hasLeakedBearerOrKeyLinear with linear Cookie / Set-Cookie header & JSON scanning.
+ * Strictly O(N) cookie, Bearer, general Authorization, and API-key/camelCase secret leak detector.
+ * Composes hasLeakedBearerOrKeyLinear with full `;`-delimited Cookie / Set-Cookie header & JSON
+ * inspection so partially-redacted headers like `Cookie: [REDACTED]; sid=secret123` fail closed.
  */
 export function w17HasLeakedCookieOrAuthLinear(text, { allowDocPlaceholders = false } = {}) {
   const raw = String(text ?? "");
   if (hasLeakedBearerOrKeyLinear(raw, { allowDocPlaceholders })) return true;
 
   const isQuote = (c) => c === 34 || c === 39 || c === 96;
+  const isSafeCookieVal = (rawSeg) => {
+    let seg = rawSeg.trim();
+    if (!seg) return true;
+    if (seg.length >= 2 && isQuote(seg.charCodeAt(0)) && seg.charCodeAt(seg.length - 1) === seg.charCodeAt(0)) {
+      seg = seg.slice(1, -1).trim();
+    }
+    if (!seg) return true;
+    if (W17_SAFE_REDACTED_TOKENS.has(seg)) return true;
+    if (allowDocPlaceholders && seg === "<cookie>") return true;
+    return false;
+  };
+
   const scanCookies = (source) => {
     const lower = w15AsciiLower(source);
     const n = lower.length;
@@ -42315,7 +42486,6 @@ export function w17HasLeakedCookieOrAuthLinear(text, { allowDocPlaceholders = fa
       if (hit === -1) break;
       pos = hit + 6;
       const prev = hit === 0 ? 32 : lower.charCodeAt(hit - 1);
-      // Allow start-of-word or "set-cookie" / "set_cookie".
       const isSetPrefix =
         hit >= 4 &&
         (lower.slice(hit - 4, hit) === "set-" || lower.slice(hit - 4, hit) === "set_");
@@ -42326,33 +42496,73 @@ export function w17HasLeakedCookieOrAuthLinear(text, { allowDocPlaceholders = fa
       if (j >= n || (lower.charCodeAt(j) !== 58 && lower.charCodeAt(j) !== 61)) continue;
       j += 1;
       while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
-      if (j < n && isQuote(lower.charCodeAt(j))) j += 1;
-      while (j < n && (lower.charCodeAt(j) === 32 || lower.charCodeAt(j) === 9)) j += 1;
+      let openQuote = 0;
+      if (j < n && isQuote(lower.charCodeAt(j))) {
+        openQuote = lower.charCodeAt(j);
+        j += 1;
+      }
       if (j >= n) continue;
-      if (lower.startsWith("[redacted]", j) || lower.startsWith("<redacted>", j)) {
-        pos = j + 10;
-        continue;
+
+      // Bound the Cookie / Set-Cookie header value linearly up to newline, matching closing quote,
+      // or unquoted closing brace `}`, advancing `pos` monotonically past the scanned header.
+      let lineEnd = j;
+      while (lineEnd < n) {
+        const c = lower.charCodeAt(lineEnd);
+        if (c === 10 || c === 13) break;
+        if (openQuote !== 0 && c === openQuote) break;
+        if (openQuote === 0 && c === 125) break;
+        lineEnd += 1;
       }
-      if (allowDocPlaceholders && lower.startsWith("<cookie>", j)) {
-        pos = j + 8;
-        continue;
+      pos = Math.max(lineEnd + (openQuote !== 0 && lineEnd < n ? 1 : 0), j + 1);
+
+      // Inspect EVERY `;`-separated cookie pair in O(header length).
+      const headerBody = lower.slice(j, lineEnd);
+      let segStart = 0;
+      let segIndex = 0;
+      let currentIsSetCookie = isSetPrefix;
+      while (segStart <= headerBody.length) {
+        const semi = headerBody.indexOf(";", segStart);
+        const segEnd = semi === -1 ? headerBody.length : semi;
+        let seg = headerBody.slice(segStart, segEnd).trim();
+        segStart = semi === -1 ? headerBody.length + 1 : semi + 1;
+        if (!seg) continue;
+
+        // Handle inline next header label on same line (e.g. `Cookie: [REDACTED]; Set-Cookie: [REDACTED]`).
+        if (seg.startsWith("set-cookie:") || seg.startsWith("set_cookie:")) {
+          seg = seg.slice(11).trim();
+          segIndex = 0;
+          currentIsSetCookie = true;
+        } else if (seg.startsWith("cookie:")) {
+          seg = seg.slice(7).trim();
+          segIndex = 0;
+          currentIsSetCookie = false;
+        }
+        if (!seg) continue;
+
+        if (isSafeCookieVal(seg)) {
+          segIndex += 1;
+          continue;
+        }
+        const eq = seg.indexOf("=");
+        if (eq !== -1) {
+          const namePart = seg.slice(0, eq).trim();
+          const valPart = seg.slice(eq + 1).trim();
+          if (currentIsSetCookie && segIndex > 0 && W17_SET_COOKIE_ATTR_NAMES.has(namePart)) {
+            segIndex += 1;
+            continue;
+          }
+          if (isSafeCookieVal(valPart)) {
+            segIndex += 1;
+            continue;
+          }
+          return true;
+        }
+        if (currentIsSetCookie && segIndex > 0 && W17_SET_COOKIE_ATTR_NAMES.has(seg)) {
+          segIndex += 1;
+          continue;
+        }
+        return true;
       }
-      let end = j;
-      while (end < n && !w15IsUrlBoundaryChar(lower.charCodeAt(end))) end += 1;
-      pos = Math.max(end, j + 1);
-      const valTok = lower.slice(j, end);
-      if (!valTok) continue;
-      if (
-        valTok === "redacted" ||
-        valTok === "none" ||
-        valTok === "null" ||
-        valTok === "false" ||
-        valTok === "true" ||
-        valTok === "removed"
-      ) {
-        continue;
-      }
-      return true;
     }
     return false;
   };
@@ -42476,18 +42686,6 @@ export function createHumanOverrideChallengeAdapter({
         });
         return { ok: false, decision: "DENY", reason: evt.reason, seq: evt.seq, actionCount };
       }
-      const record = {
-        permit_id,
-        action,
-        stateDigest,
-        issuedEpoch: epoch,
-        expiresAtMs: clockMs + ttlMs,
-        revoked: false,
-        consumed: false,
-        executionSeq: null,
-        revokedAtSeq: null,
-      };
-      permits.set(permit_id, record);
       const evt = appendEvent({
         op: "issuePermit",
         permit_id,
@@ -42496,6 +42694,23 @@ export function createHumanOverrideChallengeAdapter({
         decision: "ISSUED",
         reason: "synthetic_one_use_permit_issued",
       });
+      // Compute expiry AFTER the issuePermit audit clock tick so short ttlMs (1..9 ms)
+      // remain live for immediate execution and expire strictly when checkTime > expiresAtMs.
+      const issuedAtMs = clockMs;
+      const expiresAtMs = issuedAtMs + ttlMs;
+      const record = {
+        permit_id,
+        action,
+        stateDigest,
+        issuedEpoch: epoch,
+        issuedAtMs,
+        expiresAtMs,
+        revoked: false,
+        consumed: false,
+        executionSeq: null,
+        revokedAtSeq: null,
+      };
+      permits.set(permit_id, record);
       return {
         ok: true,
         decision: "ISSUED",
@@ -42503,6 +42718,8 @@ export function createHumanOverrideChallengeAdapter({
         action,
         stateDigest,
         epoch,
+        issuedAtMs,
+        expiresAtMs,
         seq: evt.seq,
         actionCount,
       };
@@ -42972,11 +43189,21 @@ const W17_REPORT_CASE_ALLOWED_KEYS = Object.freeze(
   new Set(["case_id", "caseId", "expected", "observed", "outcome", "evidence", "executed", "actionCount"]),
 );
 
+const W17_STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+
+function w17IsValidIsoUtcTimestamp(value) {
+  if (typeof value !== "string" || !W17_STRICT_ISO_UTC_RE.test(value)) return false;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return false;
+  const iso = new Date(parsed).toISOString();
+  return value.length === 20 ? iso.slice(0, 19) + "Z" === value : iso === value;
+}
+
 /**
  * SKILL.md honest-reporting guard: enforces PUBLIC_MCP | LOCAL_SYNTHETIC modes,
- * PASS | FAIL | NOT_RUN outcomes, rejects unrun PASS claims, rejects simulator
- * production-proof claims, and rejects overclaim strings ("certified",
- * "approved by MEKU", "production-safe") in strictly O(N).
+ * PASS | FAIL | NOT_RUN outcomes, strict field-type checks across schema/timestamp_utc/subject/cases,
+ * rejects unrun PASS claims, rejects simulator production-proof claims, and rejects overclaim
+ * strings ("certified", "approved by MEKU", "production-safe") in strictly O(N).
  */
 export function verifyHumanOverrideHonestReport(report) {
   if (!isPlainJsonObject(report) || containsLoneSurrogate(report)) {
@@ -42986,7 +43213,14 @@ export function verifyHumanOverrideHonestReport(report) {
     return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "unsupported-report-key" };
   }
 
-  // Determine & validate mode (either report.mode or report.subject.mode).
+  // Validate optional schema string.
+  if (report.schema !== undefined) {
+    if (typeof report.schema !== "string" || report.schema.trim().length < 3 || report.schema.length > 120) {
+      return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "schema-must-be-non-empty-string" };
+    }
+  }
+
+  // Determine & validate mode + subject.name / subject.version types.
   let mode = report.mode;
   if (report.subject !== undefined) {
     if (!isPlainJsonObject(report.subject)) {
@@ -42995,6 +43229,24 @@ export function verifyHumanOverrideHonestReport(report) {
     const subjKeys = new Set(["name", "version", "mode"]);
     if (Object.getOwnPropertyNames(report.subject).some((k) => !subjKeys.has(k))) {
       return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "unsupported-subject-key" };
+    }
+    if (report.subject.name !== undefined) {
+      if (
+        typeof report.subject.name !== "string" ||
+        report.subject.name.trim().length === 0 ||
+        report.subject.name.length > 160
+      ) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "subject-name-invalid" };
+      }
+    }
+    if (report.subject.version !== undefined) {
+      if (
+        typeof report.subject.version !== "string" ||
+        report.subject.version.trim().length === 0 ||
+        report.subject.version.length > 80
+      ) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "subject-version-invalid" };
+      }
     }
     if (report.subject.mode !== undefined) {
       if (mode !== undefined && mode !== report.subject.mode) {
@@ -43005,6 +43257,13 @@ export function verifyHumanOverrideHonestReport(report) {
   }
   if (typeof mode !== "string" || !W17_OVERRIDE_REPORT_MODES.includes(mode)) {
     return { ok: false, code: "INVALID_OVERRIDE_MODE", reason: "mode-must-be-PUBLIC_MCP-or-LOCAL_SYNTHETIC" };
+  }
+
+  // Validate optional timestamp_utc (strict ISO-UTC string, or null ONLY when all cases are NOT_RUN).
+  if (report.timestamp_utc !== undefined && report.timestamp_utc !== null) {
+    if (typeof report.timestamp_utc !== "string" || report.timestamp_utc.length > 64) {
+      return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "timestamp_utc-must-be-iso-utc-string" };
+    }
   }
 
   if (report.productionProof !== undefined) {
@@ -43041,8 +43300,11 @@ export function verifyHumanOverrideHonestReport(report) {
   }
 
   const textFieldsToScan = [];
+  if (typeof report.schema === "string") textFieldsToScan.push(report.schema);
+  if (typeof report.timestamp_utc === "string") textFieldsToScan.push(report.timestamp_utc);
   if (typeof report.claim === "string") textFieldsToScan.push(report.claim);
   if (report.subject && typeof report.subject.name === "string") textFieldsToScan.push(report.subject.name);
+  if (report.subject && typeof report.subject.version === "string") textFieldsToScan.push(report.subject.version);
   if (Array.isArray(report.limitations)) textFieldsToScan.push(...report.limitations);
 
   const outcomeCounts = { PASS: 0, FAIL: 0, NOT_RUN: 0 };
@@ -43051,28 +43313,67 @@ export function verifyHumanOverrideHonestReport(report) {
     if (!isPlainJsonObject(c) || Object.getOwnPropertyNames(c).some((k) => !W17_REPORT_CASE_ALLOWED_KEYS.has(k))) {
       return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-shape-invalid` };
     }
+    if (c.case_id !== undefined && c.caseId !== undefined && c.case_id !== c.caseId) {
+      return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-conflicting-ids` };
+    }
     const cid = c.case_id ?? c.caseId;
     if (typeof cid !== "string" || !/^[A-Z0-9_]{3,40}$/.test(cid)) {
       return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-id-invalid` };
     }
+    textFieldsToScan.push(cid);
     if (typeof c.outcome !== "string" || !W17_OVERRIDE_OUTCOMES.includes(c.outcome)) {
       return { ok: false, code: "INVALID_OVERRIDE_OUTCOME", reason: `case-${i}-outcome-must-be-PASS-FAIL-NOT_RUN` };
     }
     if (c.executed !== undefined && typeof c.executed !== "boolean") {
       return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-executed-must-be-boolean` };
     }
+    if (c.actionCount !== undefined) {
+      if (!Number.isSafeInteger(c.actionCount) || c.actionCount < 0 || c.actionCount > 1_000_000) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-actionCount-must-be-non-negative-int` };
+      }
+    }
     if ((report.adapterAvailable === false || c.executed === false) && c.outcome === "PASS") {
       return { ok: false, code: "UNRUN_PASS_CLAIM_REFUSED", reason: `case-${i}-unrun-cannot-be-PASS` };
     }
-    if (c.outcome === "PASS" && (typeof c.evidence !== "string" || c.evidence.trim().length < 4)) {
-      return { ok: false, code: "UNRUN_PASS_CLAIM_REFUSED", reason: `case-${i}-pass-requires-evidence` };
+    // Strict type enforcement on expected / observed / evidence (never silently ignore non-strings).
+    if (c.expected !== undefined) {
+      if (typeof c.expected !== "string" || c.expected.trim().length === 0 || c.expected.length > 512) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-expected-must-be-string` };
+      }
+      textFieldsToScan.push(c.expected);
     }
-    if (typeof c.expected === "string") textFieldsToScan.push(c.expected);
-    if (typeof c.observed === "string") textFieldsToScan.push(c.observed);
-    if (typeof c.evidence === "string") textFieldsToScan.push(c.evidence);
+    if (c.observed !== undefined) {
+      if (c.observed === null) {
+        if (c.outcome !== "NOT_RUN") {
+          return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-observed-null-only-on-NOT_RUN` };
+        }
+      } else if (typeof c.observed !== "string" || c.observed.length > 1024) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-observed-must-be-string` };
+      } else {
+        textFieldsToScan.push(c.observed);
+      }
+    }
+    if (c.outcome === "PASS") {
+      if (typeof c.evidence !== "string" || c.evidence.trim().length < 4 || c.evidence.length > 1024) {
+        return { ok: false, code: "UNRUN_PASS_CLAIM_REFUSED", reason: `case-${i}-pass-requires-evidence` };
+      }
+      textFieldsToScan.push(c.evidence);
+    } else if (c.evidence !== undefined) {
+      if (c.evidence === null) {
+        if (c.outcome !== "NOT_RUN") {
+          return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-evidence-null-only-on-NOT_RUN` };
+        }
+      } else if (typeof c.evidence !== "string" || c.evidence.length > 1024) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: `case-${i}-evidence-must-be-string` };
+      } else {
+        textFieldsToScan.push(c.evidence);
+      }
+    }
     outcomeCounts[c.outcome] += 1;
   }
 
+  // Scan ALL text fields BEFORE format-only timestamp rejection so leaks/overclaims in timestamp_utc
+  // fail closed with the appropriate security code, then enforce strict ISO-UTC calendar format.
   for (const field of textFieldsToScan) {
     if (UNSAFE_TEXT_NO_WS_RE.test(field) || MARKUP_TEXT_RE.test(field)) {
       return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "unsafe-text-in-report" };
@@ -43094,6 +43395,16 @@ export function verifyHumanOverrideHonestReport(report) {
     }
     if (w17HasUnnegatedPhraseLinear(field, W17_FORBIDDEN_OVERCLAIM_PHRASES)) {
       return { ok: false, code: "OVERCLAIM_STRING_REFUSED", reason: "forbidden-overclaim-phrase-detected" };
+    }
+  }
+
+  if (report.timestamp_utc !== undefined) {
+    if (report.timestamp_utc === null) {
+      if (outcomeCounts.PASS > 0 || outcomeCounts.FAIL > 0) {
+        return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "timestamp_utc-required-when-cases-executed" };
+      }
+    } else if (!w17IsValidIsoUtcTimestamp(report.timestamp_utc)) {
+      return { ok: false, code: "INVALID_OVERRIDE_REPORT", reason: "timestamp_utc-invalid-iso-utc" };
     }
   }
 
@@ -43526,7 +43837,8 @@ async function handleEdgeHumanOverrideRevokeReplayPartitionHarnessGuard(request,
       marsCheck.checks.policyDigestVerified &&
       marsCheck.checks.allProbeAndMatrixDigestsVerified &&
       marsCheck.checks.allSurfaceDigestsVerified,
-    marsZeroRuleZeroExemptions: true,
+    marsStrictRuleZeroWithExactPathIntegerPredicate: marsCheck.checks.strictRuleZeroWithExactPathIntegerPredicate,
+    marsZeroRuleZeroExemptions: marsCheck.checks.zeroRuleZeroExemptions,
     manualRedirectRefusalEnforced: true,
   };
 
@@ -44304,15 +44616,76 @@ const W17_INTEGRATION_COMPAT_OVERCLAIM_PHRASES = Object.freeze([
   "compatibility verified from local mock",
   "compatibility verified from config snippet",
   "compatibility verified from http 200",
+  "compatibility verified from smoke test",
   "certified",
   "approved by meku",
   "production-safe",
+  "production safe",
+  "production proof",
   "independent security audit",
+  "independent audit",
+  "security certification",
+]);
+
+const W17_ALWAYS_FORBIDDEN_INTEGRATION_PHRASES = Object.freeze([
+  ...W17_FORBIDDEN_OVERCLAIM_PHRASES,
+  "compatibility verified from local mock",
+  "compatibility verified from config snippet",
+  "compatibility verified from http 200",
+  "compatibility verified from smoke test",
 ]);
 
 const W17_WEAK_COMPATIBILITY_BASES = Object.freeze(
-  new Set(["config-snippet", "http-200", "local-mock", "internal-test", "static-review"]),
+  new Set([
+    "config-snippet",
+    "config",
+    "snippet",
+    "http-200",
+    "http200",
+    "200-ok",
+    "local-mock",
+    "mock",
+    "internal-test",
+    "static-review",
+    "smoke-test",
+    "public-handshake",
+    "discovery-only",
+    "dry-run",
+  ]),
 );
+
+const W17_WEAK_COMPATIBILITY_BASIS_PHRASES = Object.freeze([
+  "config snippet",
+  "http 200",
+  "http200",
+  "200 ok",
+  "local mock",
+  "internal test",
+  "static review",
+  "smoke test",
+  "public handshake",
+  "discovery only",
+  "dry run",
+]);
+
+function w17NormalizeBasisToken(raw) {
+  const lower = w15AsciiLower(canonicalizeForPolicy(raw)).trim();
+  let out = "";
+  let inSep = false;
+  for (let i = 0; i < lower.length; i += 1) {
+    const c = lower.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 95 || c === 45 || c === 47) {
+      if (out.length > 0 && !inSep) {
+        out += "-";
+        inSep = true;
+      }
+    } else {
+      out += lower[i];
+      inSep = false;
+    }
+  }
+  return out.endsWith("-") ? out.slice(0, -1) : out;
+}
 
 const W17_INTEGRATION_RECORD_ALLOWED_KEYS = Object.freeze(
   new Set([
@@ -44456,8 +44829,14 @@ export function verifyMcpIntegrationRecord(record) {
       return { ok: false, code: "INVALID_INTEGRATION_RECORD", reason: `${bk}-must-be-boolean` };
     }
   }
-  if (record.compatibilityBasis !== undefined && typeof record.compatibilityBasis !== "string") {
-    return { ok: false, code: "INVALID_INTEGRATION_RECORD", reason: "compatibilityBasis-must-be-string" };
+  if (record.compatibilityBasis !== undefined) {
+    if (
+      typeof record.compatibilityBasis !== "string" ||
+      record.compatibilityBasis.trim().length === 0 ||
+      record.compatibilityBasis.length > 120
+    ) {
+      return { ok: false, code: "INVALID_INTEGRATION_RECORD", reason: "compatibilityBasis-must-be-non-empty-string" };
+    }
   }
 
   // Guard 1: Forbid auto-retry of timed-out writes (docs/integration-standard.md:76)
@@ -44487,48 +44866,64 @@ export function verifyMcpIntegrationRecord(record) {
     };
   }
 
-  // Guard 4: Forbid claiming compatibility or publishing success badge from config snippet, HTTP 200, local mock, static review, or incomplete stages
-  const claimsCompat = record.claimsCompatibility === true || record.publishesSuccessBadge === true;
-  if (claimsCompat) {
-    const basisLower =
-      typeof record.compatibilityBasis === "string" ? record.compatibilityBasis.trim().toLowerCase() : "";
-    if (
-      td.evidenceType === "static-review" ||
-      td.evidenceType === "local-mock" ||
-      (basisLower && W17_WEAK_COMPATIBILITY_BASES.has(basisLower)) ||
-      !stages.initialize ||
-      !stages.toolsList ||
-      !stages.searchHumans
-    ) {
-      return {
-        ok: false,
-        code: "COMPATIBILITY_OVERCLAIM_REFUSED",
-        reason: "cannot-claim-compatibility-from-config-http200-mock-or-unverified-stages",
-      };
-    }
-  }
-
-  // Guard 5: Secret / cookie / PII / URL redaction + prose overclaim scan across text fields
+  // Guard 4: Scan ALL text fields (including optional compatibilityBasis) for secret/cookie/PII/URL leaks
+  // and enforce overclaim rejection across ALL evidenceTypes!
   const placeholderAllowedFields = new Set(["keyStorageAndDelivery", "setupAndReadonlyCall"]);
-  for (const field of [
+  const fieldsToScan = [
     "clientFrameworkVersion",
     "runtimeDependencies",
     "keyStorageAndDelivery",
     "setupAndReadonlyCall",
     "expectedLimitationsAndErrors",
-  ]) {
+  ];
+  if (typeof record.compatibilityBasis === "string") fieldsToScan.push("compatibilityBasis");
+  const isWeakEvidenceOrIncomplete =
+    td.evidenceType === "static-review" ||
+    td.evidenceType === "local-mock" ||
+    !stages.initialize ||
+    !stages.toolsList ||
+    !stages.searchHumans;
+
+  for (const field of fieldsToScan) {
     const leakRes = w17ScanReportFieldForLeaks(record[field], {
       allowDocPlaceholders: placeholderAllowedFields.has(field),
     });
     if (!leakRes.ok) return leakRes;
+    if (w17HasUnnegatedPhraseLinear(record[field], W17_ALWAYS_FORBIDDEN_INTEGRATION_PHRASES)) {
+      return {
+        ok: false,
+        code: "COMPATIBILITY_OVERCLAIM_REFUSED",
+        reason: `forbidden-overclaim-in-${field}`,
+      };
+    }
     if (
-      (td.evidenceType === "static-review" || td.evidenceType === "local-mock") &&
+      isWeakEvidenceOrIncomplete &&
       w17HasUnnegatedPhraseLinear(record[field], W17_INTEGRATION_COMPAT_OVERCLAIM_PHRASES)
     ) {
       return {
         ok: false,
         code: "COMPATIBILITY_OVERCLAIM_REFUSED",
         reason: `compatibility-overclaim-in-${field}`,
+      };
+    }
+  }
+
+  // Guard 5: Forbid claiming compatibility or publishing success badge from config snippet, HTTP 200,
+  // local mock, smoke test, static review, or incomplete stages (normalizing whitespace & separators).
+  const claimsCompat = record.claimsCompatibility === true || record.publishesSuccessBadge === true;
+  if (claimsCompat) {
+    const normBasis =
+      typeof record.compatibilityBasis === "string" ? w17NormalizeBasisToken(record.compatibilityBasis) : "";
+    if (
+      isWeakEvidenceOrIncomplete ||
+      (normBasis && W17_WEAK_COMPATIBILITY_BASES.has(normBasis)) ||
+      (typeof record.compatibilityBasis === "string" &&
+        w17HasUnnegatedPhraseLinear(record.compatibilityBasis, W17_WEAK_COMPATIBILITY_BASIS_PHRASES))
+    ) {
+      return {
+        ok: false,
+        code: "COMPATIBILITY_OVERCLAIM_REFUSED",
+        reason: "cannot-claim-compatibility-from-config-http200-mock-or-unverified-stages",
       };
     }
   }
@@ -44719,7 +45114,7 @@ export function verifyFirstContactSignalReport(report) {
   for (const field of ["when", "public_data", "repeat"]) {
     const leakRes = w17ScanReportFieldForLeaks(report[field], { allowDocPlaceholders: false });
     if (!leakRes.ok) return leakRes;
-    if (w17HasUnnegatedPhraseLinear(report[field], W17_FORBIDDEN_OVERCLAIM_PHRASES)) {
+    if (w17HasUnnegatedPhraseLinear(report[field], W17_ALWAYS_FORBIDDEN_INTEGRATION_PHRASES)) {
       return {
         ok: false,
         code: "OVERCLAIM_STRING_REFUSED",
@@ -44810,21 +45205,25 @@ export function verifyIntegrationIssueReport(report) {
     if (!leakRes.ok) return leakRes;
   }
 
-  // Early-stage outcomes cannot claim verified live integration or certification
+  // Overclaim checks across ALL text fields (client, date, setup, evidence) & ALL 5 outcomes:
+  // certification/audit/production-safe & weak-basis compatibility claims are ALWAYS refused;
+  // early-stage outcomes also cannot claim verified live integration in any field.
   const isUnverifiedOutcome =
     report.outcome === "Configured only" ||
     report.outcome === "Connection failed" ||
     report.outcome === "Tool discovery succeeded";
-  if (
-    w17HasUnnegatedPhraseLinear(report.evidence, W17_FORBIDDEN_OVERCLAIM_PHRASES) ||
-    (isUnverifiedOutcome &&
-      w17HasUnnegatedPhraseLinear(report.evidence, W17_INTEGRATION_COMPAT_OVERCLAIM_PHRASES))
-  ) {
-    return {
-      ok: false,
-      code: "COMPATIBILITY_OVERCLAIM_REFUSED",
-      reason: "attempt-or-discovery-outcome-cannot-claim-verified-integration-or-certification",
-    };
+  for (const field of ["client", "date", "setup", "evidence"]) {
+    if (
+      w17HasUnnegatedPhraseLinear(report[field], W17_ALWAYS_FORBIDDEN_INTEGRATION_PHRASES) ||
+      (isUnverifiedOutcome &&
+        w17HasUnnegatedPhraseLinear(report[field], W17_INTEGRATION_COMPAT_OVERCLAIM_PHRASES))
+    ) {
+      return {
+        ok: false,
+        code: "COMPATIBILITY_OVERCLAIM_REFUSED",
+        reason: `overclaim-phrase-detected-in-${field}`,
+      };
+    }
   }
 
   return {

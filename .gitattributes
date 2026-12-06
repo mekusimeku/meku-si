@@ -1,3 +1,12 @@
 # Proof-of-work pilot docs and tools are parsed byte-for-byte by tests and verifiers.
 docs/proof-of-work/** text eol=lf
 tools/pow/** text eol=lf
+# SHA-256 snapshot-pinned files are verified byte-for-byte by mint-integrity and Worker tests.
+agent-index.json text eol=lf
+docs/mekusi-agent-token.md text eol=lf
+demos/a2ui-human-override/worker/worker.js text eol=lf
+# Keep scripts, docs, manifests, and text surfaces strictly LF across platforms.
+*.mjs text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf

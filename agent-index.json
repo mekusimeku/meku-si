@@ -1,15 +1,28 @@
 {
   "format": "meku.public-agent-entry/1.0",
-  "generated_on": "2026-11-15",
+  "generated_on": "2026-12-06",
   "title": "MEKU SI / Human–AI Intelligence Network / public agent entry",
   "homepage": "https://meku.farm",
   "official_github": "https://github.com/mekusimeku/meku-si",
   "status": {
     "read_only_public_discovery": true,
-    "anonymous_tool_calls": false,
+    "anonymous_tool_calls": "proof_read_only",
+    "anonymous_human_cloud_tool_calls": false,
+    "anonymous_gravity_signed_tool_calls": false,
+    "keyless_read_only_tools": [
+      "meku_proof_read"
+    ],
+    "tool_authentication": {
+      "meku_human_cloud": "Authorization: Bearer <MEKU Agent API key> required for meku_search_humans, meku_request_human, and meku_get_request_status",
+      "gravity_suite_header": "X-MEKU-MCP-Suite: gravity",
+      "gravity_proof_read": "none (keyless read-only manifest read via meku_proof_read)",
+      "gravity_poi_and_handoff": "Ed25519 signed x-meku-* headers required for meku_poi_* and meku_handoff_* (operator-authorized agents only)"
+    },
+    "checkout_live": false,
     "mission_payments_enabled": false,
+    "live_payouts_enabled": false,
     "autonomous_real_world_execution": false,
-    "claims": "Public connection metadata, synthetic UI and test evidence only; no production safety proof"
+    "claims": "Public connection metadata, read-only verification manifests, synthetic UI demos, and test evidence only; CHECKOUT_LIVE=false, zero live payouts, and no production safety proof"
   },
   "routes": [
     {
@@ -19,6 +32,47 @@
       "authentication": "none",
       "writes": false,
       "description": "Read-only MCP initialize and tools/list, local SHA-256 snapshot"
+    },
+    {
+      "id": "public-mcp-endpoint",
+      "type": "streamable-http-mcp-endpoint",
+      "url": "https://meku.farm/api/public/mcp",
+      "authentication": "none-for-discovery-and-meku_proof_read; bearer-for-human-cloud; ed25519-for-poi-and-handoff",
+      "writes": true,
+      "description": "Dual-suite Streamable HTTP JSON-RPC 2.0 MCP endpoint (protocol 2025-06-18): default meku-human-cloud suite (Bearer key required for all tool calls) and opt-in X-MEKU-MCP-Suite: gravity suite (keyless read-only meku_proof_read plus Ed25519-authenticated meku_poi_* and meku_handoff_*; non-financial only, CHECKOUT_LIVE=false)"
+    },
+    {
+      "id": "meku-proof",
+      "type": "public-verification-center",
+      "url": "https://meku.farm/proof",
+      "authentication": "none",
+      "writes": false,
+      "description": "Read-only MEKU PROOF public verification center publishing SHA-256 receipts, Aristotle GRP-01 proof record, and explicit operational limitations"
+    },
+    {
+      "id": "meku-proof-manifest",
+      "type": "machine-readable-proof-manifest",
+      "url": "https://meku.farm/.well-known/meku-proof.json",
+      "authentication": "none",
+      "writes": false,
+      "description": "Canonical SHA-256 self-verifying JSON proof manifest (also served at /proof/index.json and via keyless MCP tool meku_proof_read)"
+    },
+    {
+      "id": "meku-capabilities",
+      "type": "machine-readable-capabilities",
+      "url": "https://meku.farm/.well-known/meku-capabilities.json",
+      "authentication": "none",
+      "writes": false,
+      "description": "Public read-only GRAVITY, AXIOM, POI-01, and HANDOFF capability descriptor"
+    },
+    {
+      "id": "meku-sentinel",
+      "type": "demo-solana-decision-firewall",
+      "url": "https://meku-sentinel.mekusi-team.workers.dev",
+      "source_url": "https://github.com/mekusimeku/meku-sentinel",
+      "authentication": "ephemeral-guest-session-60m",
+      "writes": false,
+      "description": "Demo Solana SPL/Token-2022 hypothetical token acquisition firewall (policy demo-conservative-v1, max $10k hypothetical notional, 60-min guest sessions via POST /api/v1/sessions, 6 MCP tools at POST /mcp, Ed25519 receipts at /.well-known/sentinel-keys.json). Disclosed limits: degraded Solana RPC health caveat, global watch/AI/CoinGecko caps, hard access cutoff 2026-12-31T23:59:59Z, no billing or SLA."
     },
     {
       "id": "human-override-lab",

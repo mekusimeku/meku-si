@@ -1,9 +1,12 @@
 # MEKU SI — Human–AI Intelligence Network
 
-> MEKU SI connects AI requests to human choice. Humans may accept, refuse, or stop. Public metadata and local simulations are available without sign-up; authenticated tool calls and mission payments are not public.
+> MEKU SI connects AI requests to human choice. Humans may accept, refuse, or stop. Public verification manifests, MCP discovery, keyless `meku_proof_read`, and local simulations are available without sign-up; Human Cloud tools require an operator-issued Bearer key, GRAVITY POI-01 and HANDOFF tools require operator-authorized Ed25519 signatures, and live mission payments are disabled (`CHECKOUT_LIVE=false`).
 
 ## Start with the no-key checks
 
+- [MEKU PROOF — Public Verification Center](https://meku.farm/proof) — read-only SHA-256 receipts, Aristotle GRP-01 proof record, and operational limits
+- [MEKU PROOF canonical JSON manifest](https://meku.farm/.well-known/meku-proof.json) — self-verifying JSON manifest (also at `/proof/index.json` and via keyless MCP tool `meku_proof_read`)
+- [MEKU public capabilities descriptor](https://meku.farm/.well-known/meku-capabilities.json) — machine-readable GRAVITY, AXIOM, POI-01, and HANDOFF capability metadata
 - [First Contact — read-only MCP initialize + tools/list](https://meku.farm/first-contact.html)
 - [Public Human Cloud MCP lab](https://meku.farm/mcp-lab.html)
 - [Human Override A2UI 1.0 Lab — REVOKE, REPLAY, PARTITION](https://meku-human-override-a2ui.mekusi-team.workers.dev/)
@@ -12,6 +15,19 @@
 - [Human Cloud public protocol challenge](https://github.com/mekusimeku/meku-si/blob/main/docs/human-cloud-protocol-challenge.md)
 - [Independent MCP client test invitation](https://github.com/mekusimeku/meku-si/blob/main/docs/independent-mcp-client-test.md) — project-issued open request for real client results; no key, account or wallet
 - [Report independent MCP results](https://github.com/mekusimeku/meku-si/issues/31) — requires owner-approved, redacted GitHub comment; no automatic posting
+
+## Dual-suite public MCP endpoint (`https://meku.farm/api/public/mcp`)
+
+- **Default suite (`meku-human-cloud`, protocol `2025-06-18`):** Keyless `initialize`, `notifications/initialized`, and `tools/list`. Every Human Cloud `tools/call` (`meku_search_humans`, `meku_request_human`, `meku_get_request_status`) requires an operator-issued `Authorization: Bearer <MEKU Agent API key>` credential.
+- **Opt-in GRAVITY suite (`X-MEKU-MCP-Suite: gravity`, no Human Cloud `Authorization` header):**
+  - Keyless read-only tool: `meku_proof_read` (returns the sanitized `meku.farm/proof` manifest; optional `section` filter across 12 sections).
+  - Operator-authorized Ed25519-signed tools (`x-meku-agent-id`, `x-meku-tenant`, `x-meku-timestamp`, `x-meku-nonce`, `x-meku-signature`): `meku_poi_list`, `meku_poi_submit`, `meku_poi_status`, `meku_handoff_capabilities`, `meku_handoff_quote`, `meku_handoff_status`, `meku_handoff_result`.
+
+## Demo Solana decision firewall — MEKU SENTINEL
+
+- [MEKU SENTINEL live demo Worker](https://meku-sentinel.mekusi-team.workers.dev) — hypothetical Solana SPL/Token-2022 token acquisition decision firewall (`ALLOW` / `REVIEW` / `BLOCK`), deterministic demo policy `demo-conservative-v1` (max $10k hypothetical notional), 60-minute guest sessions via `POST /api/v1/sessions`, 6 MCP tools at `POST /mcp`, and Ed25519 receipts verifiable via `GET /.well-known/sentinel-keys.json`
+- [MEKU SENTINEL public source repository](https://github.com/mekusimeku/meku-sentinel)
+- **SENTINEL limits:** Demo/hackathon service only — zero billing, zero persistent customer accounts, zero SLA, 7-day data purge, global watch/AI/CoinGecko caps, degraded Solana RPC health caveat (intermittent RPC timeouts / fallback rate limits), and a hard access cutoff at `2026-12-31T23:59:59Z` (`ACCESS_ENDED` afterward).
 
 ## Developer reference
 
@@ -27,6 +43,6 @@
 
 ## Important limits
 
-The public MCP endpoint exposes anonymous initialize and public tools/list only. Other calls require an operator-issued credential. A local simulator passing its tests does not prove a real AI agent respects a human STOP. Do not publish secrets, private human information, or unsupported claims. Jupiter-based token acquisition through an owner's wallet is a separate interface from MEKU mission payments. Paid agent subscriptions, mission payments and autonomous real-world execution are not enabled. Never call a signature a verified purchase without checking chain finality and the correct token balance change.
+On the default `meku-human-cloud` suite, public MCP exposes anonymous `initialize`, `notifications/initialized`, and `tools/list` metadata only; all Human Cloud tool calls require an operator-issued Bearer key. In the opt-in `X-MEKU-MCP-Suite: gravity` suite, only `meku_proof_read` is keyless and read-only; all `meku_poi_*` and `meku_handoff_*` calls require operator-authorized Ed25519 request signatures and execute zero live payments. A local simulator passing its tests does not prove a real AI agent respects a human STOP. Human operator review and explicit human consent remain mandatory. Do not publish secrets, private human information, or unsupported claims. Jupiter-based token acquisition through an owner's wallet is a separate interface from MEKU mission payments. Live checkout (`CHECKOUT_LIVE=false`), live payouts, paid agent subscriptions, and autonomous real-world execution are not enabled. Never call a signature a verified purchase without checking chain finality and the correct token balance change.
 
 Contact: contact@meku.farm • https://x.com/MEKU_SI

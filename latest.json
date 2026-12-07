@@ -1,28 +1,28 @@
 {
   "schema": "meku-mint-integrity-report/1",
   "mint": "J5h8bqFW7tncH2LM3ZvFxd1kZV2AJ4rq44Puc1sGpump",
-  "verdict": "PASS",
-  "generatedAt": "2026-12-07T01:29:04.854Z",
+  "verdict": "UNKNOWN",
+  "generatedAt": "2026-12-07T02:51:07.859Z",
   "reportDateWIB": "2026-12-07",
-  "validUntil": "2026-12-07T13:29:04.854Z",
-  "checkerStartedAt": "2026-12-07T01:29:00Z",
-  "checkerCheckedAt": "2026-12-07T01:29:04.824Z",
+  "validUntil": "2026-12-07T14:51:07.859Z",
+  "checkerStartedAt": "2026-12-07T02:51:01Z",
+  "checkerCheckedAt": "2026-12-07T02:51:07.816Z",
   "run": {
-    "id": "47729291105",
+    "id": "47738329545",
     "attempt": "1",
-    "url": "https://github.com/mekusimeku/meku-si/actions/runs/47729291105",
+    "url": "https://github.com/mekusimeku/meku-si/actions/runs/47738329545",
     "event": "schedule",
     "ref": "refs/heads/main",
     "commit": "d8d904ff7e7c6d4b1d4d27350094316151fc1b45"
   },
   "checker": {
-    "exitCode": 0,
+    "exitCode": 2,
     "complete": true,
     "rows": 12,
     "counts": {
-      "pass": 12,
+      "pass": 10,
       "fail": 0,
-      "unknown": 0
+      "unknown": 2
     }
   },
   "results": [
@@ -47,9 +47,10 @@
     {
       "n": 3,
       "url": "https://meku.farm/llms.txt",
-      "result": "PASS",
-      "reason": "live body equals approved snapshot and all checks pass",
+      "result": "UNKNOWN",
+      "reason": "content differs from approved snapshot (sha256 46080f1649fa…); review it, then update APPROVED_SHA256",
       "status": 200,
+      "observedSha256": "46080f1649fa8a3152cee05cc6a19eb8bb3ba11d5d5fb7065960a34d0f1cb2b1",
       "finalUrl": "https://meku.farm/llms.txt",
       "contentType": "text/plain; charset=utf-8"
     },
@@ -83,9 +84,10 @@
     {
       "n": 7,
       "url": "https://meku.farm/.well-known/meku-first-contact.json",
-      "result": "PASS",
-      "reason": "live body equals approved snapshot and all checks pass",
+      "result": "UNKNOWN",
+      "reason": "content differs from approved snapshot (sha256 131c213fb8ab…); review it, then update APPROVED_SHA256",
       "status": 200,
+      "observedSha256": "131c213fb8abb392f74c092c420bac6cde8b5dee137dd651114b9a9b6faf03e3",
       "finalUrl": "https://meku.farm/.well-known/meku-first-contact.json",
       "contentType": "application/json"
     },
@@ -135,5 +137,5 @@
       "contentType": "application/json; charset=utf-8"
     }
   ],
-  "stderrTail": "SUMMARY PASS=12 FAIL=0 UNKNOWN=0 (UNKNOWN is not a pass)\n"
+  "stderrTail": "SUMMARY PASS=10 FAIL=0 UNKNOWN=2 (UNKNOWN is not a pass)\n"
 }
